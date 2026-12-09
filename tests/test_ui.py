@@ -126,3 +126,13 @@ def test_preview_ui_wiring():
     assert "DOMPurify.sanitize" in js and "ClipboardItem" in js and "luma-preview" in js
     for i in ("preview", "pv-open", "pv-reveal", "pv-close", "preview-toggle"):
         assert f'id="{i}"' in html
+
+
+def test_attachment_and_diff_ui_wiring():
+    from pathlib import Path
+    ui = Path(__file__).resolve().parent.parent / "ui"
+    js, html = (ui / "app.js").read_text(), (ui / "index.html").read_text()
+    for i in ("attach-btn", "file-input", "chips", "drop-overlay"):
+        assert f'id="{i}"' in html
+    assert 'for="file-input"' in html
+    assert "/attachments`" in js and '"paste"' in js and '"drop"' in js and "Show changes" in js

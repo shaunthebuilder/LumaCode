@@ -63,10 +63,15 @@
     </section>
 
     <form id="composer" class="composer">
+      <div id="chips" class="chips" aria-label="Attachments" hidden></div>
+      <label for="file-input" class="sr-only">Attach files</label>
+      <input id="file-input" type="file" multiple hidden>
+      <button id="attach-btn" class="btn icon" type="button" aria-label="Attach files" title="Attach files">&#128206;</button>
       <label for="input" class="sr-only">Message</label>
       <textarea id="input" rows="1" placeholder="Message LumaCode (Enter sends, Shift+Enter for a new line)" disabled></textarea>
       <button id="send" class="btn primary" type="submit" disabled>Send</button>
     </form>
+    <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true">Drop files to attach</div>
   </main>
   <aside id="preview" class="preview" aria-label="Preview" hidden>
     <div class="pv-head">

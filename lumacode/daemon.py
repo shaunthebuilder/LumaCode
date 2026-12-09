@@ -284,18 +284,19 @@ class Session:
                     "") or self.last_request
         return build_card(goal, now_, getattr(self, "calls_this_turn", 1), self.used_tokens)
 
-    async def submit(self, text: str) -> int:
-        await self.queue.put(text)
+    async def submit(self, text: str, attachments: list | None = None) -> int:
+        await self.queue.put((text, attachments or []) if attachments else text)
         if not self.worker or self.worker.done():
             self.worker = asyncio.create_task(self._work())
         return self.queue.qsize()
 
     async def _work(self) -> None:
         while not self.queue.empty():
-            text = await self.queue.get()
+            item = await self.queue.get()
+            text, atts = item if isinstance(item, tuple) else (item, [])
             self.busy = True
             try:
-                await self._run_prompt(text)
+                await (self._run_prompt(text, atts) if atts else self._run_prompt(text))
             except Exception as e:
                 log.exception("prompt failed")
                 self.meta["error"] = str(e)[:500]
@@ -316,7 +317,8 @@ class Session:
         except asyncio.TimeoutError:
             await self.emit("mcp_timeout", {"wait_s": round(time.monotonic() - t0, 2)})
 
-    async def _run_prompt(self, text: str) -> None:
+    async def _run_prompt(self, text: str, attachments: list | None = None) -> None:
+        attachments = list(attachments or [])
         self.last_request = text
         self.meta["last_request"] = text
         self.meta.pop("error", None)
@@ -324,13 +326,18 @@ class Session:
         self.calls_this_turn = 0
         self.meta["turns"] = self.meta.get("turns", 0) + 1
         try:
-            guide, picked = crafts.preamble(text, self.meta.get("kind", "build"), self.meta.get("crafts", []))
+            guide, picked = crafts.preamble(text, self.meta.get("kind", "build"), self.meta.get("crafts", []),
+                                          attachments=attachments)
         except OSError:
             guide, picked = "", []
         if picked:
             self.meta["crafts"] = self.meta.get("crafts", []) + picked
         self.save()
-        await self.emit("user", {"text": text})  # the transcript shows the user's own words
+        await self.emit("user", {"text": text, **({"attachments": attachments} if attachments else {})})
+        model_text = text
+        if attachments:
+            root = Path(self.meta["dir"]).resolve()
+            model_text += "\n\n[Attached files]\n" + "\n".join(describe_attachment(a, root) for a in attachments)
         for c in picked:
             await self.emit("notice", {"text": f"Using the {c} guide"})
         await self.ensure_acp()
@@ -341,7 +348,7 @@ class Session:
         memory.log(self.meta["dir"], f"[{self.id}] prompt: {text[:200]}")
         t0 = time.monotonic()
         res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
-                                                        "prompt": [{"type": "text", "text": guide + text + card}]})
+                                                        "prompt": [{"type": "text", "text": guide + model_text + card}]})
         secs = round(time.monotonic() - t0, 1)
         stop = res.get("stopReason")
         memory.log(self.meta["dir"], f"[{self.id}] turn ended: {stop} in {secs}s")
@@ -353,6 +360,105 @@ class Session:
         if self.acp_sid:
             await self.emit("acp_ended", {"acp_session": self.acp_sid, "reason": reason})
         self.acp, self.acp_sid = None, None
+
+
+# ---- attachments ------------------------------------------------------------
+ATTACH_MAX_FILE = 50 * 1024 * 1024
+ATTACH_MAX_REQ = 200 * 1024 * 1024
+CONVERT_TIMEOUT = 60
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff", ".heic"}
+TYPE_LABEL = {".pdf": "PDF", ".docx": "Word document", ".doc": "Word document", ".pptx": "PowerPoint deck",
+              ".xlsx": "spreadsheet", ".xls": "spreadsheet", ".csv": "CSV", ".txt": "text", ".md": "Markdown", ".json": "JSON"}
+
+
+def safe_name(name: str) -> str:
+    import re
+    from urllib.parse import unquote
+    base = re.split(r"[\\/]", unquote(str(name or "")))[-1]
+    stem, dot, ext = base.rpartition(".")
+    if not dot:
+        stem, ext = base, ""
+    stem = re.sub(r"[^A-Za-z0-9._ -]+", "_", stem).strip(" ._-")[:120] or "file"
+    ext = re.sub(r"[^A-Za-z0-9]+", "", ext)[:10]
+    return f"{stem}.{ext}" if ext else stem
+
+
+def unique_path(folder: Path, name: str) -> Path:
+    p = folder / name
+    stem, ext = Path(name).stem, Path(name).suffix
+    n = 2
+    while p.exists():
+        p = folder / f"{stem}-{n}{ext}"
+        n += 1
+    return p
+
+
+def attach_type(name: str) -> str:
+    ext = Path(name).suffix.lower()
+    return "image" if ext in IMAGE_EXT else TYPE_LABEL.get(ext, ext.lstrip(".") or "file")
+
+
+def make_sidecar(p: Path, root: Path) -> dict:
+    """Write a text sidecar the model can read. Never raises; failures go in 'note'."""
+    ext, out = p.suffix.lower(), {}
+    rel = lambda q: str(Path(q).resolve().relative_to(root))  # noqa: E731
+    try:
+        if ext == ".pdf":
+            txt = p.with_name(p.name + ".txt")
+            r = subprocess.run(["pdftotext", "-layout", str(p), str(txt)], capture_output=True, timeout=CONVERT_TIMEOUT)
+            if r.returncode or not txt.exists():
+                raise RuntimeError("pdftotext failed: " + r.stderr.decode(errors="replace")[:200])
+            out["sidecar"] = rel(txt)
+            info = subprocess.run(["pdfinfo", str(p)], capture_output=True, text=True, timeout=CONVERT_TIMEOUT).stdout
+            for line in info.splitlines():
+                if line.startswith("Pages:"):
+                    out["pages"] = int(line.split()[1])
+        elif ext == ".docx":
+            from .office.doc import doc_import
+            import docx
+            res = doc_import(str(p), str(root))
+            txt = p.with_name(p.name + ".txt")
+            txt.write_text("\n".join(par.text for par in docx.Document(str(p)).paragraphs))
+            out["sidecar"] = rel(txt)
+            if res.get("path"):
+                out["spec"] = rel(res["path"])
+        elif ext == ".pptx":
+            from .office.deck import deck_import
+            res = deck_import(str(p), str(root))
+            out["sidecar"] = rel(res["path"])
+            out["pages"] = res.get("slides")
+        elif ext in (".xlsx", ".xls"):
+            # min: first sheet only, via soffice
+            soffice = "/opt/homebrew/bin/soffice" if Path("/opt/homebrew/bin/soffice").exists() else "soffice"
+            r = subprocess.run([soffice, "--headless", "--convert-to", "csv", "--outdir", str(p.parent), str(p)],
+                               capture_output=True, timeout=CONVERT_TIMEOUT)
+            made = p.with_suffix(".csv")
+            if r.returncode or not made.exists():
+                raise RuntimeError("soffice csv conversion failed")
+            csv = p.with_name(p.name + ".csv")
+            made.replace(csv)
+            out["sidecar"] = rel(csv)
+            out["note"] = "first sheet only"
+    except Exception as e:  # keep the file, report why
+        out["note"] = f"no text extracted: {str(e)[:200]}"
+    return out
+
+
+def describe_attachment(rel: str, root: Path) -> str:
+    p = root / rel
+    kind = attach_type(p.name)
+    if kind == "image":
+        return f"- {rel} (image; you can't see images, but you can place this file in decks and documents)"
+    bits = [kind]
+    for side in (p.name + ".txt", p.name + ".csv", p.stem + ".deck.json"):
+        q = p.with_name(side)
+        if q.exists():
+            if p.suffix.lower() == ".pdf":
+                n = q.read_text(errors="replace").count("\f")
+                if n:
+                    bits.append(f"{n} page{'s' if n != 1 else ''}")
+            return f"- {rel} ({', '.join(bits)}; text in {Path(rel).parent / side})"
+    return f"- {rel} ({', '.join(bits)})"
 
 
 # ---- daemon -----------------------------------------------------------------
@@ -524,8 +630,53 @@ class Daemon:
         async def prompt(req):
             s = sess(req)
             b = await req.json()
-            q = await s.submit(b["text"])
+            atts = b.get("attachments") or []
+            if not isinstance(atts, list):
+                return web.json_response({"error": "attachments must be a list"}, status=400)
+            root = Path(s.meta["dir"]).resolve()
+            clean = []
+            for a in atts:
+                p = s.project_path(str(a)) if isinstance(a, str) and a else None
+                if p is None or not p.is_file():
+                    return web.json_response({"error": f"attachment not in project: {a}"}, status=400)
+                clean.append(str(p.relative_to(root)))
+            q = await (s.submit(b["text"], clean) if clean else s.submit(b["text"]))
             return web.json_response({"queued": q}, status=202)
+
+        @r.post("/sessions/{sid}/attachments")
+        async def attach(req):
+            s = sess(req)
+            root = Path(s.meta["dir"]).resolve()
+            folder = root / "attachments"
+            folder.mkdir(exist_ok=True)
+            reader = await req.multipart()
+            out, total, written = [], 0, []
+            while (part := await reader.next()) is not None:
+                if not part.filename:
+                    continue
+                dest = unique_path(folder, safe_name(part.filename))
+                size, too_big = 0, False
+                with open(dest, "wb") as f:
+                    while chunk := await part.read_chunk(1 << 16):
+                        size += len(chunk)
+                        total += len(chunk)
+                        if size > ATTACH_MAX_FILE or total > ATTACH_MAX_REQ:
+                            too_big = True
+                            break
+                        f.write(chunk)
+                written.append(dest)
+                if too_big:
+                    for w in written:
+                        w.unlink(missing_ok=True)
+                    cap = "50 MB per file" if size > ATTACH_MAX_FILE else "200 MB per upload"
+                    return web.json_response({"error": f"{part.filename} is too large ({cap})"}, status=413)
+                out.append((dest, size))
+            res = []
+            for dest, size in out:
+                item = {"name": dest.name, "path": str(dest.relative_to(root)), "size": size, "type": attach_type(dest.name)}
+                item.update(await asyncio.to_thread(make_sidecar, dest, root))
+                res.append(item)
+            return web.json_response(res)
 
         @r.get("/sessions/{sid}/events")
         async def events(req):

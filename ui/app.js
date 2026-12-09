@@ -330,6 +330,136 @@ function onToolCall(u) {
   if (data.rawInput && Object.keys(data.rawInput).length) t.input.textContent = (data.title ? data.title + "\n" : "") + pretty(data.rawInput);
   const out = toolOutput(u);
   if (out) t.output.textContent = out;
+  for (const c of u.content || []) {
+    if (c.type !== "diff" || typeof c.newText !== "string" || t.diffDone) continue;
+    t.diffDone = true;
+    t.node.append(diffView(c.oldText || "", c.newText));
+  }
+}
+
+// ---- diff view --------------------------------------------------------------
+function lineDiff(a, b) {
+  const A = a ? a.split("\n") : [], B = b ? b.split("\n") : [];
+  if (A.length && A[A.length - 1] === "") A.pop();
+  if (B.length && B[B.length - 1] === "") B.pop();
+  const n = A.length, m = B.length;
+  if (n * m > 4e6) return [...A.map((x) => ["-", x]), ...B.map((x) => ["+", x])];
+  const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const ops = []; let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { ops.push([" ", A[i]]); i++; j++; }
+    else if (L[i + 1][j] >= L[i][j + 1]) ops.push(["-", A[i++]]);
+    else ops.push(["+", B[j++]]);
+  }
+  while (i < n) ops.push(["-", A[i++]]);
+  while (j < m) ops.push(["+", B[j++]]);
+  return ops;
+}
+
+function unifiedLines(ops, ctx = 3) {
+  const keep = ops.map(() => false);
+  ops.forEach((o, k) => { if (o[0] !== " ") for (let d = -ctx; d <= ctx; d++) if (ops[k + d]) keep[k + d] = true; });
+  const out = []; let gap = false;
+  ops.forEach((o, k) => {
+    if (keep[k]) { out.push(o); gap = false; }
+    else if (!gap) { out.push(["@", "…"]); gap = true; }
+  });
+  return out;
+}
+
+function diffView(oldText, newText) {
+  const ops = lineDiff(oldText, newText);
+  const add = ops.filter((o) => o[0] === "+").length, del = ops.filter((o) => o[0] === "-").length;
+  const d = el("details", "diff");
+  d.append(el("summary", "", `Show changes (+${add} -${del})`));
+  const pre = el("pre", "mono diff-body");
+  const lines = unifiedLines(ops), CAP = 400;
+  for (const [k, x] of lines.slice(0, CAP))
+    pre.append(el("div", k === "+" ? "dl add" : k === "-" ? "dl del" : k === "@" ? "dl gap" : "dl", (k === "@" ? "" : k + " ") + x));
+  if (lines.length > CAP) pre.append(el("div", "dl gap", `${lines.length - CAP} more lines`));
+  d.append(pre);
+  return d;
+}
+
+// ---- attachments ------------------------------------------------------------
+const att = { items: [], pending: [] };
+function fmtSize(n) { return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1) + " MB"; }
+function fileIcon(name) {
+  const e = (name.split(".").pop() || "").toLowerCase();
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "bmp"].includes(e)) return "\u{1F5BC}";
+  if (e === "pdf") return "\u{1F4D5}";
+  if (["xlsx", "xls", "csv"].includes(e)) return "\u{1F4CA}";
+  if (["pptx", "key"].includes(e)) return "\u{1F4FD}";
+  if (["docx", "doc", "md", "txt"].includes(e)) return "\u{1F4C4}";
+  return "\u{1F4CE}";
+}
+function uploading() { return att.items.some((i) => i.state === "up"); }
+function syncSend() { $("send").disabled = !state.current || (!state.running && uploading()); }
+function renderChips() {
+  const box = $("chips"); box.replaceChildren(); box.hidden = !att.items.length;
+  for (const it of att.items) {
+    const c = el("span", "chip " + it.state);
+    c.title = it.error ? `${it.name}: ${it.error}` : it.name;
+    c.append(el("span", "chip-ic", fileIcon(it.name)), el("span", "chip-name", midTrunc(it.name, 28)),
+      el("span", "chip-meta muted", it.state === "up" ? Math.round(it.pct) + "%" : it.state === "err" ? it.error : fmtSize(it.size)));
+    const x = el("button", "chip-x", "\u00D7"); x.type = "button"; x.setAttribute("aria-label", "Remove " + it.name);
+    x.addEventListener("click", () => { it.xhr?.abort(); att.items = att.items.filter((y) => y !== it); renderChips(); });
+    c.append(x); box.append(c);
+  }
+  syncSend();
+}
+function uploadFile(file) {
+  const it = { name: file.name || "pasted.png", size: file.size, state: "up", pct: 0 };
+  att.items.push(it); renderChips();
+  const fd = new FormData(); fd.append("file", file, it.name);
+  const x = new XMLHttpRequest(); it.xhr = x;
+  x.open("POST", `/sessions/${state.current.id}/attachments`);
+  x.setRequestHeader("X-Luma-Token", TOKEN);
+  x.upload.onprogress = (e) => { if (e.lengthComputable) { it.pct = 100 * e.loaded / e.total; renderChips(); } };
+  return new Promise((res) => {
+    x.onload = () => {
+      let d = null; try { d = JSON.parse(x.responseText); } catch { /* not json */ }
+      if (x.status === 200 && Array.isArray(d) && d[0]) { Object.assign(it, d[0], { state: "ok" }); }
+      else { it.state = "err"; it.error = (d && d.error) || x.statusText || "upload failed"; }
+      renderChips(); res();
+    };
+    x.onerror = () => { it.state = "err"; it.error = "network error"; renderChips(); res(); };
+    x.onabort = () => res();
+    x.send(fd);
+  });
+}
+function addFiles(files) {
+  files = [...files]; if (!files.length) return;
+  if (!state.current) { att.pending.push(...files); openNew($("input").value); notice(`${files.length} file(s) will attach once the session exists`); return; }
+  return Promise.all(files.map(uploadFile));
+}
+function sentChip(rel) {
+  const name = rel.split("/").pop();
+  const b = el("button", "chip ok"); b.type = "button"; b.title = rel;
+  b.append(el("span", "chip-ic", fileIcon(name)), el("span", "chip-name", midTrunc(name, 28)));
+  b.addEventListener("click", () => {
+    const abs = (state.current?.dir || "").replace(/\/+$/, "") + "/" + rel;
+    const e = (name.split(".").pop() || "").toLowerCase();
+    const inPv = [...$("pv-list").options].some((o) => o.value === abs);
+    if (inPv && (e === "pdf" || fileIcon(name) === "\u{1F5BC}")) { setPreviewOpen(true); pvSelect(abs); } else openPath(rel);
+  });
+  return b;
+}
+function bootAttachments() {
+  $("attach-btn").addEventListener("click", () => $("file-input").click());
+  $("file-input").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
+  $("input").addEventListener("paste", (e) => {
+    const fs = [...(e.clipboardData?.files || [])];
+    if (fs.length) { e.preventDefault(); addFiles(fs); }
+  });
+  const main = $("drop-overlay").parentElement; let depth = 0;
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+  main.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; $("drop-overlay").hidden = false; });
+  main.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  main.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("drop-overlay").hidden = true; } });
+  main.addEventListener("drop", (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth = 0; $("drop-overlay").hidden = true; addFiles(e.dataTransfer.files); });
 }
 
 function approvalCard(ev) {
@@ -366,7 +496,9 @@ function onEvent(ev) {
   switch (ev.type) {
     case "user":
       closeBlocks();
-      append(el("div", "msg user", ev.text || ""));
+      { const m = el("div", "msg user", ev.text || "");
+        if (ev.attachments?.length) { const row = el("div", "chips sent"); for (const a of ev.attachments) row.append(sentChip(a)); m.append(row); }
+        append(m); }
       setRunning(true);
       v.turnTokensIn = 0; v.turnTokensOut = 0;
       break;
@@ -636,12 +768,15 @@ function autosize() {
 async function send() {
   if (!state.current) return;
   if (state.running) { await stop(); return; }
+  if (uploading()) return;
   const text = $("input").value.trim();
-  if (!text) return;
+  const attachments = att.items.filter((i) => i.state === "ok").map((i) => i.path);
+  if (!text && !attachments.length) return;
   $("input").value = "";
+  att.items = []; renderChips();
   autosize();
   setRunning(true);
-  try { await api("POST", `/sessions/${state.current.id}/prompt`, { text }); }
+  try { await api("POST", `/sessions/${state.current.id}/prompt`, attachments.length ? { text, attachments } : { text }); }
   catch (e) { notice(`Could not send: ${e.message}`, "error"); setRunning(false); }
 }
 
@@ -671,7 +806,9 @@ async function createSession(e) {
     $("n-title").value = ""; $("n-prompt").value = "";
     await refresh();
     await openSession(s.id);
-    if (prompt) { $("input").value = prompt; await send(); }
+    const queued = att.pending.splice(0);
+    if (queued.length) await addFiles(queued);
+    if (prompt || queued.length) { $("input").value = prompt; await send(); }
   } catch (err) {
     $("n-error").textContent = String(err.message || err);
     $("n-error").hidden = false;
@@ -824,6 +961,7 @@ function boot() {
   if (!TOKEN) { showNoToken(); return; }
   $("app").hidden = false;
   $("composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
+  bootAttachments();
   $("input").addEventListener("input", autosize);
   $("input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }

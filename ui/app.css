@@ -100,7 +100,7 @@ code, pre, .mono { font-family: var(--mono); font-size: 13px; }
 .examples { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .example { text-align: left; }
 
-.composer { display: flex; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--line); align-items: flex-end; }
+.composer { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--line); align-items: flex-end; }
 .composer textarea { flex: 1; resize: none; font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; max-height: 240px; }
 
 .dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); width: min(520px, 92vw); padding: 20px 24px; }
@@ -170,3 +170,28 @@ code, pre, .mono { font-family: var(--mono); font-size: 13px; }
   .preview { position: fixed; inset: 0; z-index: 30; border-left: 0; }
 }
 @media (max-width: 700px) { .app.pv-on { grid-template-columns: 1fr; } }
+
+/* attachments */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.chips.sent { margin-top: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; max-width: 320px; padding: 3px 8px; border: 1px solid var(--line);
+  border-radius: 999px; background: var(--card); color: var(--ink); font: inherit; font-size: 12px; }
+button.chip { cursor: pointer; }
+.chip-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chip.up { opacity: .75; }
+.chip.err { border-color: var(--err); color: var(--err); }
+.chip-x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; }
+#attach-btn { align-self: flex-end; }
+main { position: relative; }
+.drop-overlay { position: absolute; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--canvas) 85%, transparent); border: 2px dashed var(--accent); color: var(--ink);
+  font-size: 18px; pointer-events: none; }
+.drop-overlay[hidden] { display: none; }
+/* diff view */
+.diff { margin-top: 6px; }
+.diff > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.diff-body { font-family: var(--mono); font-size: 12px; padding: 0; overflow-x: auto; }
+.dl { white-space: pre; padding: 0 8px; }
+.dl.add { background: color-mix(in srgb, var(--ok) 18%, transparent); }
+.dl.del { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.dl.gap { color: var(--muted); }

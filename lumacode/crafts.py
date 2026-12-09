@@ -58,9 +58,9 @@ def save_settings(d: dict, home: Path | None = None) -> None:
     p.write_text(json.dumps(d, indent=1))
 
 
-def preamble(text: str, kind: str, done: list[str], home: Path | None = None) -> tuple[str, list[str]]:
+def preamble(text: str, kind: str, done: list[str], home: Path | None = None, attachments=()) -> tuple[str, list[str]]:
     """Return (prefix, newly injected crafts). done is the session's already-injected list."""
-    picked = [c for c in detect(text) if c not in done and skills.enabled(c, kind, home)][:MAX_PER_PROMPT]
+    picked = [c for c in detect(text, attachments) if c not in done and skills.enabled(c, kind, home)][:MAX_PER_PROMPT]
     if not picked:
         return "", []
     out = "".join(f"[Harness] Craft guide for this task, from the {c} skill. Follow it.\n{body(c, home)}\n"
