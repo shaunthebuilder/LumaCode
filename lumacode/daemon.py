@@ -17,7 +17,8 @@ import time
 import uuid
 from pathlib import Path
 
-from aiohttp import WSMsgType, web
+import aiohttp
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from . import memory, skills
 from .acp import AcpClient
@@ -273,6 +274,8 @@ class Session:
                 await self._run_prompt(text)
             except Exception as e:
                 log.exception("prompt failed")
+                self.meta["error"] = str(e)[:500]
+                self.save()
                 await self.emit("error", {"message": str(e)[:500]})
             finally:
                 self.busy = False
@@ -292,6 +295,7 @@ class Session:
     async def _run_prompt(self, text: str) -> None:
         self.last_request = text
         self.meta["last_request"] = text
+        self.meta.pop("error", None)
         self.meta.setdefault("goal", text)
         self.calls_this_turn = 0
         self.meta["turns"] = self.meta.get("turns", 0) + 1
@@ -438,14 +442,19 @@ class Daemon:
             m = s.meta
             return {"id": s.id, "dir": m["dir"], "title": m.get("title", ""), "created": m["created"],
                     "status": ("busy" if s.busy else ("active" if s.acp and s.acp.alive else
-                                                       ("ended" if m.get("status") == "ended" else "idle"))),
+                                                       ("ended" if m.get("status") == "ended" else
+                                                        # acp set but dead = exited without end_acp; or the last turn failed
+                                                        "error" if (s.acp and not s.acp.alive) or m.get("error") else "idle"))),
+                    "error": m.get("error") or ("agent process exited" if s.acp and not s.acp.alive else None),
+                    "goal": m.get("goal", ""),
                     "turns": m.get("turns", 0), "restarts": m.get("restarts", 0),
                     "acp_sessions": len(m.get("acp_sessions", [])), "kind": m.get("kind", "")}
 
         @r.get("/status")
         async def status(req):
             return web.json_response({"ok": True, "pid": os.getpid(), "started": self.started,
-                                      "sessions": len(self.sessions), "sandbox": self.sandbox and SRT.exists()})
+                                      "sessions": len(self.sessions), "sandbox": self.sandbox and SRT.exists(),
+                                      "home": str(Path.home()), "model": await self.model_status()})
 
         @r.get("/sessions")
         async def list_s(req):
@@ -572,6 +581,7 @@ class Daemon:
                 s, e = found.get(name), reg.get(name, {})
                 req = s.required if s else []
                 out.append({"name": name, "source": s.source if s else e.get("source"),
+                            "description": s.description if s else e.get("description", ""),
                             "verdict": s.verdict if s else "unknown", "missing": s.missing if s else [],
                             "kinds": e.get("kinds", []), "installed": name in reg,
                             "update_available": bool(s and e and e.get("source_hash") != s.hash),
@@ -647,7 +657,35 @@ class Daemon:
         app.on_cleanup.append(gw_stop)
         return app
 
+    async def model_status(self) -> dict:
+        """Upstream model server: reachable, models served, and whether a call is backing off now."""
+        gw = getattr(self, "gw", None)
+        up = gw.upstream if gw else None
+        out = {"upstream": up, "reachable": None, "models": [],
+               "waiting": time.monotonic() < getattr(self, "model_wait_until", 0)}
+        if not up:
+            return out
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=1.5)) as c:
+                async with c.get(up + "/models") as r:
+                    out["reachable"] = r.status < 500
+                    if r.status == 200:
+                        out["models"] = [m.get("id") for m in (await r.json()).get("data", [])][:10]
+        except Exception:
+            out["reachable"] = False
+        return out
+
+    async def close_streams(self) -> None:
+        """Tell every open browser stream we are going away, so shutdown does not wait on them."""
+        wss = [ws for s in self.sessions.values() for ws in list(s.subscribers)]
+        for s in self.sessions.values():
+            s.subscribers.clear()
+        if wss:
+            await asyncio.gather(*(ws.close(code=WSCloseCode.GOING_AWAY, message=b"daemon stopping") for ws in wss),
+                                 return_exceptions=True)
+
     async def _on_shutdown(self, app) -> None:
+        await self.close_streams()
         workers = [s.worker for s in self.sessions.values() if getattr(s, "worker", None) and not s.worker.done()]
         for w in workers:
             w.cancel()
@@ -668,7 +706,7 @@ def main() -> None:
     pidf = DATA / "lumad.pid"
     pidf.write_text(str(os.getpid()))
     try:
-        web.run_app(d.with_gateway(d.app()), host=HOST, port=PORT, print=lambda *_: log.info("lumad listening on %s:%s", HOST, PORT))
+        web.run_app(d.with_gateway(d.app()), host=HOST, port=PORT, shutdown_timeout=3.0, print=lambda *_: log.info("lumad listening on %s:%s", HOST, PORT))
     finally:
         try:
             if pidf.read_text().strip() == str(os.getpid()):

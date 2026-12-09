@@ -291,6 +291,7 @@ class Gateway:
             if d is None:
                 return None
             attempt += 1
+            self.d.model_wait_until = time.monotonic() + d + 5
             await s.emit("model_wait", {"attempt": attempt, "wait_s": d, "error": err})
             await self.sleep(d)
 

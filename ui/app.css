@@ -118,3 +118,27 @@ code, pre, .mono { font-family: var(--mono); font-size: 13px; }
   .sidebar.open { transform: none; box-shadow: 0 0 24px rgba(0,0,0,.25); }
   .only-narrow { display: inline-block; }
 }
+
+/* ---- phase 3a: inbox, settings, reconnect, ended group ---- */
+.dialog label { display: block; margin: 0 0 4px; }
+.dialog input, .dialog select, .dialog textarea { display: block; width: 100%; box-sizing: border-box; margin-bottom: 10px; }
+.side-link { font: inherit; color: var(--ink); background: none; border: 1px solid transparent; border-radius: 8px; padding: 6px 8px; text-align: left; cursor: pointer; display: flex; align-items: center; gap: 8px; }
+.side-link:hover, .side-link[aria-current="true"] { border-color: var(--line); background: var(--canvas); }
+.settings-link { margin-top: auto; }
+.badge { background: var(--wait); color: var(--accent-ink); border-radius: 10px; font-size: 11px; font-weight: 700; padding: 0 7px; margin-left: auto; }
+.ended-group > summary { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 4px 4px; cursor: pointer; }
+.reconnect { font-size: 12px; padding: 4px 20px; border-bottom: 1px solid var(--line); }
+.main.panel-open #transcript, .main.panel-open #composer, .main.panel-open #plan { display: none; }
+.panel { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+.panel h2 { margin: 0; font-size: 18px; }
+.panel h3 { margin: 12px 0 0; font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.item { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.item.clickable { cursor: pointer; }
+.item .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.item .name { font-weight: 600; }
+.tag { font-size: 11px; font-weight: 600; border-radius: 4px; padding: 1px 6px; border: 1px solid var(--line); }
+.tag.ready { color: var(--ok); border-color: var(--ok); }
+.tag.adapted { color: var(--wait); border-color: var(--wait); }
+.tag.incompatible, .tag.unknown { color: var(--err); border-color: var(--err); }
+.kinds label { font-size: 13px; display: inline-flex; gap: 4px; align-items: center; margin-right: 10px; }
+.error-text { color: var(--err); }

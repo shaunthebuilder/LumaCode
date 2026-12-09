@@ -23,7 +23,9 @@
       <span id="model-dot" class="dot" role="img" aria-label="Model status unknown" title="Model status unknown"></span>
     </div>
     <button id="new-btn" class="btn primary wide" type="button">New session</button>
+    <button id="inbox-btn" class="side-link" type="button">Approvals <span id="inbox-count" class="badge" hidden>0</span></button>
     <nav id="session-list" class="session-list"></nav>
+    <button id="settings-btn" class="side-link settings-link" type="button" aria-label="Settings"><span aria-hidden="true">&#9881;</span> Settings</button>
   </aside>
 
   <main class="main">
@@ -33,6 +35,7 @@
         <h1 id="s-title">No session selected</h1>
         <div class="head-meta"><span id="s-dir"></span> <span id="s-kind" class="kind-tag" hidden></span></div>
       </div>
+      <button id="end-btn" class="btn" type="button" hidden>End session</button>
       <div id="gauge" class="gauge" hidden title="Context used">
         <div class="gauge-bar"><div id="gauge-fill" class="gauge-fill"></div></div>
         <span id="gauge-text" class="gauge-text"></span>
@@ -44,14 +47,16 @@
       <ul id="plan-list" class="plan-list"></ul>
     </details>
 
+    <div id="reconnect" class="reconnect muted" role="status" hidden>Reconnecting…</div>
+    <section id="panel" class="panel" hidden aria-live="polite"></section>
     <section id="transcript" class="transcript" aria-live="polite" aria-label="Transcript">
       <div id="empty" class="empty">
         <h2>Start something</h2>
         <p class="muted">Pick a session on the left, or try one of these in a new session.</p>
         <div class="examples">
-          <button class="btn example" type="button">Explain how this project is structured and where to start reading.</button>
-          <button class="btn example" type="button">Write a short README section describing how to run the tests.</button>
-          <button class="btn example" type="button">Find the slowest part of the build and suggest one fix.</button>
+          <button class="btn example" type="button">Draft a reply to the email in email.txt: thank them, accept the Thursday slot, and keep it short.</button>
+          <button class="btn example" type="button">Make a one-page study page on the water cycle with a five-question quiz at the end.</button>
+          <button class="btn example" type="button">Build a small single-file web app that tracks daily habits and saves them in the browser.</button>
         </div>
       </div>
     </section>
@@ -67,17 +72,16 @@
 <dialog id="new-dialog" class="dialog">
   <form id="new-form" method="dialog">
     <h2>New session</h2>
-    <label>Folder path<input id="n-dir" name="dir" required placeholder="/path/to/project" autocomplete="off"></label>
-    <label>Kind
+    <label for="n-dir">Folder path</label><input id="n-dir" name="dir" required placeholder="/path/to/project" autocomplete="off">
+    <label for="n-kind">Kind</label>
       <select id="n-kind" name="kind">
         <option value="">Auto</option>
         <option value="write">Write</option>
         <option value="build">Build</option>
         <option value="research">Research</option>
       </select>
-    </label>
-    <label>Title (optional)<input id="n-title" name="title" autocomplete="off"></label>
-    <label>First prompt<textarea id="n-prompt" name="prompt" rows="4"></textarea></label>
+    <label for="n-title">Title (optional)</label><input id="n-title" name="title" autocomplete="off">
+    <label for="n-prompt">First prompt</label><textarea id="n-prompt" name="prompt" rows="4"></textarea>
     <p id="n-error" class="error-text" hidden></p>
     <div class="dialog-actions">
       <button class="btn" type="button" id="n-cancel">Cancel</button>
