@@ -1,20 +1,371 @@
-{"title": "Close Automation Review", "author": "Finance Platform", "theme": "warm",
+{
+ "title": "Close Automation Review",
+ "author": "Finance Platform",
+ "theme": "warm",
  "slides": [
-  {"layout": "title", "title": "Agentic close cut cycle time by a third", "subtitle": "Quarterly review of the order-to-cash pilot", "date": "December 2026", "notes": "Open with the headline number."},
-  {"layout": "section", "number": "01", "title": "Where the time went", "kicker": "Baseline before the pilot", "notes": "Section one."},
-  {"layout": "statement", "text": "Most close delays came from three manual handoffs, not from compute.", "support": "Measured across 14 entities over two quarters", "notes": "Pause here."},
-  {"layout": "bullets", "title": "Three handoffs caused most of the delay", "items": ["Cash matching waited on bank files", {"text": "Disputes sat in shared inboxes", "sub": ["Median wait of 2.1 days"]}, "Approvals needed two signatures"], "notes": "Walk through each.", "source": "Internal close logs, 2026"},
-  {"layout": "chart", "title": "Cycle time fell every month of the pilot", "type": "column", "categories": ["Jul", "Aug", "Sep", "Oct"], "series": [{"name": "Days to close", "values": [9.1, 8.2, 7.0, 6.1]}], "takeaway": "A third faster in four months, with no extra headcount.", "number_format": "0.0", "notes": "Point at October."},
-  {"layout": "two_col", "title": "Automation helped matching more than approvals", "left": {"heading": "Worked well", "items": ["Bank file matching", "Dispute triage"]}, "right": {"heading": "Still manual", "items": ["Dual approvals", "Exception sign-off"]}, "notes": "Balanced view."},
-  {"layout": "kpis", "title": "The pilot paid back inside one quarter", "items": [{"value": "33%", "label": "Faster close", "delta": "+12 pts vs plan"}, {"value": "4.2k", "label": "Hours saved"}, {"value": "0", "label": "Audit findings"}], "notes": "Numbers are audited."},
-  {"layout": "compare", "title": "Option B gives the best balance of speed and risk", "options": [{"name": "A: Pause", "points": ["No cost", "No gain"], "verdict": "Falls behind"}, {"name": "B: Expand", "points": ["Five more entities", "Same team"], "verdict": "Recommended"}, {"name": "C: Rebuild", "points": ["New platform", "Twelve months"], "verdict": "Too slow"}], "highlight": 1, "notes": "Recommend B."},
-  {"layout": "table", "title": "Every entity in the pilot closed faster", "columns": ["Entity", "Before", "After"], "rows": [["Denmark", "9.0", "6.0"], ["India", "8.5", "5.9"], ["Brazil", "10.1", "6.8"]], "highlight_row": 1, "notes": "India led."},
-  {"layout": "chart", "title": "Exceptions shrank as the model learned", "type": "line", "categories": ["Jul", "Aug", "Sep", "Oct"], "series": [{"name": "Exceptions", "values": [420, 310, 240, 180]}, {"name": "Target", "values": [400, 350, 300, 250]}], "notes": "Two series."},
-  {"layout": "chart", "title": "Most remaining effort sits in approvals", "type": "pie", "categories": ["Approvals", "Matching", "Other"], "series": [{"name": "Share", "values": [0.55, 0.3, 0.15]}], "number_format": "0%", "notes": "Pie."},
-  {"layout": "chart", "title": "Both regions improved on both measures", "type": "bar", "categories": ["EMEA", "APAC"], "series": [{"name": "Before", "values": [9, 8]}, {"name": "After", "values": [6, 5.5]}], "notes": "Bar."},
-  {"layout": "chart", "title": "Manual work now splits evenly across teams", "type": "stacked", "categories": ["Q1", "Q2"], "series": [{"name": "AR", "values": [5, 3]}, {"name": "AP", "values": [4, 3]}], "notes": "Stacked."},
-  {"layout": "image", "title": "The new review screen puts exceptions first", "path": "pic.png", "caption": "Reviewer view, October build", "items": ["Exceptions sorted by value", "One-click approve"], "notes": "Screenshot."},
-  {"layout": "timeline", "title": "Rollout reaches all entities by next September", "steps": [{"label": "Q1", "text": "Five entities"}, {"label": "Q2", "text": "Approvals automated"}, {"label": "Q3", "text": "All entities live"}], "notes": "Timeline."},
-  {"layout": "quote", "text": "We closed October on day six for the first time.", "by": "Regional controller", "notes": "Quote."},
-  {"layout": "closing", "title": "Approve the expansion to five entities", "items": ["Fund two engineers", "Start in January"], "contact": "finance-platform team", "notes": "Ask."}
- ]}
+  {
+   "layout": "title",
+   "title": "Agentic close cut cycle time by a third",
+   "subtitle": "Quarterly review of the order-to-cash pilot",
+   "date": "December 2026",
+   "notes": "Open with the headline number."
+  },
+  {
+   "layout": "section",
+   "number": "01",
+   "title": "Where the time went",
+   "kicker": "Baseline before the pilot",
+   "notes": "Section one."
+  },
+  {
+   "layout": "statement",
+   "text": "Most close delays came from three manual handoffs, not from compute.",
+   "support": "Measured across 14 entities over two quarters",
+   "notes": "Pause here."
+  },
+  {
+   "layout": "bullets",
+   "title": "Three handoffs caused most of the delay",
+   "items": [
+    "Cash matching waited on bank files",
+    {
+     "text": "Disputes sat in shared inboxes",
+     "sub": [
+      "Median wait of 2.1 days"
+     ]
+    },
+    "Approvals needed two signatures"
+   ],
+   "notes": "Walk through each.",
+   "source": "Internal close logs, 2026"
+  },
+  {
+   "layout": "chart",
+   "title": "Cycle time fell every month of the pilot",
+   "type": "column",
+   "categories": [
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct"
+   ],
+   "series": [
+    {
+     "name": "Days to close",
+     "values": [
+      9.1,
+      8.2,
+      7.0,
+      6.1
+     ]
+    }
+   ],
+   "takeaway": "A third faster in four months, with no extra headcount.",
+   "number_format": "0.0",
+   "notes": "Point at October."
+  },
+  {
+   "layout": "two_col",
+   "title": "Automation helped matching more than approvals",
+   "left": {
+    "heading": "Worked well",
+    "items": [
+     "Bank file matching",
+     "Dispute triage"
+    ]
+   },
+   "right": {
+    "heading": "Still manual",
+    "items": [
+     "Dual approvals",
+     "Exception sign-off"
+    ]
+   },
+   "notes": "Balanced view."
+  },
+  {
+   "layout": "kpis",
+   "title": "The pilot paid back inside one quarter",
+   "items": [
+    {
+     "value": "33%",
+     "label": "Faster close",
+     "delta": "+12 pts vs plan"
+    },
+    {
+     "value": "4.2k",
+     "label": "Hours saved"
+    },
+    {
+     "value": "0",
+     "label": "Audit findings"
+    }
+   ],
+   "notes": "Numbers are audited."
+  },
+  {
+   "layout": "compare",
+   "title": "Option B gives the best balance of speed and risk",
+   "options": [
+    {
+     "name": "A: Pause",
+     "points": [
+      "No cost",
+      "No gain"
+     ],
+     "verdict": "Falls behind"
+    },
+    {
+     "name": "B: Expand",
+     "points": [
+      "Five more entities",
+      "Same team"
+     ],
+     "verdict": "Recommended"
+    },
+    {
+     "name": "C: Rebuild",
+     "points": [
+      "New platform",
+      "Twelve months"
+     ],
+     "verdict": "Too slow"
+    }
+   ],
+   "highlight": 1,
+   "notes": "Recommend B."
+  },
+  {
+   "layout": "table",
+   "title": "Every entity in the pilot closed faster",
+   "columns": [
+    "Entity",
+    "Before",
+    "After"
+   ],
+   "rows": [
+    [
+     "Denmark",
+     "9.0",
+     "6.0"
+    ],
+    [
+     "India",
+     "8.5",
+     "5.9"
+    ],
+    [
+     "Brazil",
+     "10.1",
+     "6.8"
+    ]
+   ],
+   "highlight_row": 1,
+   "notes": "India led."
+  },
+  {
+   "layout": "chart",
+   "title": "Exceptions shrank as the model learned",
+   "type": "line",
+   "categories": [
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct"
+   ],
+   "series": [
+    {
+     "name": "Exceptions",
+     "values": [
+      420,
+      310,
+      240,
+      180
+     ]
+    },
+    {
+     "name": "Target",
+     "values": [
+      400,
+      350,
+      300,
+      250
+     ]
+    }
+   ],
+   "notes": "Two series."
+  },
+  {
+   "layout": "chart",
+   "title": "Most remaining effort sits in approvals",
+   "type": "pie",
+   "categories": [
+    "Approvals",
+    "Matching",
+    "Other"
+   ],
+   "series": [
+    {
+     "name": "Share",
+     "values": [
+      0.55,
+      0.3,
+      0.15
+     ]
+    }
+   ],
+   "number_format": "0%",
+   "notes": "Pie."
+  },
+  {
+   "layout": "chart",
+   "title": "Both regions improved on both measures",
+   "type": "bar",
+   "categories": [
+    "EMEA",
+    "APAC"
+   ],
+   "series": [
+    {
+     "name": "Before",
+     "values": [
+      9,
+      8
+     ]
+    },
+    {
+     "name": "After",
+     "values": [
+      6,
+      5.5
+     ]
+    }
+   ],
+   "notes": "Bar."
+  },
+  {
+   "layout": "chart",
+   "title": "Manual work now splits evenly across teams",
+   "type": "stacked",
+   "categories": [
+    "Q1",
+    "Q2"
+   ],
+   "series": [
+    {
+     "name": "AR",
+     "values": [
+      5,
+      3
+     ]
+    },
+    {
+     "name": "AP",
+     "values": [
+      4,
+      3
+     ]
+    }
+   ],
+   "notes": "Stacked."
+  },
+  {
+   "layout": "image",
+   "title": "The new review screen puts exceptions first",
+   "path": "pic.png",
+   "caption": "Reviewer view, October build",
+   "items": [
+    "Exceptions sorted by value",
+    "One-click approve"
+   ],
+   "notes": "Screenshot."
+  },
+  {
+   "layout": "timeline",
+   "title": "Rollout reaches all entities by next September",
+   "steps": [
+    {
+     "label": "Q1",
+     "text": "Five entities"
+    },
+    {
+     "label": "Q2",
+     "text": "Approvals automated"
+    },
+    {
+     "label": "Q3",
+     "text": "All entities live"
+    }
+   ],
+   "notes": "Timeline."
+  },
+  {
+   "layout": "quote",
+   "text": "We closed October on day six for the first time.",
+   "by": "Regional controller",
+   "notes": "Quote."
+  },
+  {
+   "layout": "closing",
+   "title": "Approve the expansion to five entities",
+   "items": [
+    "Fund two engineers",
+    "Start in January"
+   ],
+   "contact": "finance-platform team",
+   "notes": "Ask."
+  },
+  {
+   "layout": "summary",
+   "title": "Expanding the close platform cuts two days from every month end",
+   "ask": "Approve two engineers to roll out to five more entities from January",
+   "reasons": [
+    {
+     "head": "The pilot works",
+     "text": "Close fell from eight days to six in the three pilot entities"
+    },
+    {
+     "head": "It scales cheaply",
+     "text": "Connectors are reused; each entity takes two weeks"
+    },
+    {
+     "head": "Risk is contained",
+     "text": "Staged rollout with a fallback to the old process"
+    }
+   ],
+   "notes": "Summary."
+  },
+  {
+   "layout": "scorecard",
+   "title": "Pilot entities beat control on every close metric",
+   "columns": [
+    "Metric",
+    "Control",
+    "Pilot"
+   ],
+   "rows": [
+    [
+     "Days to close",
+     "8",
+     "6",
+     "-2 days"
+    ],
+    [
+     "Manual journals",
+     "420",
+     "180",
+     "-57%"
+    ],
+    [
+     "Late adjustments",
+     "12",
+     "15",
+     "+3",
+     "bad"
+    ]
+   ],
+   "highlight_col": 2,
+   "notes": "Scorecard."
+  }
+ ]
+}

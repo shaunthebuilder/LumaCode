@@ -35,7 +35,7 @@ THEMES = {
                 accents=["#E07A55", "#9AAE5C", "#7FA0C0"]),
 }
 LAYOUTS = ("title", "section", "statement", "bullets", "two_col", "compare", "kpis", "chart", "table",
-           "image", "timeline", "quote", "closing")
+           "image", "timeline", "quote", "closing", "summary", "scorecard")
 NON_CONTENT = {"title", "section", "statement", "quote", "closing"}
 CHARTS = {"bar": XL_CHART_TYPE.BAR_CLUSTERED, "column": XL_CHART_TYPE.COLUMN_CLUSTERED,
           "line": XL_CHART_TYPE.LINE_MARKERS, "pie": XL_CHART_TYPE.PIE, "stacked": XL_CHART_TYPE.COLUMN_STACKED}
@@ -137,6 +137,20 @@ def validate(spec: dict) -> None:
             _need(isinstance(st, list) and 3 <= len(st) <= 6, where, "'steps' needs 3-6 {label, text}")
             for k in st:
                 _need(isinstance(k, dict) and isinstance(k.get("label"), str), where, "each step needs a 'label'")
+        elif lay == "summary":
+            rs = s.get("reasons")
+            _need(isinstance(rs, list) and 2 <= len(rs) <= 4, where, "'reasons' needs 2-4 {head, text}")
+            for k in rs:
+                _need(isinstance(k, dict) and isinstance(k.get("head"), str), where, "each reason needs a 'head'")
+            txt("ask", req=False)
+        elif lay == "scorecard":
+            cols, rows = s.get("columns"), s.get("rows")
+            _need(isinstance(cols, list) and 3 <= len(cols) <= 4, where,
+                  "'columns' needs [metric, 2-3 value columns]")
+            _need(isinstance(rows, list) and 1 <= len(rows) <= 7, where, "'rows' needs 1-7 rows")
+            for j, r in enumerate(rows, 1):
+                _need(isinstance(r, list) and len(cols) <= len(r) <= len(cols) + 2, where,
+                      f"row {j} needs [metric, {len(cols) - 1} values, change?, 'good'|'bad'?]")
         elif lay == "closing" and s.get("items") is not None:
             _items(s["items"], where, most=5)
 
@@ -320,8 +334,13 @@ def draw(c, sl, s):
         _rect(c, sl, 0, 0, 0.35, H, c.acc(0), name="marker")
         _text(c, sl, 1.0, 0.9, 11.3, 1.4, [s["title"]], 28, 40, font=HEAD, name="title:closing", what="title")
         if s.get("items"):
-            _card(c, sl, 1.0, 2.6, 11.3, 3.1)
-            _text(c, sl, 1.3, 2.8, 10.7, 2.7, _bul(s["items"]), 14, 20, what="next steps")
+            paras = [(p[0], p[1]) for p in _bul(s["items"])]
+            size, th = _fit(paras, 10.7, 3.4, 14, 22)
+            ch = th + 0.5
+            y = _vc(ch, 2.45, 5.9)
+            _card(c, sl, 1.0, y, 11.3, ch)
+            _rect(c, sl, 1.0, y, 0.08, ch, c.acc(1), name="marker")
+            _text(c, sl, 1.3, y + 0.2, 10.7, th + 0.05, _bul(s["items"]), 14, size, what="next steps")
         if s.get("contact"):
             _text(c, sl, 1.0, 6.0, 11.3, 0.6, [s["contact"]], 14, 16, color="muted")
     else:
@@ -332,45 +351,93 @@ def draw(c, sl, s):
         sl.notes_slide.notes_text_frame.text = s["notes"]
 
 
+def _h(paras, size, w):
+    """Estimated height (in) of paras [(text, scale)] at size in a box w wide, incl. frame margins."""
+    norm = [(p, 1.0) if isinstance(p, str) else (p[0], p[1]) for p in paras]
+    need = sum(max(1, math.ceil(len(t) / max(1, int((w - 0.2) * 72 / (size * sc * 0.52))))) * size * sc * 1.2
+               for t, sc in norm)
+    return need / 72 + 0.12 * len(norm) + 0.1
+
+
+def _fit(paras, w, h, lo, hi):
+    """Largest size in lo..hi whose estimated height fits h; returns (size, height)."""
+    norm = [(p, 1.0) if isinstance(p, str) else (p[0], p[1]) for p in paras]
+    for s in range(hi, lo - 1, -1):
+        if _h(norm, s, w) <= h:
+            return s, _h(norm, s, w)
+    return lo, _h(norm, lo, w)
+
+
+def _vc(h, top=None, bottom=None):
+    """y that centers a block of height h between top and bottom (default: the body area)."""
+    top = BODY_Y if top is None else top
+    bottom = BODY_Y + BODY_H if bottom is None else bottom
+    return top + max(0.0, (bottom - top - h) / 2)
+
+
 def _l_bullets(c, sl, s):
-    _text(c, sl, M, BODY_Y, W - 2 * M, BODY_H, _bul(s["items"]), 14, 20, what="bullet list")
+    _text(c, sl, M, BODY_Y, W - 2 * M, BODY_H, _bul(s["items"]), 14, 24, anchor=MSO_ANCHOR.MIDDLE,
+          what="bullet list")
 
 
 def _l_two_col(c, sl, s):
-    for (x, w), side, i in zip(_cols(2), ("left", "right"), (0, 1)):
+    cols = _cols(2)
+    w = cols[0][1]
+    bh = {}
+    for side in ("left", "right"):
+        bh[side] = _fit([(p[0], p[1]) for p in _bul(s[side]["items"])], w - 0.4, BODY_H - 1.5, 14, 20)
+    size = min(bh["left"][0], bh["right"][0])
+    th = max(_h([(p[0], p[1]) for p in _bul(s[sd]["items"])], size, w - 0.4) for sd in ("left", "right"))
+    ch = min(BODY_H, max(2.6, th + 1.45))
+    y = _vc(ch)
+    for (x, w), side, i in zip(cols, ("left", "right"), (0, 1)):
         col = s[side]
-        _card(c, sl, x, BODY_Y, w, BODY_H)
-        _rect(c, sl, x + 0.3, BODY_Y + 0.3, 0.5, 0.05, c.acc(i), name="marker")
+        _card(c, sl, x, y, w, ch)
+        _rect(c, sl, x + 0.3, y + 0.3, 0.5, 0.05, c.acc(i), name="marker")
         if col.get("heading"):
-            _text(c, sl, x + 0.2, BODY_Y + 0.4, w - 0.4, 0.7, [col["heading"]], 18, 22, font=HEAD, what="heading")
-        _text(c, sl, x + 0.2, BODY_Y + 1.15, w - 0.4, BODY_H - 1.35, _bul(col["items"]), 14, 18,
-              what=f"{side} column")
+            _text(c, sl, x + 0.2, y + 0.4, w - 0.4, 0.7, [col["heading"]], 18, 24, font=HEAD, what="heading")
+        _text(c, sl, x + 0.2, y + 1.15, w - 0.4, ch - 1.3, _bul(col["items"]), 14, size, what=f"{side} column")
 
 
 def _l_compare(c, sl, s):
     hl = s.get("highlight")
-    for i, ((x, w), op) in enumerate(zip(_cols(len(s["options"])), s["options"])):
-        _card(c, sl, x, BODY_Y, w, BODY_H, hi=(i == hl))
-        _rect(c, sl, x, BODY_Y, w, 0.08, c.acc(0) if i == hl else c.rgb("line"), name="marker")
-        _text(c, sl, x + 0.2, BODY_Y + 0.25, w - 0.4, 0.7, [op["name"]], 18, 22, font=HEAD, what="option name")
-        _text(c, sl, x + 0.2, BODY_Y + 1.0, w - 0.4, BODY_H - 2.1, _bul(op["points"]), 14, 16, what="option points")
+    ops = s["options"]
+    cols = _cols(len(ops))
+    w = cols[0][1]
+    size = min(_fit([(p[0], p[1]) for p in _bul(op["points"])], w - 0.4, BODY_H - 2.0, 14, 20)[0] for op in ops)
+    ph = max(_h([(p[0], p[1]) for p in _bul(op["points"])], size, w - 0.4) for op in ops)
+    nh = max(_fit([op["name"]], w - 0.4, 1.0, 18, 24)[1] for op in ops)
+    vh = 0.7 if any(op.get("verdict") for op in ops) else 0
+    ch = min(BODY_H, nh + ph + vh + 0.55)
+    y = _vc(ch)
+    for i, ((x, w), op) in enumerate(zip(cols, ops)):
+        _card(c, sl, x, y, w, ch, hi=(i == hl))
+        _rect(c, sl, x, y, w, 0.08, c.acc(0) if i == hl else c.rgb("line"), name="marker")
+        _text(c, sl, x + 0.2, y + 0.25, w - 0.4, nh, [op["name"]], 18, 24, font=HEAD, what="option name")
+        _text(c, sl, x + 0.2, y + 0.25 + nh, w - 0.4, ph + 0.05, _bul(op["points"]), 14, size,
+              what="option points")
         if op.get("verdict"):
-            _text(c, sl, x + 0.2, BODY_Y + BODY_H - 1.0, w - 0.4, 0.85, [op["verdict"]], 14, 16, bold=True,
+            _text(c, sl, x + 0.2, y + ch - 0.75, w - 0.4, 0.6, [op["verdict"]], 16, 18, bold=True,
                   color=c.acc(0) if i == hl else "ink", what="verdict")
 
 
 def _l_kpis(c, sl, s):
-    for i, ((x, w), k) in enumerate(zip(_cols(len(s["items"])), s["items"])):
-        _card(c, sl, x, BODY_Y + 0.4, w, 3.4)
-        _rect(c, sl, x + 0.3, BODY_Y + 0.75, 0.5, 0.05, c.acc(i), name="marker")
-        _text(c, sl, x + 0.2, BODY_Y + 0.9, w - 0.4, 1.3, [str(k["value"])], 36, 48, font=HEAD,
-              color=c.acc(i), what="kpi value")
-        _text(c, sl, x + 0.2, BODY_Y + 2.2, w - 0.4, 0.9, [str(k["label"])], 14, 18, what="kpi label")
+    items = s["items"]
+    delta = any(k.get("delta") for k in items)
+    ch = 3.7 if delta else 3.25
+    y = _vc(ch)
+    for i, ((x, w), k) in enumerate(zip(_cols(len(items)), items)):
+        _card(c, sl, x, y, w, ch)
+        _rect(c, sl, x + 0.3, y + 0.35, 0.5, 0.05, c.acc(i), name="marker")
+        _text(c, sl, x + 0.2, y + 0.5, w - 0.4, 1.35, [str(k["value"])], 32, 54, font=HEAD,
+              color=c.acc(i), anchor=MSO_ANCHOR.MIDDLE, what="kpi value")
+        _text(c, sl, x + 0.2, y + 1.9, w - 0.4, 1.25, [str(k["label"])], 14, 20, what="kpi label")
         if k.get("delta"):
-            _text(c, sl, x + 0.2, BODY_Y + 3.05, w - 0.4, 0.5, [str(k["delta"])], 14, 14, color="muted")
+            _text(c, sl, x + 0.2, y + 3.15, w - 0.4, 0.45, [str(k["delta"])], 14, 16, color="muted")
 
 
 def _l_chart(c, sl, s):
+    from pptx.enum.chart import XL_AXIS_CROSSES, XL_LABEL_POSITION
     cd = CategoryChartData()
     cd.categories = [str(x) for x in s["categories"]]
     for se in s["series"]:
@@ -380,24 +447,26 @@ def _l_chart(c, sl, s):
     gf = sl.shapes.add_chart(CHARTS[s["type"]], Inches(M), Inches(BODY_Y), Inches(gw), Inches(BODY_H), cd)
     ch = gf.chart
     ch.has_title = False  # the slide title carries the message; no auto chart title
-    ch.font.name, ch.font.size = BODY, Pt(12)
+    ch.font.name, ch.font.size = BODY, Pt(14)
     ch.font.color.rgb = c.rgb("ink")
     pie = s["type"] == "pie"
-    ch.has_legend = pie or len(s["series"]) > 1
+    ch.has_legend = (not pie) and len(s["series"]) > 1
     if ch.has_legend:
         ch.legend.position = XL_LEGEND_POSITION.BOTTOM
         ch.legend.include_in_layout = False
-        ch.legend.font.size = Pt(12)
+        ch.legend.font.size = Pt(14)
     plot = ch.plots[0]
+    nf = s.get("number_format")
     if pie:
         for i, pt in enumerate(plot.series[0].points):
             pt.format.fill.solid()
             pt.format.fill.fore_color.rgb = c.acc(i)
         plot.has_data_labels = True
-        plot.data_labels.font.size = Pt(12)
-        if s.get("number_format"):
-            plot.data_labels.number_format = s["number_format"]
-            plot.data_labels.number_format_is_linked = False
+        dl = plot.data_labels
+        dl.font.size = Pt(14)
+        dl.show_category_name, dl.show_percentage, dl.show_value = True, True, False
+        dl.number_format, dl.number_format_is_linked = "0%", False
+        dl.position = XL_LABEL_POSITION.BEST_FIT
     else:
         for i, se in enumerate(plot.series):
             if s["type"] == "line":
@@ -414,27 +483,48 @@ def _l_chart(c, sl, s):
         va.has_minor_gridlines = False
         va.format.line.fill.background()
         ca.format.line.color.rgb = c.rgb("line")
-        va.tick_labels.font.size = ca.tick_labels.font.size = Pt(12)
+        va.tick_labels.font.size = ca.tick_labels.font.size = Pt(14)
         va.tick_labels.font.color.rgb = c.rgb("muted")
-        if s.get("number_format"):
-            va.tick_labels.number_format = s["number_format"]
+        if nf:
+            va.tick_labels.number_format = nf
             va.tick_labels.number_format_is_linked = False
+        if s["type"] == "bar":  # first category on top, value axis stays at the bottom
+            ca.reverse_order = True
+            ca.crosses = XL_AXIS_CROSSES.MAXIMUM
+        if s.get("labels", True):
+            plot.has_data_labels = True
+            dl = plot.data_labels
+            dl.font.size = Pt(14)
+            dl.font.color.rgb = c.rgb("ink")
+            dl.show_value = True
+            if nf:
+                dl.number_format, dl.number_format_is_linked = nf, False
+            dl.position = {"line": XL_LABEL_POSITION.ABOVE, "stacked": XL_LABEL_POSITION.CENTER}.get(
+                s["type"], XL_LABEL_POSITION.OUTSIDE_END)
+            va.visible = False
     if tw:
-        x = W - M - tw
-        _card(c, sl, x, BODY_Y, tw, BODY_H)
-        _rect(c, sl, x + 0.3, BODY_Y + 0.35, 0.5, 0.05, c.acc(0), name="marker")
-        _text(c, sl, x + 0.2, BODY_Y + 0.5, tw - 0.4, BODY_H - 0.7, [s["takeaway"]], 14, 20, what="takeaway")
+        size, th = _fit([s["takeaway"]], tw - 0.4, BODY_H - 0.9, 18, 24)
+        ch_h = min(BODY_H, th + 0.75)
+        x, y = W - M - tw, _vc(ch_h)
+        _card(c, sl, x, y, tw, ch_h)
+        _rect(c, sl, x + 0.3, y + 0.3, 0.5, 0.05, c.acc(0), name="marker")
+        _text(c, sl, x + 0.2, y + 0.5, tw - 0.4, th + 0.05, [s["takeaway"]], 18, size, font=HEAD,
+              what="takeaway")
 
 
 def _l_table(c, sl, s):
     cols, rows = s["columns"], s["rows"]
-    rh = min(0.55, BODY_H / (len(rows) + 1))
-    gf = sl.shapes.add_table(len(rows) + 1, len(cols), Inches(M), Inches(BODY_Y), Inches(W - 2 * M),
-                             Inches(rh * (len(rows) + 1)))
+    n = len(rows) + 1
+    size = 16 if len(rows) <= 4 else 14 if len(rows) <= 6 else 12
+    cw = (W - 2 * M) / len(cols)
+    longest = max(len(str(v)) for r in [cols] + rows for v in r)
+    est = _h([("x" * longest, 1.0)], size, cw - 0.04) + 0.15
+    rh = min(BODY_H / n, max(0.75, est))
+    y = _vc(rh * n)
+    gf = sl.shapes.add_table(n, len(cols), Inches(M), Inches(y), Inches(W - 2 * M), Inches(rh * n))
     tb = gf.table
     hl = s.get("highlight_row")
-    size = 14 if len(rows) <= 6 else 12
-    for r in range(len(rows) + 1):
+    for r in range(n):
         tb.rows[r].height = Inches(rh)
         for k in range(len(cols)):
             cell = tb.cell(r, k)
@@ -450,7 +540,7 @@ def _l_table(c, sl, s):
                 col, bold, txt = c.rgb("ink"), (hl == r - 1), str(rows[r - 1][k])
                 if hl == r - 1:
                     col = c.acc(0)
-            cell.margin_left = cell.margin_right = Inches(0.12)
+            cell.margin_left = cell.margin_right = Inches(0.15)
             cell.vertical_anchor = MSO_ANCHOR.MIDDLE
             tf = cell.text_frame
             tf.word_wrap = True
@@ -458,6 +548,74 @@ def _l_table(c, sl, s):
             run.text = txt
             run.font.name, run.font.size, run.font.bold = BODY, Pt(size), bold
             run.font.color.rgb = col
+
+
+def _l_summary(c, sl, s):
+    rs = s["reasons"]
+    ask_h = 0
+    if s.get("ask"):
+        ask_h = 0.75
+        _rect(c, sl, M, BODY_Y + 0.08, 0.06, 0.5, c.acc(0), name="marker")
+        _text(c, sl, M + 0.15, BODY_Y, W - 2 * M - 0.15, 0.66, [s["ask"]], 16, 22, bold=True,
+              color=c.acc(0), anchor=MSO_ANCHOR.MIDDLE, what="ask")
+    cols = _cols(len(rs))
+    w = cols[0][1]
+    top = BODY_Y + ask_h
+    size = min(_fit([str(r.get("text", ""))], w - 0.5, 2.6, 14, 18)[0] for r in rs)
+    hh = max(_fit([r["head"]], w - 0.5, 1.2, 18, 20)[1] for r in rs)
+    tth = max(_h([str(r.get("text", ""))], size, w - 0.5) for r in rs)
+    ch = min(BODY_Y + BODY_H - top, 1.15 + hh + tth + 0.25)
+    y = _vc(ch, top)
+    for i, ((x, w), r) in enumerate(zip(cols, rs)):
+        _card(c, sl, x, y, w, ch)
+        _rect(c, sl, x + 0.3, y + 0.3, 0.6, 0.6, c.acc(i), rounded=True, name="marker")
+        _text(c, sl, x + 0.3, y + 0.3, 0.6, 0.6, [str(i + 1)], 20, 20, font=HEAD, bold=True,
+              color=c.rgb("card"), align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE, name="number")
+        _text(c, sl, x + 0.2, y + 1.05, w - 0.4, hh, [r["head"]], 18, 20, font=HEAD, bold=True,
+              what="reason head")
+        if r.get("text"):
+            _text(c, sl, x + 0.2, y + 1.05 + hh, w - 0.4, tth + 0.05, [r["text"]], 14, size, color="muted",
+                  what="reason text")
+
+
+def _l_scorecard(c, sl, s):
+    cols, rows = s["columns"], s["rows"]
+    nv = len(cols) - 1
+    has_chg = any(len(r) > nv + 1 and str(r[nv + 1]).strip() for r in rows)
+    hc = s.get("highlight_col")
+    tw = W - 2 * M
+    mw = tw * (0.40 if has_chg else 0.48)
+    vw = (tw - mw) / (nv + (1 if has_chg else 0))
+    hdr = 0.55
+    rh = min(1.0, (BODY_H - hdr) / len(rows))
+    y0 = _vc(hdr + rh * len(rows))
+    heads = [str(h) for h in cols] + (["Change"] if has_chg and len(cols) == nv + 1 else [])
+    if s.get("change_label") and has_chg:
+        heads[-1] = s["change_label"]
+    xs = [M] + [M + mw + j * vw for j in range(len(heads) - 1)]
+    ws = [mw] + [vw] * (len(heads) - 1)
+    if isinstance(hc, int) and 1 <= hc <= nv:
+        _rect(c, sl, xs[hc], y0, ws[hc], hdr + rh * len(rows), c.rgb("card"), c.rgb("line"), name="card")
+    for j, (x, w, t) in enumerate(zip(xs, ws, heads)):
+        _text(c, sl, x, y0, w, hdr, [t], 14, 16, bold=True, color=c.acc(0) if j == hc else "muted",
+              align=PP_ALIGN.LEFT if j == 0 else PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE, name="body",
+              what="scorecard header")
+    _rect(c, sl, M, y0 + hdr - 0.02, tw, 0.03, c.rgb("ink"), name="marker")
+    for i, r in enumerate(rows):
+        y = y0 + hdr + i * rh
+        if i:
+            _rect(c, sl, M, y - 0.005, tw, 0.01, c.rgb("line"), name="marker")
+        _text(c, sl, xs[0], y, ws[0], rh, [str(r[0])], 14, 18, anchor=MSO_ANCHOR.MIDDLE, what="metric")
+        for j in range(1, nv + 1):
+            _text(c, sl, xs[j], y, ws[j], rh, [str(r[j])], 16, 22, font=HEAD, bold=(j == hc),
+                  color=c.acc(0) if j == hc else "ink", align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE,
+                  what="scorecard value")
+        if has_chg and len(r) > nv + 1 and str(r[nv + 1]).strip():
+            bad = len(r) > nv + 2 and str(r[nv + 2]).lower() == "bad"
+            good_c = c.acc(1) if c.spec.get("theme", "warm") != "mono" else c.acc(0)
+            bad_c = c.acc(3) if c.spec.get("theme") == "mono" else c.acc(0)
+            _text(c, sl, xs[-1], y, ws[-1], rh, [str(r[nv + 1])], 16, 22, bold=True, color=bad_c if bad else good_c,
+                  align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE, what="change")
 
 
 def _l_image(c, sl, s):
@@ -481,7 +639,10 @@ def _l_image(c, sl, s):
 
 def _l_timeline(c, sl, s):
     st = s["steps"]
-    ly = 3.35
+    w0 = _cols(len(st), gap=0.2)[0][1]
+    tsz, th = min((_fit([str(k.get("text", ""))], w0, 2.6, 14, 18) for k in st), key=lambda t: t[0])
+    th = max(_h([str(k.get("text", ""))], tsz, w0) for k in st)
+    ly = _vc(1.5 + th) + 1.15
     _rect(c, sl, M, ly - 0.015, W - 2 * M, 0.03, c.rgb("line"), name="marker")
     for i, ((x, w), step) in enumerate(zip(_cols(len(st), gap=0.2), st)):
         cx = x + w / 2
@@ -490,7 +651,7 @@ def _l_timeline(c, sl, s):
         _text(c, sl, x, ly - 1.15, w, 0.9, [step["label"]], 16, 20, font=HEAD, align=PP_ALIGN.CENTER,
               anchor=MSO_ANCHOR.BOTTOM, what="step label")
         if step.get("text"):
-            _text(c, sl, x, ly + 0.35, w, 2.9, [step["text"]], 14, 16, color="muted", align=PP_ALIGN.CENTER,
+            _text(c, sl, x, ly + 0.35, w, th + 0.05, [step["text"]], 14, tsz, color="muted", align=PP_ALIGN.CENTER,
                   what="step text")
 
 
@@ -590,6 +751,12 @@ def check(path, root=None) -> dict:
                 add(n, "overflow", f"text '{tf.text[:40]}' likely overflows its box at {size:g}pt")
         if sl.has_notes_slide and EM in sl.notes_slide.notes_text_frame.text:
             add(n, "em_dash", "em dash in speaker notes")
+        for sh in sl.shapes:
+            if getattr(sh, "has_chart", False) and sh.has_chart:
+                why = _mixed(sh.chart)
+                if why:
+                    add(n, "mixed_units", f"chart {why}; never mix units on one chart: use kpis with deltas "
+                        "or the 'scorecard' layout")
         content = layout not in NON_CONTENT and layout is not None
         if words > 60:
             add(n, "too_many_words", f"{words} words of body text; aim for 60 or fewer")
@@ -606,6 +773,38 @@ def check(path, root=None) -> dict:
         else:
             run_plain = 0
     return {"ok": not issues, "issues": issues}
+
+
+_UNITS = {"day": "days", "days": "days", "%": "%", "percent": "%", "nps": "NPS", "call": "calls",
+          "calls": "calls", "hour": "hours", "hours": "hours", "pts": "points", "points": "points",
+          "tickets": "tickets", "customers": "customers", "arr": "money", "$": "money", "eur": "money",
+          "usd": "money", "revenue": "money", "cost": "money"}
+
+
+def _mixed(chart) -> str:
+    """Why a chart compares metrics in different units, or '' if it looks fine."""
+    import re
+    try:
+        if chart.chart_type == XL_CHART_TYPE.PIE:
+            return ""
+        plot = chart.plots[0]
+        cats = [str(x) for x in plot.categories]
+        units = set()
+        for cat in cats:
+            toks = re.findall(r"[a-z]+|%|\$", cat.lower())
+            found = {_UNITS[t] for t in toks if t in _UNITS}
+            if "NPS" in found:  # "Day-30 NPS" is an NPS score, not days
+                found = {"NPS"}
+            units |= found
+        if len(units) >= 2:
+            return f"compares categories in different units ({', '.join(sorted(units))})"
+        for se in plot.series:
+            vals = [abs(v) for v in se.values if v]
+            if len(vals) >= 2 and max(vals) / min(vals) > 50:
+                return f"series '{se.name}' spans {max(vals) / min(vals):.0f}x between categories"
+    except Exception:  # noqa: BLE001 - a lint, never fatal
+        return ""
+    return ""
 
 
 def render(path, root=None, timeout=90, prefix="slide", pngs=True) -> dict:

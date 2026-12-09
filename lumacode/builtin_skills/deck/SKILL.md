@@ -37,10 +37,12 @@ To change a deck later, edit `deck.json` and rebuild. To change a `.pptx` you di
 
 | The slide's message is... | Use |
 |---|---|
+| The executive summary (always slide 2): the governing thought, the ask, 2 to 4 reasons | `summary` |
 | One number that matters (or 2 to 4) | `kpis` |
 | A trend over time | `chart` with `line` (or `column` for few periods) |
 | Amounts compared across items | `chart` with `bar` (sorted, largest first) |
 | Parts of a whole, 4 parts or fewer | `chart` with `pie`; more parts, use `bar` |
+| Metrics in different units compared before/after or pilot/control | `scorecard` (never mix units on one chart) |
 | A choice between options | `compare` (highlight the one you recommend) |
 | A plan, process or sequence | `timeline` |
 | Options against criteria, or detail people will look up | `table` |
@@ -68,6 +70,8 @@ Never put more than two text-only slides in a row. If you're writing a third bul
   "theme": "warm",
   "slides": [
     {"layout": "title", "title": "Onboarding redesign: a faster path to first value", "subtitle": "Proposal to the leadership team", "date": "March 2027"},
+    {"layout": "summary", "title": "Shorter onboarding pays for itself within two quarters", "ask": "Approve 1.2M for Q2 and Q3", "reasons": [{"head": "Churn tracks onboarding", "text": "Slow starters churn at three times the rate"}, {"head": "The pilot worked", "text": "First value in 6 days instead of 18"}, {"head": "Fast payback", "text": "Under two quarters"}]},
+    {"layout": "scorecard", "title": "The pilot beat control on every metric", "columns": ["Metric", "Control", "Pilot"], "rows": [["Days to first value", "18", "6", "-12 days"], ["Day-30 NPS", "14", "38", "+24"], ["Support cost per customer", "40", "44", "+4", "bad"]], "highlight_col": 2},
     {"layout": "statement", "title": "Shorter onboarding pays for itself within two quarters", "support": "Approve 1.2M for Q2 and Q3"},
     {"layout": "kpis", "title": "Slow onboarding is costing us customers", "items": [{"value": "38%", "label": "drop off before first report", "delta": "+6 pts YoY"}, {"value": "11 days", "label": "median time to first value"}]},
     {"layout": "chart", "title": "Churn rises with every extra onboarding day", "type": "line", "categories": ["Q1", "Q2", "Q3", "Q4"], "series": [{"name": "Churn %", "values": [7.1, 7.8, 8.4, 9.2]}], "takeaway": "+2.1 pts in a year", "number_format": "0.0", "source": "CRM, 2026"},
@@ -85,6 +89,8 @@ Never put more than two text-only slides in a row. If you're writing a third bul
 ```
 
 Themes: `warm` (cream, terracotta, olive, steel; the default), `cool` (white and navy), `mono` (black and white with one red), `ink` (dark). Any slide can take `notes` and `source`.
+
+`summary` takes 2 to 4 reasons, shown as numbered cards under the ask. `scorecard` takes 2 or 3 value columns; each row is `[metric, values..., change?, "good"|"bad"?]`, the change shows in olive (good, the default) or red (bad), and `highlight_col` (1-based value column) marks the winner. Charts get data labels by default (`"labels": false` turns them off); a bar chart lists the first category on top, so sort largest first. `deck_check` flags a chart whose categories mix units or whose values span more than 50x.
 
 ## Before you say it's done
 

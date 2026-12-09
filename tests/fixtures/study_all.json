@@ -1,0 +1,22 @@
+{
+  "title": "The Water Cycle",
+  "subject": "Science",
+  "grade": 6,
+  "minutes": 15,
+  "intro": "Water moves in a **loop** between land, sea and sky.",
+  "sections": [
+    {"heading": "Evaporation", "body": "The sun heats water.\n\n- Particles gain energy\n- Some escape as *vapour*",
+     "diagram": {"svg": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 100' onload='alert(1)'><script>alert(2)</script><rect width='200' height='100' fill='#C2623F'/><a href='javascript:alert(3)'><text x='20' y='55' fill='#fff'>Sun heats sea</text></a><foreignObject><div>x</div></foreignObject></svg>", "caption": "Heat lifts water as vapour"},
+     "key_terms": [{"term": "Evaporation", "meaning": "Liquid turning into vapour"}]},
+    {"heading": "Condensation", "body": "Vapour cools and forms droplets, which make clouds."}
+  ],
+  "examples": [
+    {"question": "Why do puddles dry faster on a hot day?", "steps": ["Heat gives particles more energy", "More particles escape as vapour"], "answer": "Evaporation is faster when it is warmer."}
+  ],
+  "quiz": [
+    {"type": "mcq", "q": "What makes water evaporate?", "choices": ["Heat from the sun", "Wind only", "The moon", "Salt"], "answer": 0, "explain": "The sun's **heat** gives particles energy."},
+    {"type": "truefalse", "q": "Clouds are made of water vapour.", "answer": false, "explain": "Clouds are tiny liquid droplets."},
+    {"type": "short", "q": "Name the stage where vapour turns back into liquid.", "accept": ["condensation"], "explain": "Cooling vapour condenses."}
+  ],
+  "summary": ["Heat drives evaporation", "Cooling drives condensation"]
+}

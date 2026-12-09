@@ -48,7 +48,7 @@ def test_mcp_endpoint(proj):
             assert init["result"]["protocolVersion"] == "2025-03-26"
             assert (await post({"jsonrpc": "2.0", "method": "notifications/initialized"}))[0] == 202
             _, lst = await post(rpc(2, "tools/list"))
-            assert [t["name"] for t in lst["result"]["tools"]] == ["update_plan", "remember"]
+            assert [t["name"] for t in lst["result"]["tools"]] == ["update_plan", "remember", "web_search", "fetch_page", "study_build", "app_check"]
             _, ok = await post(rpc(3, "tools/call", {"name": "update_plan", "arguments": {"items": [
                 {"step": "write app.py", "status": "in_progress"}, {"step": "run it", "status": "pending"}]}}))
             assert not ok["result"]["isError"]

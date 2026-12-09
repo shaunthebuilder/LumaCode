@@ -1,0 +1,234 @@
+{
+ "title": "Customer onboarding redesign",
+ "author": "",
+ "theme": "warm",
+ "slides": [
+  {
+   "layout": "title",
+   "title": "Customer onboarding redesign: a faster path to first value",
+   "subtitle": "Proposal to the leadership team",
+   "date": "December 2026"
+  },
+  {
+   "layout": "summary",
+   "title": "Rolling out guided setup protects 2.2M in ARR a year",
+   "ask": "Approve 1.2M one-off plus 0.15M a year to roll it out to all new customers from January",
+   "reasons": [
+    {
+     "head": "Slow onboarding drives churn",
+     "text": "First-year churn rose to 17.9%; customers who reach value inside 10 days churn at a third of the rate"
+    },
+    {
+     "head": "The pilot fixed it",
+     "text": "Guided setup cut time to first value from 18 days to 6 and lifted day-30 NPS by 24 points"
+    },
+    {
+     "head": "It pays back fast",
+     "text": "Churn back to about 12% protects 2.2M ARR a year; payback in under two quarters"
+    }
+   ],
+   "notes": "Recommendation on slide 2. The pilot proved the fix; Option B scales it; payback is under two quarters."
+  },
+  {
+   "layout": "kpis",
+   "title": "First-year churn rose to 17.9% as onboarding stalls",
+   "items": [
+    {
+     "value": "19 days",
+     "label": "median time to first value, peers report 5 to 7"
+    },
+    {
+     "value": "31%",
+     "label": "never send a first invoice within 60 days, 58% of them churn in year one"
+    },
+    {
+     "value": "17.9%",
+     "label": "first-year churn in 2026, up from 14.6% in 2025"
+    }
+   ],
+   "source": "Tallyline customer data, 2025 to 2026"
+  },
+  {
+   "layout": "kpis",
+   "title": "Customers who reach value inside 10 days churn at a third of the rate",
+   "items": [
+    {
+     "value": "6.1%",
+     "label": "first-year churn when first value comes within 10 days"
+    },
+    {
+     "value": "22.4%",
+     "label": "first-year churn when first value takes longer"
+    }
+   ],
+   "source": "Tallyline customer data, 2025 to 2026",
+   "notes": "Time to first value is the lever churn tracks, not support effort."
+  },
+  {
+   "layout": "chart",
+   "title": "Three setup steps cause 87% of onboarding tickets",
+   "type": "bar",
+   "categories": [
+    "ERP connection setup",
+    "Importing customer lists",
+    "Approval workflow config",
+    "Other"
+   ],
+   "series": [
+    {
+     "name": "Share of tickets",
+     "values": [
+      41,
+      27,
+      19,
+      13
+     ]
+    }
+   ],
+   "takeaway": "The fix targets the three known blockers directly",
+   "number_format": "0",
+   "source": "212 tickets tagged onboarding, Jan to Oct 2026"
+  },
+  {
+   "layout": "scorecard",
+   "title": "The pilot cut time to first value from 18 days to 6",
+   "columns": [
+    "Metric",
+    "Current flow",
+    "Guided setup pilot"
+   ],
+   "rows": [
+    [
+     "Days to first value",
+     "18",
+     "6",
+     "-12 days"
+    ],
+    [
+     "Onboarding calls per customer",
+     "4.3",
+     "1.6",
+     "-2.7 calls"
+    ],
+    [
+     "Never reach value in 60 days",
+     "30%",
+     "9%",
+     "-21 pts"
+    ],
+    [
+     "Day-30 NPS",
+     "14",
+     "38",
+     "+24"
+    ]
+   ],
+   "highlight_col": 2,
+   "source": "Pilot, July to Oct 2026: 64 customers vs 70 control",
+   "notes": "Pilot customers may be more motivated. Mitigated by the staged rollout with a holdout group."
+  },
+  {
+   "layout": "compare",
+   "title": "Option B delivers the biggest churn cut for the least cost",
+   "options": [
+    {
+     "name": "A: Add specialists",
+     "points": [
+      "0.3M a year",
+      "Calls are the bottleneck, not people"
+     ]
+    },
+    {
+     "name": "B: Roll out guided setup",
+     "points": [
+      "1.2M one-off plus 0.15M a year",
+      "Churn back to about 12%"
+     ],
+     "verdict": "Recommended"
+    },
+    {
+     "name": "C: Self-serve rebuild",
+     "points": [
+      "3.5M over 12 months",
+      "Unproven"
+     ]
+    }
+   ],
+   "highlight": 1
+  },
+  {
+   "layout": "kpis",
+   "title": "Option B pays for itself in under two quarters",
+   "items": [
+    {
+     "value": "2.2M",
+     "label": "ARR protected a year, churn from 17.9% to about 12%"
+    },
+    {
+     "value": "0.2M",
+     "label": "onboarding call savings a year"
+    },
+    {
+     "value": "Under 2 quarters",
+     "label": "payback after rollout"
+    }
+   ],
+   "source": "Finance: 1 churn point is worth 0.38M ARR a year",
+   "notes": "About 520 new customers a year, average contract 25K. 5.9 churn points at 0.38M each."
+  },
+  {
+   "layout": "table",
+   "title": "Three risks are known and each has a mitigation",
+   "columns": [
+    "Risk",
+    "Mitigation"
+   ],
+   "rows": [
+    [
+     "ERP vendors change connector APIs",
+     "Contract tests plus 0.15M a year in budget"
+    ],
+    [
+     "Pilot customers may be self-selected",
+     "Staged rollout with a 50% holdout for one quarter"
+    ],
+    [
+     "Two squads leave the reporting roadmap",
+     "Reporting slips one quarter, agreed by Sales"
+    ]
+   ]
+  },
+  {
+   "layout": "timeline",
+   "title": "Full rollout reaches every new customer by April",
+   "steps": [
+    {
+     "label": "January",
+     "text": "Staff two squads, harden connectors"
+    },
+    {
+     "label": "Feb to Mar",
+     "text": "Staged rollout, 50% holdout group"
+    },
+    {
+     "label": "April",
+     "text": "Full rollout if first value is under 8 days"
+    },
+    {
+     "label": "June",
+     "text": "Review churn impact with leadership"
+    }
+   ]
+  },
+  {
+   "layout": "closing",
+   "title": "Approve 1.2M today and we start in January",
+   "items": [
+    "Approve 1.2M one-off plus 0.15M a year",
+    "Name a sponsor from Customer Success",
+    "Decision needed by 15 January 2027"
+   ],
+   "contact": ""
+  }
+ ]
+}

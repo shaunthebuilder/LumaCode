@@ -102,7 +102,7 @@ def test_mcp_deck_build_and_refusals(tmp_path):
     project(tmp_path)
     s = Sess(tmp_path, "write")
     r = call(s, "tools/call", {"name": "deck_build", "arguments": {"spec_path": "deck.json", "out_path": "d.pptx"}})
-    assert not r["result"]["isError"] and json.loads(r["result"]["content"][0]["text"])["slides"] == 17
+    assert not r["result"]["isError"] and json.loads(r["result"]["content"][0]["text"])["slides"] == 19
     assert s.events[0][0] == "artifact"
     r = call(s, "tools/call", {"name": "deck_check", "arguments": {"path": "../../etc/passwd"}})
     assert r["result"]["isError"] and "outside" in r["result"]["content"][0]["text"]
@@ -126,3 +126,60 @@ def test_no_shape_has_a_shadow(tmp_path):
             ref = sp.find(qn("p:style"))
             assert ref is None or ref.find(qn("a:effectRef")).get("idx") == "0"
     assert n > 0
+
+
+OLD_SLIDE6 = {"layout": "chart", "title": "The pilot cut time to first value from 18 days to 6", "type": "bar",
+              "categories": ["Days to first value", "Onboarding calls", "Never value in 60 days", "Day-30 NPS"],
+              "series": [{"name": "Current flow", "values": [18, 4.3, 30, 14]},
+                         {"name": "Guided setup pilot", "values": [6, 1.6, 9, 38]}],
+              "takeaway": "Every metric moved", "source": "Pilot"}
+
+
+def _one(tmp_path, *slides):
+    (tmp_path / "d.json").write_text(json.dumps({"title": "T", "slides": list(slides)}))
+    r = deck.build("d.json", "d.pptx", root=tmp_path)
+    return Presentation(r["path"])
+
+
+def test_summary_and_scorecard(tmp_path):
+    prs = _one(tmp_path,
+               {"layout": "summary", "title": "Guided setup protects 2.2M in ARR", "ask": "Approve 1.2M",
+                "reasons": [{"head": "Churn", "text": "17.9%"}, {"head": "Pilot", "text": "6 days"}]},
+               {"layout": "scorecard", "title": "The pilot beat control on every metric",
+                "columns": ["Metric", "Before", "After"],
+                "rows": [["Days", "18", "6", "-12 days"], ["Late fixes", "2", "3", "+1", "bad"]], "highlight_col": 2})
+    s1 = [sh.text_frame.text for sh in prs.slides[0].shapes if sh.has_text_frame]
+    assert "Approve 1.2M" in s1 and "1" in s1 and "2" in s1 and "Churn" in s1
+    runs = {sh.text_frame.text: sh.text_frame.paragraphs[0].runs[0].font
+            for sh in prs.slides[1].shapes if sh.has_text_frame and sh.text_frame.text}
+    assert runs["-12 days"].bold and runs["-12 days"].color.rgb != runs["+1"].color.rgb
+    with pytest.raises(ValueError, match="reasons"):
+        _one(tmp_path, {"layout": "summary", "title": "x y z w", "reasons": []})
+
+
+def test_bar_reversed_with_data_labels(tmp_path):
+    prs = _one(tmp_path, {"layout": "chart", "title": "Three steps cause most tickets", "type": "bar",
+                          "categories": ["A", "B", "C"], "series": [{"name": "s", "values": [41, 27, 19]}],
+                          "number_format": "0"})
+    ch = next(sh for sh in prs.slides[0].shapes if sh.has_chart).chart
+    assert ch.category_axis.reverse_order is True
+    assert ch.plots[0].has_data_labels and ch.plots[0].data_labels.number_format == "0"
+    assert ch.value_axis.visible is False
+
+
+def test_mixed_units_flagged(tmp_path):
+    _one(tmp_path, OLD_SLIDE6)
+    kinds = [i for i in deck.check("d.pptx", root=tmp_path)["issues"] if i["kind"] == "mixed_units"]
+    assert kinds and "scorecard" in kinds[0]["detail"]
+    ok = dict(OLD_SLIDE6, categories=["Q1", "Q2", "Q3", "Q4"])
+    _one(tmp_path, ok)
+    assert not [i for i in deck.check("d.pptx", root=tmp_path)["issues"] if i["kind"] == "mixed_units"]
+
+
+def test_onboarding_fixture_builds_clean(tmp_path):
+    src = Path(__file__).parent / "fixtures" / "deck_onboarding.json"
+    (tmp_path / "o.json").write_text(src.read_text())
+    r = deck.build("o.json", "o.pptx", root=tmp_path)
+    assert not r["warnings"], r["warnings"]
+    kinds = {i["kind"] for i in deck.check("o.pptx", root=tmp_path)["issues"]}
+    assert not kinds & {"mixed_units", "overflow", "font_size", "em_dash"}, kinds
