@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LumaCode</title>
+<link rel="stylesheet" href="/ui/vendor/hl-light.min.css" media="(prefers-color-scheme: light)">
+<link rel="stylesheet" href="/ui/vendor/hl-dark.min.css" media="(prefers-color-scheme: dark)">
+<link rel="stylesheet" href="/ui/app.css">
+</head>
+<body>
+<div id="notoken" class="notoken" hidden>
+  <div class="card">
+    <h1>LumaCode</h1>
+    <p>This page needs the daemon's token. Run <code>luma ui</code> in a terminal to open it signed in.</p>
+  </div>
+</div>
+
+<div id="app" class="app" hidden>
+  <aside id="sidebar" class="sidebar" aria-label="Sessions">
+    <div class="brand">
+      <span class="brand-name">LumaCode</span>
+      <span id="model-dot" class="dot" role="img" aria-label="Model status unknown" title="Model status unknown"></span>
+    </div>
+    <button id="new-btn" class="btn primary wide" type="button">New session</button>
+    <nav id="session-list" class="session-list"></nav>
+  </aside>
+
+  <main class="main">
+    <header class="main-head">
+      <button id="toggle-sidebar" class="btn icon only-narrow" type="button" aria-label="Show sessions" aria-expanded="false">&#9776;</button>
+      <div class="head-text">
+        <h1 id="s-title">No session selected</h1>
+        <div class="head-meta"><span id="s-dir"></span> <span id="s-kind" class="kind-tag" hidden></span></div>
+      </div>
+      <div id="gauge" class="gauge" hidden title="Context used">
+        <div class="gauge-bar"><div id="gauge-fill" class="gauge-fill"></div></div>
+        <span id="gauge-text" class="gauge-text"></span>
+      </div>
+    </header>
+
+    <details id="plan" class="plan" open hidden>
+      <summary>Plan <span id="plan-count" class="muted"></span></summary>
+      <ul id="plan-list" class="plan-list"></ul>
+    </details>
+
+    <section id="transcript" class="transcript" aria-live="polite" aria-label="Transcript">
+      <div id="empty" class="empty">
+        <h2>Start something</h2>
+        <p class="muted">Pick a session on the left, or try one of these in a new session.</p>
+        <div class="examples">
+          <button class="btn example" type="button">Explain how this project is structured and where to start reading.</button>
+          <button class="btn example" type="button">Write a short README section describing how to run the tests.</button>
+          <button class="btn example" type="button">Find the slowest part of the build and suggest one fix.</button>
+        </div>
+      </div>
+    </section>
+
+    <form id="composer" class="composer">
+      <label for="input" class="sr-only">Message</label>
+      <textarea id="input" rows="1" placeholder="Message LumaCode (Enter sends, Shift+Enter for a new line)" disabled></textarea>
+      <button id="send" class="btn primary" type="submit" disabled>Send</button>
+    </form>
+  </main>
+</div>
+
+<dialog id="new-dialog" class="dialog">
+  <form id="new-form" method="dialog">
+    <h2>New session</h2>
+    <label>Folder path<input id="n-dir" name="dir" required placeholder="/path/to/project" autocomplete="off"></label>
+    <label>Kind
+      <select id="n-kind" name="kind">
+        <option value="">Auto</option>
+        <option value="write">Write</option>
+        <option value="build">Build</option>
+        <option value="research">Research</option>
+      </select>
+    </label>
+    <label>Title (optional)<input id="n-title" name="title" autocomplete="off"></label>
+    <label>First prompt<textarea id="n-prompt" name="prompt" rows="4"></textarea></label>
+    <p id="n-error" class="error-text" hidden></p>
+    <div class="dialog-actions">
+      <button class="btn" type="button" id="n-cancel">Cancel</button>
+      <button class="btn primary" type="submit" id="n-create">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/ui/vendor/marked.min.js"></script>
+<script src="/ui/vendor/purify.min.js"></script>
+<script src="/ui/vendor/highlight.min.js"></script>
+<script src="/ui/app.js"></script>
+</body>
+</html>

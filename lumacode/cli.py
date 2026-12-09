@@ -222,6 +222,7 @@ def main() -> None:
     t.add_argument("session")
     t.add_argument("-f", "--follow", action="store_true")
     sp.add_parser("ls")
+    sp.add_parser("ui")
     a = sp.add_parser("approvals")
     a.add_argument("--all", action="store_true")
     for c in ("approve", "deny"):
@@ -260,6 +261,10 @@ def main() -> None:
             time.sleep(0.5)
     elif args.cmd == "tail":
         tail(args.session, args.follow)
+    elif args.cmd == "ui":
+        url = BASE.rstrip("/") + "/ui#token=" + _token()
+        subprocess.run(["open", url], check=False)
+        print(BASE.rstrip("/") + "/ui#token=<token>")
     elif args.cmd == "ls":
         for x in call("GET", "/sessions"):
             print(f"{x['id']}  {x['status']:6}  turns={x['turns']:<3} restarts={x['restarts']}  {x['title'][:30]:30}  {x['dir']}")

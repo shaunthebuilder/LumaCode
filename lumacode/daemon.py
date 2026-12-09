@@ -72,6 +72,17 @@ def notify(title: str, body: str) -> None:
 
 
 # ---- sessions ---------------------------------------------------------------
+UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+VENDOR_NM = Path(__file__).resolve().parent.parent / "vendor" / "node_modules"
+VENDOR_FILES = {"marked.min.js": "marked/lib/marked.umd.js", "purify.min.js": "dompurify/dist/purify.min.js",
+                "highlight.min.js": "@highlightjs/cdn-assets/highlight.min.js",
+                "hl-light.min.css": "@highlightjs/cdn-assets/styles/github.min.css",
+                "hl-dark.min.css": "@highlightjs/cdn-assets/styles/github-dark.min.css"}
+UI_HEADERS = {"Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob:; "
+              "connect-src 'self' ws://127.0.0.1:7788 ws://localhost:7788; frame-ancestors 'none'",
+              "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache"}
+
+
 class Session:
     def __init__(self, daemon: "Daemon", meta: dict):
         self.d = daemon
@@ -429,7 +440,7 @@ class Daemon:
                     "status": ("busy" if s.busy else ("active" if s.acp and s.acp.alive else
                                                        ("ended" if m.get("status") == "ended" else "idle"))),
                     "turns": m.get("turns", 0), "restarts": m.get("restarts", 0),
-                    "acp_sessions": len(m.get("acp_sessions", []))}
+                    "acp_sessions": len(m.get("acp_sessions", [])), "kind": m.get("kind", "")}
 
         @r.get("/status")
         async def status(req):
@@ -473,7 +484,7 @@ class Daemon:
         @r.get("/sessions/{sid}/stream")
         async def stream(req):
             s = sess(req)
-            ws = web.WebSocketResponse(heartbeat=30)
+            ws = web.WebSocketResponse(heartbeat=30, protocols=("luma",))
             await ws.prepare(req)
             since = int(req.query.get("since", 0))
             if s.events.exists():
@@ -505,6 +516,40 @@ class Daemon:
             if b.get("decision") not in ("approve", "deny"):
                 raise web.HTTPBadRequest(text="decision must be approve or deny")
             return web.json_response(self.resolve_approval(req.match_info["aid"], b["decision"]))
+
+        @r.post("/sessions/{sid}/cancel")
+        async def cancel(req):
+            s = sess(req)
+            if s.acp and s.acp.alive and s.acp_sid:
+                await s.acp.notify("session/cancel", {"sessionId": s.acp_sid})
+                return web.json_response({"cancelled": True})
+            return web.json_response({"cancelled": False})
+
+        mimes = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml"}
+
+        def ui_file(path: Path) -> web.Response:
+            if not path.is_file():
+                raise web.HTTPNotFound(text="not found")
+            return web.Response(body=path.read_bytes(), content_type=mimes.get(path.suffix, "application/octet-stream"),
+                                charset="utf-8" if path.suffix in mimes else None, headers=UI_HEADERS)
+
+        @r.get("/ui")
+        async def ui_index(req):
+            return ui_file(UI_DIR / "index.html")
+
+        @r.get("/ui/vendor/{name}")
+        async def ui_vendor(req):
+            rel = VENDOR_FILES.get(req.match_info["name"])
+            if not rel:
+                raise web.HTTPNotFound(text="not found")
+            return ui_file(VENDOR_NM / rel)
+
+        @r.get("/ui/{name}")
+        async def ui_static(req):
+            name = req.match_info["name"]
+            if name not in ("index.html", "app.css", "app.js"):
+                raise web.HTTPNotFound(text="not found")
+            return ui_file(UI_DIR / name)
 
         @r.post("/sessions/{sid}/end")
         async def end(req):
@@ -574,11 +619,12 @@ class Daemon:
             origin = req.headers.get("Origin")
             if origin is not None and origin not in {"http://" + h for h in ALLOWED_HOSTS}:
                 return web.json_response({"error": "bad origin"}, status=403)
-            if req.method == "GET" and req.path == "/health":
+            if req.method == "GET" and (req.path == "/health" or req.path == "/ui" or req.path.startswith("/ui/")):
                 return await handler(req)
             got = req.headers.get("X-Luma-Token")
-            if got is None and req.headers.get("Upgrade", "").lower() == "websocket":
-                got = req.query.get("token")
+            if got is None and req.headers.get("Upgrade", "").lower() == "websocket" and req.path.endswith("/stream"):
+                protos = [p.strip() for p in req.headers.get("Sec-WebSocket-Protocol", "").split(",")]
+                got = next((p[len("luma-token."):] for p in protos if p.startswith("luma-token.")), None)
             if not got or not secrets.compare_digest(got, token):
                 return web.json_response({"error": "unauthorized"}, status=401)
             return await handler(req)
@@ -607,9 +653,9 @@ class Daemon:
             w.cancel()
         if workers:
             await asyncio.gather(*workers, return_exceptions=True)
-        for s in self.sessions.values():
-            if s.acp:
-                await s.acp.close()  # keep status active so the next start re-injects and resumes
+        closes = [s.acp.close() for s in self.sessions.values() if s.acp]
+        if closes:
+            await asyncio.gather(*closes, return_exceptions=True)  # keep status active so the next start re-injects and resumes
 
 
 def main() -> None:

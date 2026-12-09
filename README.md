@@ -37,6 +37,7 @@ uv pip install -e '.[test]'
 
 ```sh
 bin/luma daemon start               # API on http://127.0.0.1:7788
+bin/luma ui                         # open the web UI in your browser, signed in
 bin/luma new ~/code/myproject --kind build --title "first try"
 bin/luma send <id> "Summarise this repo" --wait
 bin/luma ls                         # list sessions

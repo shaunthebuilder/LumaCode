@@ -1,6 +1,9 @@
 {
   "dependencies": {
     "@anthropic-ai/sandbox-runtime": "0.0.83",
-    "@qwen-code/qwen-code": "0.29.7"
+    "@highlightjs/cdn-assets": "11.12.0",
+    "@qwen-code/qwen-code": "0.29.7",
+    "dompurify": "3.5.1",
+    "marked": "18.4.1"
   }
 }

@@ -1,0 +1,110 @@
+"""Web UI serving, WebSocket subprotocol auth, stream since=, cancel."""
+import asyncio
+import json
+from types import SimpleNamespace
+
+import aiohttp
+from aiohttp.test_utils import TestClient, TestServer
+
+from lumacode.config import PORT
+from lumacode.daemon import Daemon
+
+TOKEN = "ab" * 16
+HOST = {"Host": f"127.0.0.1:{PORT}"}
+
+
+def run(d, fn):
+    async def go():
+        c = TestClient(TestServer(d.app()))
+        await c.start_server()
+        try:
+            return await fn(c)
+        finally:
+            await c.close()
+    return asyncio.run(go())
+
+
+def fake_session(tmp_path, n=3):
+    ev = tmp_path / "events.jsonl"
+    ev.write_text("".join(json.dumps({"type": "user", "i": i}) + "\n" for i in range(n)))
+    sent = []
+
+    class Acp:
+        alive = True
+
+        async def notify(self, method, params):
+            sent.append((method, params))
+
+        async def close(self):
+            pass
+    return SimpleNamespace(id="s1", events=ev, subscribers=set(), acp=Acp(), acp_sid="acp-1", meta={}), sent
+
+
+def test_ui_served_without_token_with_headers():
+    async def fn(c):
+        out = []
+        for p in ("/ui", "/ui/app.js", "/ui/app.css"):
+            r = await c.get(p, headers=HOST)
+            out.append((r.status, r.headers.get("Content-Security-Policy", ""), r.headers.get("X-Content-Type-Options"),
+                        r.headers.get("Referrer-Policy")))
+        bad = await c.get("/ui/../daemon.py", headers=HOST)
+        evil = await c.get("/ui", headers={"Host": "evil.example"})
+        return out, bad.status, evil.status
+    out, bad, evil = run(Daemon(token=TOKEN), fn)
+    for status, csp, nosniff, ref in out:
+        assert status == 200
+        assert "frame-ancestors 'none'" in csp and "ws://127.0.0.1:7788" in csp
+        assert nosniff == "nosniff" and ref == "no-referrer"
+    assert bad in (401, 404) and evil == 403
+
+
+def test_vendor_served():
+    async def fn(c):
+        res = {}
+        for n in ("marked.min.js", "purify.min.js", "highlight.min.js", "hl-light.min.css", "nope.js"):
+            r = await c.get("/ui/vendor/" + n, headers=HOST)
+            res[n] = (r.status, len(await r.read()))
+        return res
+    res = run(Daemon(token=TOKEN), fn)
+    assert res["nope.js"][0] == 404
+    for n in ("marked.min.js", "purify.min.js", "highlight.min.js", "hl-light.min.css"):
+        assert res[n][0] == 200 and res[n][1] > 1000
+
+
+def test_ws_subprotocol_token_and_since(tmp_path):
+    d = Daemon(token=TOKEN)
+    s, _ = fake_session(tmp_path, 5)
+    d.sessions["s1"] = s
+
+    async def fn(c):
+        ws = await c.ws_connect("/sessions/s1/stream?since=2", headers=HOST, protocols=("luma", "luma-token." + TOKEN))
+        proto = ws.protocol
+        got = [json.loads((await ws.receive(timeout=2)).data)["i"] for _ in range(3)]
+        await ws.close()
+        refused = None
+        try:
+            await c.ws_connect("/sessions/s1/stream", headers=HOST, protocols=("luma",))
+        except aiohttp.WSServerHandshakeError as e:
+            refused = e.status
+        try:
+            await c.ws_connect("/sessions/s1/stream", headers=HOST, protocols=("luma", "luma-token." + "cd" * 16))
+        except aiohttp.WSServerHandshakeError as e:
+            refused = (refused, e.status)
+        return proto, got, refused
+    proto, got, refused = run(d, fn)
+    assert proto == "luma"
+    assert got == [2, 3, 4]
+    assert refused == (401, 401)
+
+
+def test_cancel_reaches_acp(tmp_path):
+    d = Daemon(token=TOKEN)
+    s, sent = fake_session(tmp_path)
+    d.sessions["s1"] = s
+
+    async def fn(c):
+        r = await c.post("/sessions/s1/cancel", headers={**HOST, "X-Luma-Token": TOKEN})
+        return r.status, await r.json()
+    status, body = run(d, fn)
+    assert status == 200 and body == {"cancelled": True}
+    assert sent == [("session/cancel", {"sessionId": "acp-1"})]

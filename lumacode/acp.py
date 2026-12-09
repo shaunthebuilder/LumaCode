@@ -98,13 +98,20 @@ class AcpClient:
     async def close(self) -> None:
         if self.proc is not None:
             if self.proc.returncode is None:
+                try:
+                    if self.proc.stdin and not self.proc.stdin.is_closing():
+                        self.proc.stdin.close()
+                    await asyncio.wait_for(self.proc.wait(), 1)
+                except (asyncio.TimeoutError, OSError):
+                    pass
+            if self.proc.returncode is None:
                 self.proc.terminate()
                 try:
-                    await asyncio.wait_for(self.proc.wait(), 5)
+                    await asyncio.wait_for(self.proc.wait(), 2)
                 except asyncio.TimeoutError:
                     self.proc.kill()
                     try:
-                        await asyncio.wait_for(self.proc.wait(), 3)
+                        await asyncio.wait_for(self.proc.wait(), 1)
                     except asyncio.TimeoutError:
                         pass
             # close the transport while the loop is alive, else its __del__ fails on a closed loop
