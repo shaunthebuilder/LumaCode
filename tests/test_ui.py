@@ -136,3 +136,14 @@ def test_attachment_and_diff_ui_wiring():
         assert f'id="{i}"' in html
     assert 'for="file-input"' in html
     assert "/attachments`" in js and '"paste"' in js and '"drop"' in js and "Show changes" in js
+
+
+def test_home_palette_theme_wiring():
+    from pathlib import Path
+    ui = Path(__file__).resolve().parent.parent / "ui"
+    js, html = (ui / "app.js").read_text(), (ui / "index.html").read_text()
+    for i in ("home", "h-input", "h-dir", "h-kinds", "h-attach", "h-start", "tiles", "recent", "search",
+              "palette", "pal-input", "pal-list", "toasts", "c-meta", "inbox-btn", "settings-btn", "send"):
+        assert f'id="{i}"' in html
+    assert "window.lumaNewSession" in js and "luma-theme" in js and "prefers-reduced-motion" in (ui / "app.css").read_text()
+    assert "decideApproval" in js and "renderSettings" in js and "/kinds`" in js

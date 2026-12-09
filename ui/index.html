@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LumaCode</title>
-<link rel="stylesheet" href="/ui/vendor/hl-light.min.css" media="(prefers-color-scheme: light)">
-<link rel="stylesheet" href="/ui/vendor/hl-dark.min.css" media="(prefers-color-scheme: dark)">
+<link id="hl-light" rel="stylesheet" href="/ui/vendor/hl-light.min.css" media="(prefers-color-scheme: light)">
+<link id="hl-dark" rel="stylesheet" href="/ui/vendor/hl-dark.min.css" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="/ui/app.css">
 </head>
 <body>
@@ -22,9 +22,14 @@
       <span class="brand-name">LumaCode</span>
       <span id="model-dot" class="dot" role="img" aria-label="Model status unknown" title="Model status unknown"></span>
     </div>
-    <button id="new-btn" class="btn primary wide" type="button">New session</button>
+    <button id="new-btn" class="btn primary wide" type="button" title="New session (Cmd+N)">New session</button>
+    <div class="search-wrap">
+      <label for="search" class="sr-only">Search sessions</label>
+      <input id="search" class="search" type="search" placeholder="Search sessions" autocomplete="off" spellcheck="false">
+      <kbd class="search-kbd" aria-hidden="true">&#8984;K</kbd>
+    </div>
     <button id="inbox-btn" class="side-link" type="button">Approvals <span id="inbox-count" class="badge" hidden>0</span></button>
-    <nav id="session-list" class="session-list"></nav>
+    <nav id="session-list" class="session-list" aria-label="Session list"><div class="skel"></div><div class="skel"></div><div class="skel short"></div><div class="skel"></div></nav>
     <button id="settings-btn" class="side-link settings-link" type="button" aria-label="Settings"><span aria-hidden="true">&#9881;</span> Settings</button>
   </aside>
 
@@ -51,14 +56,38 @@
     <div id="reconnect" class="reconnect muted" role="status" hidden>Reconnecting…</div>
     <section id="panel" class="panel" hidden aria-live="polite"></section>
     <section id="transcript" class="transcript" aria-live="polite" aria-label="Transcript">
-      <div id="empty" class="empty">
-        <h2>Start something</h2>
-        <p class="muted">Pick a session on the left, or try one of these in a new session.</p>
-        <div class="examples">
-          <button class="btn example" type="button">Draft a reply to the email in email.txt: thank them, accept the Thursday slot, and keep it short.</button>
-          <button class="btn example" type="button">Make a one-page study page on the water cycle with a five-question quiz at the end.</button>
-          <button class="btn example" type="button">Build a small single-file web app that tracks daily habits and saves them in the browser.</button>
-        </div>
+      <div id="empty" hidden></div>
+    </section>
+
+    <section id="home" class="home" aria-label="Home" hidden>
+      <div class="home-inner">
+        <h2 id="greeting" class="greeting">Hello</h2>
+        <button id="home-approvals" class="banner" type="button" hidden></button>
+        <form id="home-form" class="home-card">
+          <label for="h-input" class="home-q">What should we make?</label>
+          <textarea id="h-input" rows="3" placeholder="Describe what you want, in plain words. Cmd+Enter to start."></textarea>
+          <div id="h-chips" class="chips" aria-label="Files to attach" hidden></div>
+          <div class="home-row">
+            <label for="h-dir" class="sr-only">Folder</label>
+            <input id="h-dir" class="h-dir" list="h-dirs" placeholder="Folder, e.g. ~/Documents/Decks" autocomplete="off" spellcheck="false">
+            <datalist id="h-dirs"></datalist>
+          </div>
+          <div class="home-row">
+            <div id="h-kinds" class="kind-chips" role="radiogroup" aria-label="Kind of work">
+              <button type="button" role="radio" aria-checked="true" data-kind="" title="Let LumaCode decide">Auto</button>
+              <button type="button" role="radio" aria-checked="false" data-kind="write">Write</button>
+              <button type="button" role="radio" aria-checked="false" data-kind="build">Build</button>
+              <button type="button" role="radio" aria-checked="false" data-kind="research">Research</button>
+            </div>
+            <span class="spacer"></span>
+            <button id="h-attach" class="btn icon" type="button" aria-label="Attach files" title="Attach files"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 01-7-7L14 4.5a3.5 3.5 0 015 5L10.5 18a2 2 0 01-3-3L15 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+            <button id="h-start" class="btn primary" type="submit">Start <kbd>&#8984;&#9166;</kbd></button>
+          </div>
+          <p id="h-error" class="error-text" role="alert" hidden></p>
+        </form>
+        <div id="tiles" class="tiles" aria-label="Quick starts"></div>
+        <h3 class="home-h" id="continue-h">Continue</h3>
+        <div id="recent" class="recent" aria-labelledby="continue-h"></div>
       </div>
     </section>
 
@@ -70,6 +99,7 @@
       <label for="input" class="sr-only">Message</label>
       <textarea id="input" rows="1" placeholder="Message LumaCode (Enter sends, Shift+Enter for a new line)" disabled></textarea>
       <button id="send" class="btn primary" type="submit" disabled>Send</button>
+      <div id="c-meta" class="c-meta muted"><span id="c-kind"></span><span id="c-gauge"></span><span class="c-hint">Enter sends, Shift+Enter for a new line</span></div>
     </form>
     <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true">Drop files to attach</div>
   </main>
@@ -117,6 +147,13 @@
     </div>
   </form>
 </dialog>
+
+<dialog id="palette" class="palette" aria-label="Command palette">
+  <label for="pal-input" class="sr-only">Search sessions and actions</label>
+  <input id="pal-input" type="text" placeholder="Jump to a session or run an action" autocomplete="off" spellcheck="false" role="combobox" aria-controls="pal-list" aria-expanded="true">
+  <ul id="pal-list" class="pal-list" role="listbox" aria-label="Results"></ul>
+</dialog>
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 
 <script src="/ui/vendor/marked.min.js"></script>
 <script src="/ui/vendor/purify.min.js"></script>

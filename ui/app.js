@@ -101,49 +101,293 @@ function sessionStatus(s) {
 }
 const STATUS_LABEL = { running: "Running", approval: "Needs approval", idle: "Idle", error: "Error", ended: "Ended" };
 
+const KIND_ICON = {
+  write: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 13l1-3 7-7 2 2-7 7-3 1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  build: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M5.5 4L2 8l3.5 4M10.5 4L14 8l-3.5 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  research: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.2 10.2L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+};
+const KIND_LABEL = { write: "Write: documents, decks, emails", build: "Build: apps and code", research: "Research: reading and briefs" };
+function kindIcon(kind) {
+  const k = el("span", "kind-ic " + (kind || "none"));
+  k.innerHTML = KIND_ICON[kind] || "";
+  k.title = KIND_LABEL[kind] || "Kind not set yet";
+  k.setAttribute("role", "img"); k.setAttribute("aria-label", k.title);
+  return k;
+}
+const rel = (iso) => {
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  return isNaN(s) ? "" : s < 60 ? "now" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
+};
+const byNewest = (a, b) => (b.created || "").localeCompare(a.created || "");
+
+function sessionRow(s) {
+  const b = el("button", "session-row");
+  b.type = "button";
+  b.title = displayTitle(s) + " (" + tildify(s.dir) + ")";
+  if (state.current && state.current.id === s.id) b.setAttribute("aria-current", "true");
+  const st = sessionStatus(s);
+  const dot = el("span", "dot " + st);
+  dot.setAttribute("role", "img");
+  dot.setAttribute("aria-label", STATUS_LABEL[st]);
+  dot.title = STATUS_LABEL[st];
+  b.append(dot, el("span", "t", displayTitle(s)), kindIcon(s.kind), el("span", "when", rel(s.created)));
+  b.addEventListener("click", () => { openSession(s.id); $("sidebar").classList.remove("open"); });
+  return b;
+}
+
 function renderSidebar() {
   const list = $("session-list");
   list.replaceChildren();
-  const groups = new Map(), ended = [];
-  for (const s of [...state.sessions].sort((a, b) => (b.created || "").localeCompare(a.created || ""))) {
+  const q = ($("search").value || "").trim().toLowerCase();
+  const match = (s) => !q || (displayTitle(s) + " " + s.dir).toLowerCase().includes(q);
+  const groups = new Map(), ended = [], earlier = [];
+  const weekAgo = Date.now() - 7 * 86400e3;
+  for (const s of [...state.sessions].sort(byNewest)) {
+    if (!match(s)) continue;
     if (s.status === "ended") { ended.push(s); continue; }
+    if (sessionStatus(s) !== "running" && Date.parse(s.created) < weekAgo) { earlier.push(s); continue; }
     if (!groups.has(s.dir)) groups.set(s.dir, []);
     groups.get(s.dir).push(s);
   }
-  const wasOpen = list.dataset.endedOpen === "1";
-  const all = [...groups];
-  if (ended.length) all.push(["", ended]);
-  for (const [dir, items] of all) {
-    let g;
-    if (dir) {
-      g = el("div", "group");
-      const name = el("div", "group-name", basename(dir));
-      name.title = dir;
-      g.append(name);
-    } else {
-      g = el("details", "group ended-group");
-      g.open = wasOpen;
-      g.addEventListener("toggle", () => { list.dataset.endedOpen = g.open ? "1" : "0"; });
-      g.append(el("summary", "", `Ended (${items.length})`));
-    }
-    for (const s of items) {
-      const b = el("button", "session-row");
-      b.type = "button";
-      b.title = displayTitle(s) + " (" + tildify(s.dir) + ")";
-      if (state.current && state.current.id === s.id) b.setAttribute("aria-current", "true");
-      const st = sessionStatus(s);
-      const dot = el("span", "dot " + st);
-      dot.setAttribute("role", "img");
-      dot.setAttribute("aria-label", STATUS_LABEL[st]);
-      dot.title = STATUS_LABEL[st];
-      const kind = el("span", "kind-letter", (s.kind || "?").charAt(0).toUpperCase());
-      kind.title = s.kind || "unknown kind";
-      b.append(dot, el("span", "t", displayTitle(s)), kind);
-      b.addEventListener("click", () => { openSession(s.id); $("sidebar").classList.remove("open"); });
-      g.append(b);
-    }
+  if (!groups.size && !earlier.length && !ended.length) {
+    list.append(el("p", "side-empty", q ? `Nothing matches "${q}".` : "No sessions yet. Start one from the home screen, it only takes a sentence."));
+    return;
+  }
+  for (const [dir, items] of groups) {
+    const g = el("div", "group");
+    const name = el("div", "group-name", basename(dir));
+    name.title = tildify(dir);
+    g.append(name, ...items.map(sessionRow));
     list.append(g);
   }
+  const fold = (label, items, key) => {
+    if (!items.length) return;
+    const g = el("details", "group ended-group");
+    g.open = !!q || list.dataset[key] === "1";
+    g.addEventListener("toggle", () => { if (!q) list.dataset[key] = g.open ? "1" : "0"; });
+    g.append(el("summary", "", `${label} (${items.length})`), ...items.map(sessionRow));
+    list.append(g);
+  };
+  fold("Earlier", earlier, "earlierOpen");
+  fold("Ended", ended, "endedOpen");
+}
+
+// ---- toasts -----------------------------------------------------------------
+function toast(text, kind = "") {
+  const t = el("div", "toast " + kind, text);
+  $("toasts").append(t);
+  setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 200); }, 3000);
+}
+
+// ---- theme ------------------------------------------------------------------
+function applyTheme(t = localStorage.getItem("luma-theme") || "system") {
+  const root = document.documentElement;
+  if (t === "system") delete root.dataset.theme; else root.dataset.theme = t;
+  $("hl-light").media = t === "system" ? "(prefers-color-scheme: light)" : t === "light" ? "all" : "not all";
+  $("hl-dark").media = t === "system" ? "(prefers-color-scheme: dark)" : t === "dark" ? "all" : "not all";
+}
+function setTheme(t) { localStorage.setItem("luma-theme", t); applyTheme(t); }
+function isDark() {
+  const t = document.documentElement.dataset.theme;
+  return t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+// ---- home screen ------------------------------------------------------------
+const home = { kind: "" };
+const TILES = [
+  ["Deck", "write", '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M12 16v4M8 20h8"/>',
+    "Make a 10-slide deck on [topic] for [audience]. Keep one idea per slide, short headlines, and speaker notes."],
+  ["Word doc", "write", '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>',
+    "Write a Word document on [topic]: a short summary up top, clear headings, and a one-page length."],
+  ["Email reply", "write", '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M3 7l9 6 9-6"/>',
+    "Draft a reply to the email in [file]: thank them, answer [point], and keep it short and warm."],
+  ["Study page", "write", '<path d="M3 6c3-1.5 6-1.5 9 0v13c-3-1.5-6-1.5-9 0zM12 6c3-1.5 6-1.5 9 0v13c-3-1.5-6-1.5-9 0z"/>',
+    "Make a one-page study page on [topic] for an 11-year-old, with simple examples and a five-question quiz at the end."],
+  ["Web app", "build", '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 8h18M9 13l-2 2 2 2M15 13l2 2-2 2"/>',
+    "Build a small single-file web app that [does what]. Save data in the browser and keep the design calm."],
+  ["Mac app", "build", '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M9 20h6M12 16v4"/><circle cx="12" cy="10" r="2"/>',
+    "Build a small native Mac app in SwiftUI that [does what]. Include a README with how to build and run it."],
+  ["Research brief", "research", '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
+    "Research [question] and write a two-page brief: what we know, what is uncertain, and sources for each claim."],
+];
+function greeting() {
+  const h = new Date().getHours();
+  return h < 5 ? "Working late" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+}
+function setHomeKind(k) {
+  home.kind = k;
+  document.querySelectorAll("#h-kinds [data-kind]").forEach((b) => {
+    const on = b.dataset.kind === k;
+    b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1;
+  });
+}
+function syncHome() {
+  const on = !state.current && !state.panel;
+  $("home").hidden = !on;
+  document.querySelector(".main").classList.toggle("at-home", on);
+  if (on) renderHome();
+}
+function renderHome() {
+  $("greeting").textContent = greeting();
+  const n = state.pending.size;
+  $("home-approvals").hidden = !n;
+  $("home-approvals").textContent = `${n} approval${n === 1 ? "" : "s"} waiting for you. Review`;
+  const recent = [...state.sessions].sort(byNewest);
+  const dirs = [...new Set(recent.map((s) => s.dir))].slice(0, 12);
+  $("h-dirs").replaceChildren(...dirs.map((d) => { const o = el("option"); o.value = d; o.label = tildify(d); return o; }));
+  if (!$("h-dir").value && dirs[0]) $("h-dir").value = dirs[0];
+  const box = $("recent"); box.replaceChildren();
+  $("continue-h").hidden = !recent.length;
+  for (const s of recent.slice(0, 6)) {
+    const c = el("button", "recent-card"); c.type = "button";
+    const st = sessionStatus(s);
+    const top = el("div", "rc-top"); const dot = el("span", "dot " + st);
+    dot.setAttribute("aria-hidden", "true");
+    top.append(dot, el("span", "rc-st", STATUS_LABEL[st]), el("span", "rc-when", rel(s.created) + (rel(s.created) === "now" ? "" : " ago")));
+    c.append(top, el("div", "rc-title", displayTitle(s)), el("div", "rc-dir", midTrunc(tildify(s.dir), 40)));
+    c.setAttribute("aria-label", `${displayTitle(s)}, ${STATUS_LABEL[st]}, ${tildify(s.dir)}`);
+    c.addEventListener("click", () => openSession(s.id));
+    box.append(c);
+  }
+}
+function renderHomeChips() {
+  const box = $("h-chips"); box.replaceChildren(); box.hidden = !att.pending.length;
+  for (const f of att.pending) {
+    const c = el("span", "chip");
+    c.append(el("span", "chip-ic", fileIcon(f.name)), el("span", "chip-name", midTrunc(f.name || "pasted.png", 28)), el("span", "chip-meta muted", fmtSize(f.size)));
+    const x = el("button", "chip-x", "×"); x.type = "button"; x.setAttribute("aria-label", "Remove " + f.name);
+    x.addEventListener("click", () => { att.pending = att.pending.filter((y) => y !== f); renderHomeChips(); });
+    c.append(x); box.append(c);
+  }
+}
+function bootHome() {
+  const tiles = $("tiles");
+  for (const [name, kind, path, prompt] of TILES) {
+    const b = el("button", "tile"); b.type = "button";
+    b.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
+    b.append(el("span", "", name));
+    b.setAttribute("aria-label", `Start from template: ${name}`);
+    b.addEventListener("click", () => {
+      const t = $("h-input"); t.value = prompt; setHomeKind(kind); t.focus();
+      const at = prompt.indexOf("["); if (at >= 0) t.setSelectionRange(at, prompt.indexOf("]", at) + 1);
+    });
+    tiles.append(b);
+  }
+  const kinds = [...document.querySelectorAll("#h-kinds [data-kind]")];
+  kinds.forEach((b, i) => {
+    b.addEventListener("click", () => setHomeKind(b.dataset.kind));
+    b.addEventListener("keydown", (e) => {
+      const d = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+      if (!d) return; e.preventDefault();
+      const n = kinds[(i + d + kinds.length) % kinds.length]; setHomeKind(n.dataset.kind); n.focus();
+    });
+  });
+  setHomeKind("");
+  $("h-attach").addEventListener("click", () => $("file-input").click());
+  $("h-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); startFromHome(); }
+  });
+  $("h-input").addEventListener("paste", (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); addFiles(f); } });
+  $("home-form").addEventListener("submit", (e) => { e.preventDefault(); startFromHome(); });
+  $("home-approvals").addEventListener("click", () => showPanel("inbox"));
+}
+async function startFromHome() {
+  const text = $("h-input").value.trim();
+  let dir = $("h-dir").value.trim();
+  const err = $("h-error"); err.hidden = true;
+  if (!dir) { err.textContent = "Pick a folder to work in."; err.hidden = false; $("h-dir").focus(); return; }
+  if (!text && !att.pending.length) { err.textContent = "Say what you would like to make."; err.hidden = false; $("h-input").focus(); return; }
+  if (dir.startsWith("~") && state.home) dir = state.home.replace(/\/+$/, "") + dir.slice(1);
+  const words = text.replace(/\s+/g, " ").split(" ");
+  const title = words.slice(0, 7).join(" ").replace(/[.,:;]$/, "") + (words.length > 7 ? "…" : "");
+  $("h-start").disabled = true;
+  try {
+    const kind = home.kind;
+    const s = await api("POST", "/sessions", { dir, kind: kind || undefined, title: title || "Untitled", request: kind ? undefined : text });
+    $("h-input").value = "";
+    await refresh();
+    await openSession(s.id);
+    const queued = att.pending.splice(0); renderHomeChips();
+    if (queued.length) await addFiles(queued);
+    $("input").value = text; await send();
+  } catch (e) {
+    err.textContent = `Could not start: ${e.message || e}`; err.hidden = false; toast("Could not start the session", "error");
+  } finally { $("h-start").disabled = false; }
+}
+function goHome() {
+  if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
+  state.current = null; state.running = false;
+  pvReset(); setPreviewOpen(false, false); setPlan(null); setGauge(0);
+  $("reconnect").hidden = true;
+  showPanel(null); renderHeader(); renderSidebar();
+  $("sidebar").classList.remove("open");
+  $("h-input").focus();
+}
+window.lumaNewSession = goHome;
+
+// ---- command palette --------------------------------------------------------
+const pal = { items: [], sel: 0 };
+function fuzzy(q, text) {
+  if (!q) return 1;
+  text = text.toLowerCase(); let score = 0, at = -1, run = 0;
+  for (const ch of q) {
+    const i = text.indexOf(ch, at + 1);
+    if (i < 0) return 0;
+    run = i === at + 1 ? run + 1 : 0; score += 1 + run * 2 + (i === 0 || text[i - 1] === " " ? 3 : 0); at = i;
+  }
+  return score - text.length / 100;
+}
+function palActions() {
+  return [
+    { label: "New session", hint: "Home", run: goHome },
+    { label: "Open approvals", hint: "Inbox", run: () => showPanel("inbox") },
+    { label: "Open settings", hint: "Settings", run: () => showPanel("settings") },
+    { label: "Toggle preview", hint: "Pane", run: () => setPreviewOpen($("preview").hidden) },
+    { label: "Toggle theme", hint: isDark() ? "To light" : "To dark", run: () => setTheme(isDark() ? "light" : "dark") },
+  ];
+}
+function renderPalette() {
+  const q = $("pal-input").value.trim().toLowerCase();
+  const all = [...palActions(), ...[...state.sessions].sort(byNewest).map((s) => ({
+    label: displayTitle(s), hint: basename(s.dir) + " · " + rel(s.created), kind: s.kind, session: true, run: () => openSession(s.id) }))];
+  pal.items = all.map((it) => [fuzzy(q, it.label + " " + it.hint), it]).filter(([sc]) => sc > 0)
+    .sort((a, b) => (q ? b[0] - a[0] : 0)).map(([, it]) => it).slice(0, 40);
+  pal.sel = Math.min(pal.sel, Math.max(0, pal.items.length - 1));
+  const ul = $("pal-list"); ul.replaceChildren();
+  if (!pal.items.length) { ul.append(el("li", "pal-none", "Nothing matches.")); return; }
+  pal.items.forEach((it, i) => {
+    const li = el("li", "pal-item"); li.id = "pal-" + i; li.setAttribute("role", "option");
+    li.setAttribute("aria-selected", String(i === pal.sel));
+    li.append(it.session ? kindIcon(it.kind) : el("span", "pal-act", "›"), el("span", "pal-label", it.label), el("span", "pal-hint", it.hint));
+    li.addEventListener("mousedown", (e) => { e.preventDefault(); pal.sel = i; runPalette(); });
+    ul.append(li);
+  });
+  $("pal-input").setAttribute("aria-activedescendant", "pal-" + pal.sel);
+  $("pal-" + pal.sel)?.scrollIntoView({ block: "nearest" });
+}
+function openPalette() {
+  const d = $("palette"); if (d.open) { d.close(); return; }
+  $("pal-input").value = ""; pal.sel = 0; renderPalette(); d.showModal(); $("pal-input").focus();
+}
+function runPalette() { const it = pal.items[pal.sel]; $("palette").close(); if (it) it.run(); }
+function bootPalette() {
+  $("pal-input").addEventListener("input", () => { pal.sel = 0; renderPalette(); });
+  $("pal-input").addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const n = pal.items.length || 1; pal.sel = (pal.sel + (e.key === "ArrowDown" ? 1 : -1) + n) % n; renderPalette(); }
+    else if (e.key === "Enter") { e.preventDefault(); runPalette(); }
+  });
+  $("palette").addEventListener("click", (e) => { if (e.target === $("palette")) $("palette").close(); });
+}
+
+// ---- composer placeholder and meta ------------------------------------------
+function syncComposer() {
+  const s = state.current;
+  if (!s) return;
+  const deck = pv.items.some((x) => /\.pptx$/i.test(x.path || x));
+  const doc = pv.items.some((x) => /\.docx$/i.test(x.path || x));
+  $("input").placeholder = s.kind === "write" && deck ? "Ask for changes to the deck..." : s.kind === "write" && doc ? "Ask for changes to the document..."
+    : s.kind === "build" ? "Ask for a change or a fix..." : s.kind === "research" ? "Ask a follow-up question..." : "Reply to LumaCode...";
+  $("c-kind").textContent = s.kind ? s.kind.charAt(0).toUpperCase() + s.kind.slice(1) : "Kind not set";
 }
 
 async function refresh() {
@@ -164,6 +408,7 @@ async function refresh() {
       if (cur) { state.current = { ...cur, preview_base: state.current.preview_base }; renderHeader(); }
     }
     renderSidebar();
+    if (!state.current && !state.panel) renderHome();
     setModelDot(status.model);
   } catch (e) {
     setModelDot(null);
@@ -199,12 +444,13 @@ function renderHeader() {
 
 function setGauge(tokens) {
   $("gauge").hidden = !tokens;
-  if (!tokens) return;
+  if (!tokens) { $("c-gauge").textContent = ""; return; }
   const pct = Math.min(100, (tokens / CONTEXT_MAX) * 100);
   const f = $("gauge-fill");
   f.style.width = pct + "%";
   f.className = "gauge-fill" + (pct > 85 ? " full" : pct > 60 ? " warn" : "");
   $("gauge-text").textContent = `${fmtNum(tokens)} / ${fmtNum(CONTEXT_MAX)}`;
+  $("c-gauge").textContent = `${pct.toFixed(0)}% of context used`;
   $("gauge").title = `Context used: ${pct.toFixed(0)}%`;
 }
 
@@ -432,7 +678,7 @@ function uploadFile(file) {
 }
 function addFiles(files) {
   files = [...files]; if (!files.length) return;
-  if (!state.current) { att.pending.push(...files); openNew($("input").value); notice(`${files.length} file(s) will attach once the session exists`); return; }
+  if (!state.current) { att.pending.push(...files); renderHomeChips(); toast(`${files.length} file${files.length === 1 ? "" : "s"} will attach when you start`); return; }
   return Promise.all(files.map(uploadFile));
 }
 function sentChip(rel) {
@@ -668,7 +914,7 @@ function emailCard(ev) {
                                                              "text/plain": new Blob([text], { type: "text/plain" }) })]);
       } else await navigator.clipboard.writeText(text);
     } catch { await navigator.clipboard.writeText(text); }
-    copy.textContent = "Copied";
+    copy.textContent = "Copied"; toast("Copied");
     setTimeout(() => { copy.textContent = "Copy"; }, 1500);
   });
   foot.append(copy);
@@ -711,6 +957,7 @@ async function openSession(id) {
   showPanel(null);
   state.retry = 0; $("reconnect").hidden = true;
   state.current = await api("GET", `/sessions/${id}`);
+  syncHome();
   state.view = newView();
   state.live = false;
   state.next = 0;
@@ -727,6 +974,7 @@ async function openSession(id) {
   setRunning(state.current.status === "busy");
   transcript().scrollTop = transcript().scrollHeight;
   connect(id);
+  syncComposer();
   $("input").focus();
 }
 
@@ -755,6 +1003,7 @@ function setRunning(on) {
   state.running = on;
   const b = $("send");
   b.textContent = on ? "Stop" : "Send";
+  b.setAttribute("aria-label", on ? "Stop the current turn (Esc)" : "Send message");
   b.classList.toggle("danger", on);
   b.classList.toggle("primary", !on);
 }
@@ -762,7 +1011,7 @@ function setRunning(on) {
 function autosize() {
   const t = $("input");
   t.style.height = "auto";
-  t.style.height = Math.min(t.scrollHeight, 240) + "px";
+  t.style.height = Math.min(t.scrollHeight, Math.round(window.innerHeight * 0.4)) + "px";
 }
 
 async function send() {
@@ -777,7 +1026,7 @@ async function send() {
   autosize();
   setRunning(true);
   try { await api("POST", `/sessions/${state.current.id}/prompt`, attachments.length ? { text, attachments } : { text }); }
-  catch (e) { notice(`Could not send: ${e.message}`, "error"); setRunning(false); }
+  catch (e) { notice(`Could not send: ${e.message}`, "error"); toast("Could not send", "error"); setRunning(false); }
 }
 
 async function stop() {
@@ -824,7 +1073,7 @@ function showPanel(name) {
   document.querySelector(".main").classList.toggle("panel-open", !!name);
   $("inbox-btn").toggleAttribute("aria-current", name === "inbox");
   $("settings-btn").toggleAttribute("aria-current", name === "settings");
-  $("empty").hidden = !!name || !!state.current;
+  syncHome();
   if (name === "inbox") renderInbox();
   if (name === "settings") renderSettings();
 }
@@ -883,7 +1132,16 @@ function renderModel() {
 const SKILL_KINDS = ["write", "build", "research"];
 async function renderSettings() {
   const p = $("panel");
-  p.replaceChildren(el("h2", "", "Settings"), el("h3", "", "Model"));
+  p.replaceChildren(el("h2", "", "Settings"), el("h3", "", "Appearance"));
+  const th = el("div", "seg"); th.setAttribute("role", "radiogroup"); th.setAttribute("aria-label", "Theme");
+  const cur = localStorage.getItem("luma-theme") || "system";
+  for (const t of ["light", "dark", "system"]) {
+    const b = el("button", "", t.charAt(0).toUpperCase() + t.slice(1)); b.type = "button";
+    b.setAttribute("role", "radio"); b.setAttribute("aria-checked", String(t === cur));
+    b.addEventListener("click", () => { setTheme(t); th.querySelectorAll("button").forEach((x) => x.setAttribute("aria-checked", String(x === b))); toast("Saved"); });
+    th.append(b);
+  }
+  p.append(th, el("h3", "", "Model"));
   const mb = el("div", "item"); mb.id = "model-box"; p.append(mb); renderModel();
   p.append(el("h3", "", "Skills"), el("p", "muted", "Changes apply to new sessions."));
   const holder = el("div"); p.append(holder);
@@ -923,7 +1181,7 @@ function skillCard(sk) {
     cb.addEventListener("change", async () => {
       const want = SKILL_KINDS.filter((x) => x === k ? cb.checked : (sk.kinds || []).includes(x));
       msg.textContent = "";
-      try { const r = await api("POST", `/skills/${encodeURIComponent(sk.name)}/kinds`, { kinds: want }); sk.kinds = r.kinds; }
+      try { const r = await api("POST", `/skills/${encodeURIComponent(sk.name)}/kinds`, { kinds: want }); sk.kinds = r.kinds; toast("Saved"); }
       catch (e) { msg.textContent = String(e.message || e); }
       cb.checked = (sk.kinds || []).includes(k);
     });
@@ -959,7 +1217,11 @@ async function endSession() {
 // ---- boot -------------------------------------------------------------------
 function boot() {
   if (!TOKEN) { showNoToken(); return; }
+  applyTheme();
   $("app").hidden = false;
+  bootHome(); bootPalette(); syncHome();
+  $("search").addEventListener("input", renderSidebar);
+  $("search").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); $("search").value = ""; renderSidebar(); } });
   $("composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
   bootAttachments();
   $("input").addEventListener("input", autosize);
@@ -967,16 +1229,16 @@ function boot() {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.running && !$("new-dialog").open) { e.preventDefault(); stop(); }
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
+    if (e.key === "Escape" && state.running && !$("new-dialog").open && !$("palette").open) { e.preventDefault(); stop(); }
   });
   bootPreview();
-  $("new-btn").addEventListener("click", () => openNew());
+  $("new-btn").addEventListener("click", goHome);
   $("inbox-btn").addEventListener("click", () => { showPanel(state.panel === "inbox" ? null : "inbox"); $("sidebar").classList.remove("open"); });
   $("settings-btn").addEventListener("click", () => { showPanel(state.panel === "settings" ? null : "settings"); $("sidebar").classList.remove("open"); });
   $("end-btn").addEventListener("click", endSession);
   $("n-cancel").addEventListener("click", () => $("new-dialog").close());
   $("new-form").addEventListener("submit", createSession);
-  document.querySelectorAll(".example").forEach((b) => b.addEventListener("click", () => openNew(b.textContent)));
   $("toggle-sidebar").addEventListener("click", () => {
     const open = $("sidebar").classList.toggle("open");
     $("toggle-sidebar").setAttribute("aria-expanded", String(open));
