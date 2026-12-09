@@ -9,16 +9,16 @@ vendor/node_modules/
 
 # Runtime data and personal files. LumaCode keeps these in
 # ~/Library/Application Support/LumaCode (or $LUMACODE_HOME), never in the repo.
-data/
-qwen-home/
+/data/
+/qwen-home/
 memory/profile.md
-skills/
-skills-adapted/
+/skills/
+/skills-adapted/
 local.toml
 *.local.toml
 
 # Local backups and regenerable dumps
-.snapshots/
+/.snapshots/
 prompts/reference/
 
 .DS_Store

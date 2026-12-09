@@ -169,6 +169,10 @@ def main() -> None:
     m.add_argument("id", nargs="?")
     m.add_argument("--project", help="project dir (default: cwd, or the session's dir with --session)")
     m.add_argument("--session")
+    k = sp.add_parser("skills")
+    k.add_argument("action", choices=["ls", "install", "enable", "disable", "update", "remove"])
+    k.add_argument("name", nargs="?")
+    k.add_argument("--kinds", default="", help="comma list, e.g. write,build")
     args = ap.parse_args()
 
     if args.cmd == "daemon":
@@ -202,6 +206,8 @@ def main() -> None:
             print(f"{x['id']}  {x['status']:8}  {x.get('session', '')}  {x.get('action', '')[:100]}")
     elif args.cmd in ("approve", "deny"):
         print(call("POST", f"/approvals/{args.id}", {"decision": args.cmd}))
+    elif args.cmd == "skills":
+        skills_cmd(args)
     elif args.cmd == "memory":
         proj = args.project or (session_dir(args.session) if args.session else os.getcwd())
         if args.action == "proposals":
@@ -215,6 +221,29 @@ def main() -> None:
                 print(memory.resolve(proj, args.id, args.action == "accept"))
             except memory.MemoryError_ as e:
                 sys.exit(str(e))
+
+
+def skills_cmd(args) -> None:
+    if args.action == "ls":
+        for x in call("GET", "/skills"):
+            print(f"{x['name']:24} {x['source'] or '-':7} {x['verdict']:12} {'installed' if x['installed'] else '-':9} "
+                  f"kinds={','.join(x['kinds']) or '-':18} {'update ' if x['update_available'] else ''}"
+                  f"tok={x['desc_tokens']}/{x['body_tokens']}" + (f"  missing={','.join(x['missing'])}" if x['missing'] else ""))
+        return
+    if not args.name:
+        sys.exit("give a skill name")
+    if args.action in ("enable", "disable"):
+        cur = next((x for x in call("GET", "/skills") if x["name"] == args.name), None)
+        if not cur:
+            sys.exit(f"no skill named {args.name}")
+        want = {k for k in args.kinds.split(",") if k}
+        kinds = (set(cur["kinds"]) | want) if args.action == "enable" else (set(cur["kinds"]) - want if want else set())
+        r = call("POST", f"/skills/{args.name}/kinds", {"kinds": sorted(kinds)})
+    else:
+        r = call("POST", f"/skills/{args.name}/{args.action}", {})
+    if isinstance(r, dict) and r.get("error"):
+        sys.exit(r["error"])
+    print(json.dumps(r))
 
 
 if __name__ == "__main__":

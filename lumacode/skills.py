@@ -213,6 +213,28 @@ def _has_dot(path: Path, root: Path) -> bool:
     return any(part.startswith(".") for part in path.relative_to(root).parts)
 
 
+def _vkey(name: str) -> tuple:
+    return tuple(int(x) if x.isdigit() else -1 for x in re.split(r"[.\-+]", name))
+
+
+def enabled_plugin_skill_dirs(claude_home: Path) -> list[Path]:
+    """skills/ of plugins enabled in settings.json; the newest cached version wins."""
+    try:
+        enabled = json.loads((claude_home / "settings.json").read_text()).get("enabledPlugins") or {}
+    except (OSError, ValueError):
+        return []
+    out = []
+    for key, on in sorted(enabled.items()):
+        if on is not True or "@" not in key:
+            continue
+        plugin, market = key.rsplit("@", 1)
+        base = claude_home / "plugins" / "cache" / market / plugin
+        vers = [v for v in base.iterdir() if v.is_dir() and (v / "skills").is_dir()] if base.is_dir() else []
+        if vers:
+            out.append(max(vers, key=lambda v: _vkey(v.name)) / "skills")
+    return out
+
+
 def discover(claude_home: Path | None = None, project: Path | None = None,
              available=HARNESS_TOOLS) -> list[Skill]:
     """Find skills; skip dot-dir copies; dedupe by name (first wins) and by hash."""
@@ -221,12 +243,8 @@ def discover(claude_home: Path | None = None, project: Path | None = None,
     us = claude_home / "skills"
     if us.is_dir():
         folders += [(p, "user") for p in sorted(us.iterdir()) if p.is_dir() and not p.name.startswith(".")]
-    plugins = claude_home / "plugins"
-    if plugins.is_dir():
-        for sk in sorted(plugins.rglob("skills")):
-            if sk.is_dir() and not _has_dot(sk, plugins):
-                folders += [(p, "plugin") for p in sorted(sk.iterdir())
-                            if p.is_dir() and not p.name.startswith(".")]
+    for sk in enabled_plugin_skill_dirs(claude_home):
+        folders += [(p, "plugin") for p in sorted(sk.iterdir()) if p.is_dir() and not p.name.startswith(".")]
     if project:
         ps = Path(project) / ".claude" / "skills"
         if ps.is_dir():
@@ -333,3 +351,70 @@ def source_dir(name: str, original: Path, home: Path | None = None) -> Path:
 
 def to_dict(s: Skill) -> dict:
     return asdict(s)
+
+
+# ---------- per-kind enable and placement ----------
+
+def available_tools() -> frozenset:
+    """Tools that exist: every kind's allow-list plus the luma MCP tools."""
+    from lumacode import mcp_http
+    return frozenset(t for k in mcp_http.KINDS for t in mcp_http.ALLOW[k]) | frozenset(mcp_http.MCP_TOOLS)
+
+
+def kind_tools(kind: str) -> set[str]:
+    from lumacode import mcp_http
+    return set(mcp_http.ALLOW[kind]) | set(mcp_http.MCP_TOOLS)
+
+
+def mapped(required) -> set[str]:
+    return {MAPPING[t] for t in required if t in MAPPING} - NOT_A_TOOL
+
+
+def kind_refusal(required, kind: str, available=None) -> str | None:
+    """None if the skill may be enabled for kind, else the reason."""
+    from lumacode import mcp_http
+    if kind not in mcp_http.KINDS:
+        return f"unknown kind {kind}"
+    available = available if available is not None else available_tools()
+    miss = missing_tools(set(required), available)
+    if verdict(set(required), available) == "incompatible":
+        return f"incompatible (missing {', '.join(miss)}); adapt with Claude Code"
+    lack = sorted(mapped(required) - kind_tools(kind))
+    if lack:
+        return f"the {kind} kind lacks {', '.join(lack)}"
+    return None
+
+
+def set_kinds(name: str, kinds: list[str], home: Path | None = None, available=None) -> list[str]:
+    home = home or config.DATA
+    reg = load_registry(home)
+    folder = home / "skills" / name
+    if name not in reg or not folder.is_dir():
+        raise ValueError(f"{name} is not installed")
+    sk = load_skill(source_dir(name, folder, home), reg[name].get("source", "user"))
+    req = sk.required if sk else []
+    for k in kinds:
+        why = kind_refusal(req, k, available)
+        if why:
+            raise ValueError(f"can't enable {name} for {k}: {why}")
+    reg[name]["kinds"] = sorted(set(kinds))
+    save_registry(reg, home)
+    return reg[name]["kinds"]
+
+
+def place(qwen_home: Path, kind: str, home: Path | None = None) -> list[str]:
+    """Symlink the skills enabled for kind into <qwen_home>/skills (Qwen Code 0.29.7 follows symlinks)."""
+    home = home or config.DATA
+    dest = Path(qwen_home) / "skills"
+    if dest.is_symlink() or dest.is_file():
+        dest.unlink()
+    elif dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    names = []
+    for name, entry in sorted(load_registry(home).items()):
+        src = home / "skills" / name
+        if kind in entry.get("kinds", []) and (src / "SKILL.md").is_file():
+            (dest / name).symlink_to(src.resolve(), target_is_directory=True)
+            names.append(name)
+    return names

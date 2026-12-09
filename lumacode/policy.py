@@ -22,6 +22,7 @@ OPS = {";", "&&", "||", "|", "&", "|&", "\n", ";;", "(", ")"}
 REDIRECTS = {">", ">>", ">|", "&>", "&>>", "<", "<<", "<<<", "<>"}
 WRAPPERS = {"time", "nice", "nohup", "command", "builtin", "exec", "stdbuf", "caffeinate", "noglob", "timeout", "gtimeout", "env"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
+SKILL_RUNNERS = {"python3", "bash", "sh", "node"}
 INTERPRETERS = {"python", "python3", "node", "ruby", "perl", "deno", "bun", "swift", "php"}
 VERDICT_RANK = {"allow": 0, "gray": 1, "deny": 2}
 
@@ -92,6 +93,10 @@ class Ctx:
         if (name == ".env" or name.startswith(".env.")) and not self.inside(p):
             return True
         return False
+
+    def is_skill(self, p: str) -> bool:
+        from lumacode import config
+        return self.under(p, os.path.realpath(config.DATA / "skills"))
 
     def is_persist(self, p: str) -> bool:
         return any(self.under(p, c) for c in self.persist)
@@ -258,6 +263,8 @@ def check_delete(ctx: Ctx, p: str, cwd: str | None, allow_root: bool = False) ->
 
 def check_read(ctx: Ctx, p: str, cwd: str) -> Decision:
     r = ctx.resolve(p, cwd)
+    if ctx.is_skill(r):
+        return Decision("allow", "read of an installed skill", "")
     if ctx.is_cred(r):
         return Decision("deny", f"read of credential path {r}", "")
     return Decision("allow", "read", "")
@@ -277,6 +284,10 @@ def analyse_simple(ctx: Ctx, argv: list[str], cwd: str, depth: int) -> list[Deci
                 if ctx.is_cred(ctx.resolve(piece, cwd)):
                     ds.append(Decision("deny", f"credential path in arguments: {piece}", ""))
 
+    if prog in SKILL_RUNNERS and not any(a in ("-c", "-e", "--eval", "-p") for a in args):
+        files = [a for a in _paths(args) if not a.startswith("-")]
+        if files and ctx.is_skill(ctx.resolve(files[0], cwd)):
+            return ds + [Decision("allow", f"{prog} runs an installed skill script", "")]
     if prog in ctx.deny_cmds or prog.startswith(ctx.deny_prefix):
         return ds + [Decision("deny", f"{prog} is a denied admin/system command", "")]
     if prog == "defaults":

@@ -42,81 +42,16 @@
 - `lumacode/skills.py`: discovery (user, plugins/**/skills, project; dot-dirs skipped; dedupe by name then hash), frontmatter parser (no PyYAML in venv), tool scan, verdicts against an `available` set (default HARNESS_TOOLS), header, install/update/remove (Trash), registry `skills.json`.
 - Scan matches Read, Write, Edit, and also Task, Agent, Skill, Monitor, Cron, Artifact, only as backticked or "X tool" forms, since they are ordinary words too.
 - Tests: `tests/test_skills.py` (9) on `tests/fixtures/skills`. 117 pass.
-- Dry run over the owner's skills (read-only): 74 after dedupe; ready 31, adapted 27, incompatible 16. ~/.claude/plugins holds far more than ponytail (installed marketplaces and cache), so plugin discovery should probably be limited to enabled plugins in step 4.
+- Dry run over the owner's skills (read-only; skill names are left out of this public note): 74 after dedupe; ready 31, adapted 27, incompatible 16. Of the 9 user skills, 4 are ready, 1 is adapted and 4 are incompatible today: they need browser control, web search and fetch, Claude artifacts, subagents or a terminal connector. ~/.claude/plugins holds 66 plugin skills across installed marketplaces and the version cache; their descriptions alone would cost about 9.5K tokens a session, so discovery should list only enabled plugins.
 
-| skill | source | verdict | missing | desc tokens | body tokens |
-|---|---|---|---|---|---|
-| job-apply | user | incompatible | ToolSearch, mcp__claude-in-chrome (12) | 233 | 5379 |
-| learning-material | user | incompatible | Artifact, ToolSearch, WebFetch, WebSearch | 252 | 7165 |
-| linkedin-writer | user | incompatible | Agent, ToolSearch, WebFetch, WebSearch, computer-use, mcp__claude-in-chrome (1) | 268 | 8415 |
-| my-voice | user | ready | - | 223 | 3429 |
-| news | user | ready | - | 131 | 2997 |
-| no-ai-slop | user | ready | - | 87 | 2459 |
-| screener-query | user | incompatible | mcp__terminal (1) | 164 | 1967 |
-| visual-assets | user | adapted | - | 191 | 2345 |
-| weekly-update-data | user | ready | - | 113 | 1961 |
-| min-tokens | plugin | adapted | - | 76 | 1409 |
-| ponytail | plugin | ready | - | 154 | 1121 |
-| ponytail-audit | plugin | ready | - | 104 | 299 |
-| ponytail-debt | plugin | adapted | - | 100 | 316 |
-| ponytail-gain | plugin | ready | - | 79 | 368 |
-| ponytail-help | plugin | ready | - | 54 | 583 |
-| ponytail-review | plugin | ready | - | 118 | 464 |
-| access | plugin | adapted | - | 52 | 1005 |
-| configure | plugin | adapted | - | 61 | 979 |
-| climb | plugin | incompatible | Agent, NotebookEdit, Task, WebFetch, WebSearch | 42 | 2640 |
-| faq | plugin | adapted | - | 25 | 1255 |
-| hackathon | plugin | adapted | - | 46 | 2397 |
-| maturity | plugin | adapted | - | 64 | 2702 |
-| office-hours | plugin | adapted | - | 53 | 1247 |
-| patterns | plugin | adapted | - | 51 | 2157 |
-| routines | plugin | adapted | - | 57 | 2051 |
-| claude-automation-recommender | plugin | adapted | - | 96 | 2678 |
-| breakdown-diagnosis | plugin | ready | - | 204 | 4129 |
-| breakdown-to-next-report | plugin | ready | - | 147 | 2309 |
-| custom-connector | plugin | ready | - | 219 | 5426 |
-| customer-inquiry-intake | plugin | ready | - | 234 | 4924 |
-| daily-production-report | plugin | ready | - | 223 | 6558 |
-| data-consolidate | plugin | ready | - | 229 | 6504 |
-| design-space-explore | plugin | ready | - | 201 | 2506 |
-| inspection-to-capa | plugin | ready | - | 148 | 2181 |
-| morning-plant-pulse | plugin | incompatible | Artifact | 173 | 5052 |
-| ncr-writeup | plugin | incompatible | Artifact | 217 | 4910 |
-| onboarding | plugin | ready | - | 249 | 6415 |
-| quote-build | plugin | ready | - | 187 | 6801 |
-| rfq-to-quote | plugin | ready | - | 202 | 4515 |
-| root-cause-capa | plugin | incompatible | Artifact | 189 | 5347 |
-| supplier-escape-to-alternate-source | plugin | ready | - | 147 | 2232 |
-| supplier-quote-request | plugin | ready | - | 255 | 5358 |
-| trade-study-report | plugin | ready | - | 207 | 2666 |
-| claude-md-improver | plugin | adapted | - | 90 | 1402 |
-| attack-surface-analysis | plugin | adapted | - | 198 | 5349 |
-| ci-review | plugin | adapted | - | 14 | 1920 |
-| claude-security | plugin | adapted | - | 176 | 1521 |
-| hosted | plugin | adapted | - | 125 | 2002 |
-| install-cli | plugin | adapted | - | 26 | 53 |
-| threat-model | plugin | adapted | - | 44 | 4018 |
-| cardputer-buddy | plugin | ready | - | 107 | 347 |
-| m5-onboard | plugin | incompatible | Monitor | 85 | 5848 |
-| example-command | plugin | adapted | - | 31 | 248 |
-| example-skill | plugin | ready | - | 61 | 593 |
-| frontend-design | plugin | ready | - | 55 | 2269 |
-| writing-hookify-rules | plugin | adapted | - | 54 | 2040 |
-| math-olympiad | plugin | incompatible | Agent, WebFetch, WebSearch | 180 | 4757 |
-| siege | plugin | incompatible | Agent | 119 | 18473 |
-| solo | plugin | adapted | - | 84 | 1393 |
-| build-mcp-app | plugin | ready | - | 117 | 4616 |
-| build-mcp-server | plugin | ready | - | 126 | 2849 |
-| build-mcpb | plugin | ready | - | 104 | 1834 |
-| playground | plugin | ready | - | 70 | 873 |
-| agent-development | plugin | adapted | - | 94 | 2673 |
-| command-development | plugin | incompatible | Task | 127 | 4628 |
-| hook-development | plugin | incompatible | mcp__plugin_asana (1) | 136 | 3909 |
-| mcp-integration | plugin | incompatible | mcp__plugin (1), mcp__plugin_api_server (15), mcp__plugin_asana_asana (5), mcp__plugin_db_server (1), mcp__plugin_myplug_database (3), mcp__plugin_name_server (1) | 114 | 2998 |
-| plugin-settings | plugin | adapted | - | 106 | 2902 |
-| plugin-structure | plugin | adapted | - | 113 | 3238 |
-| skill-development | plugin | adapted | - | 77 | 5546 |
-| project-artifact | plugin | incompatible | Artifact, WebFetch | 231 | 4819 |
-| receipts | plugin | incompatible | Artifact | 154 | 4122 |
-| session-report | plugin | ready | - | 43 | 735 |
-| skill-creator | plugin | adapted | - | 84 | 8157 |
+## 2d steps 4-5: skills wiring (2026-12-09)
+
+- Discovery lists plugin skills only from plugins enabled in `~/.claude/settings.json` (newest cached version wins); user and project skills as before.
+- Verdicts are recomputed at daemon start against the tools that exist. Enabling a skill for a kind is refused, with the reason, when it is incompatible or that kind lacks a tool it needs.
+- Qwen Code 0.29.7 reads `<QWEN_HOME>/skills` and follows symlinks, so each session's home gets symlinks to the skills enabled for its kind.
+- Policy allows reading the data home's skills folder and running python3, bash, sh or node scripts from it.
+- API: `GET /skills`; `POST /skills/{name}/install`, `/update`, `/remove`, `/kinds`. CLI: `luma skills ls|install|enable|disable|update|remove`.
+- Tests: `tests/test_skills_registry.py`; 122 pass.
+- Live (session 1209-6e48a7): after `luma skills install my-voice` and `luma skills enable my-voice --kinds write`, a new write session listed my-voice among its skills. First request: 7,408 prompt tokens (7,167 before; the skill's description adds about 240).
+- Found: sessions also list 13 skills bundled with Qwen Code (agent-delegation, autofix-pr, batch, loop and others), several of which need tools LumaCode turns off. Next step hides them.
+- Found: a restart fails with EADDRINUSE on 7789 when the old daemon is still exiting; `luma daemon stop` should wait for the process to end.

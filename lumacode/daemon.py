@@ -19,7 +19,7 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
-from . import memory
+from . import memory, skills
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
@@ -142,6 +142,7 @@ class Session:
         s["mcpServers"] = {mcp_http.MCP_NAME: {"httpUrl": f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/mcp",
                                                "trust": True, "alwaysLoadTools": True, "timeout": 30000}}
         (qh / "system.md").write_text(mcp_http.render_prompt(kind))
+        skills.place(qh, kind)
         s["memory"] = {"enableManagedAutoMemory": False, "enableManagedAutoDream": False, "enableAutoSkill": False}
         (qh / "settings.json").write_text(json.dumps(s, indent=1))
         # frozen per session: profile, then project card, then task state
@@ -314,6 +315,7 @@ class Daemon:
         self.waiters: dict[str, asyncio.Future] = {}
         self.sandbox = os.environ.get("LUMA_SANDBOX", "1") != "0"  # srt on by default
         self.started = now()
+        self.tools = skills.available_tools()  # verdicts are recomputed against these at start
 
     def load(self) -> None:
         SESSIONS.mkdir(parents=True, exist_ok=True)
@@ -514,6 +516,48 @@ class Daemon:
         async def shutdown(req):
             asyncio.get_running_loop().call_later(0.2, lambda: os.kill(os.getpid(), signal.SIGTERM))
             return web.json_response({"ok": True})
+
+        def skill_list():
+            reg = skills.load_registry()
+            found = {s.name: s for s in skills.discover(available=self.tools)}
+            out = []
+            for name in sorted(set(found) | set(reg)):
+                s, e = found.get(name), reg.get(name, {})
+                req = s.required if s else []
+                out.append({"name": name, "source": s.source if s else e.get("source"),
+                            "verdict": s.verdict if s else "unknown", "missing": s.missing if s else [],
+                            "kinds": e.get("kinds", []), "installed": name in reg,
+                            "update_available": bool(s and e and e.get("source_hash") != s.hash),
+                            "refused": {k: skills.kind_refusal(req, k, self.tools) for k in mcp_http.KINDS
+                                        if skills.kind_refusal(req, k, self.tools)},
+                            "desc_tokens": s.desc_tokens if s else None, "body_tokens": s.body_tokens if s else None})
+            return out, found
+
+        @r.get("/skills")
+        async def skills_ls(req):
+            return web.json_response(skill_list()[0])
+
+        @r.post("/skills/{name}/{action}")
+        async def skills_act(req):
+            name, action = req.match_info["name"], req.match_info["action"]
+            found = {s.name: s for s in skills.discover(available=self.tools)}
+            try:
+                if action == "kinds":
+                    b = await req.json()
+                    return web.json_response({"name": name, "kinds": skills.set_kinds(name, list(b.get("kinds") or []), available=self.tools)})
+                if action == "remove":
+                    t = skills.remove(name)
+                    return web.json_response({"name": name, "trash": str(t) if t else None})
+                if action not in ("install", "update"):
+                    raise web.HTTPNotFound(text=f"unknown action {action}")
+                if name not in found:
+                    raise ValueError(f"no skill named {name}")
+                sk = found[name]
+                if action == "install":
+                    return web.json_response({"name": name, "path": str(skills.install(sk, available=self.tools))})
+                return web.json_response({"name": name, "updated": skills.update(sk, available=self.tools)})
+            except ValueError as e:
+                return web.json_response({"error": str(e)}, status=400)
 
         @r.get("/health")
         async def health(req):
