@@ -61,6 +61,15 @@ Never put more than two text-only slides in a row. If you're writing a third bul
 - Body text under 30 words per slide where you can, 60 at most. Bullets are fragments in parallel grammar.
 - Every data slide gets a `source` line. Put detail, caveats and what to say in `notes`.
 
+## Changing a deck you didn't build
+
+When the owner hands you their own .pptx, their template is part of the deck. Keep it.
+
+1. Read it with `deck_import`. Treat that spec as a read-only snapshot of the text, not something to rebuild.
+2. Make the changes with `deck_edit` ops: `set_title`, `replace_text`, `set_bullets`, `chart`, `add_slide`, `delete_slide`, `move_slide`, `notes`. Number slides as they were before the call.
+3. Their fonts, colors, masters and untouched slides stay exactly as they are. Charts pick up their theme colors.
+4. Only rebuild with `deck_build` when they ask you to restyle or redesign it.
+
 ## Spec reference
 
 ```json

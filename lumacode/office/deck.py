@@ -680,6 +680,7 @@ def build(spec_path, out_path, root=None) -> dict:
     prs.core_properties.title = spec["title"]
     if spec.get("author"):
         prs.core_properties.author = spec["author"]
+    prs.core_properties.comments = "lumacode"  # check() enforces house fonts only on our own decks
     blank = prs.slide_layouts[6]
     for i, s in enumerate(spec["slides"], 1):
         c.n = i
@@ -712,6 +713,7 @@ def check(path, root=None) -> dict:
         return {"ok": False, "issues": [{"slide": 0, "kind": "integrity", "detail": str(e)[:200]}]}
     titles: dict[str, int] = {}
     run_plain = 0
+    ours = (prs.core_properties.comments or "").strip() == "lumacode"
     for n, sl in enumerate(prs.slides, 1):
         layout, title, words, visual = None, None, 0, False
         for sh in sl.shapes:
@@ -729,7 +731,7 @@ def check(path, root=None) -> dict:
             for tf in texts:
                 for para in tf.paragraphs:
                     for r in para.runs:
-                        if r.font.name and r.font.name not in FONTS:
+                        if ours and r.font.name and r.font.name not in FONTS:
                             add(n, "font", f"font {r.font.name} is not Georgia or Calibri")
                         if r.font.size is not None and r.font.size.pt < MIN_PT:
                             add(n, "font_size", f"{r.font.size.pt:g}pt text is under {MIN_PT}pt")
@@ -884,9 +886,9 @@ def deck_import(path, root=None) -> dict:
             big = [s for s in texts if _max_pt(s) >= 20] or [max(texts, key=_max_pt)]
             title_sh = min(big, key=lambda s: (s.top or 0, -_max_pt(s)))
         title = title_sh.text_frame.text.strip().replace("\n", " ") if title_sh is not None else f"Slide {n}"
-        body = [s for s in texts if s is not title_sh]
+        body = [s for s in texts if s is not title_sh and _norm(s.text_frame.text) != _norm(title)]
         lines = [pp.text.strip() for s in sorted(body, key=lambda s: (s.top or 0, s.left or 0))
-                 for pp in s.text_frame.paragraphs if pp.text.strip()]
+                 for pp in s.text_frame.paragraphs if pp.text.strip() and _norm(pp.text) != _norm(title)]
         charts = [s for s in shapes if getattr(s, "has_chart", False) and s.has_chart]
         tables = [s for s in shapes if getattr(s, "has_table", False) and s.has_table]
         pics = [s for s in shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
@@ -943,4 +945,277 @@ def deck_import(path, root=None) -> dict:
     lay = {}
     for s in slides:
         lay[s["layout"]] = lay.get(s["layout"], 0) + 1
-    return {"path": str(out), "slides": len(slides), "layouts": lay, "dropped": dropped}
+    sw, sh_ = Emu(prs.slide_width).inches, Emu(prs.slide_height).inches
+    return {"path": str(out), "slides": len(slides), "layouts": lay, "dropped": dropped, "template": "own",
+            "slide_sizes": {"width_in": round(sw, 3), "height_in": round(sh_, 3)},
+            "summary": "Read-only snapshot of the deck's text. To change this deck and keep its design, use "
+                       "deck_edit; deck_build would restyle it."}
+
+
+# ---------- in-place edit of an existing deck (keeps the owner's template) ----------
+
+def _norm(t) -> str:
+    return " ".join(str(t or "").split()).casefold()
+
+
+EDIT_OPS = ("set_title", "replace_text", "set_bullets", "chart", "add_slide", "delete_slide", "move_slide", "notes")
+_LAYOUT_NAMES = {"title_and_content": ("title and content", "content"), "title_only": ("title only",),
+                 "section": ("section",), "blank": ("blank",)}
+
+
+def _validate_ops(ops, count):
+    if not isinstance(ops, list) or not ops:
+        raise ValueError("ops must be a non-empty list")
+    def slide_ok(i, o, key="slide", allow_all=False, allow_zero=False):
+        v = o.get(key)
+        if allow_all and v == "all":
+            return
+        lo = 0 if allow_zero else 1
+        if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= count:
+            raise ValueError(f"op {i} ({o.get('op')}): {key} must be a slide number {lo}..{count}, got {v!r}")
+    for i, o in enumerate(ops, 1):
+        if not isinstance(o, dict) or o.get("op") not in EDIT_OPS:
+            raise ValueError(f"op {i}: op must be one of {', '.join(EDIT_OPS)}")
+        k = o["op"]
+        def text(key, empty_ok=False):
+            if not isinstance(o.get(key), str) or (not empty_ok and not o[key].strip()):
+                raise ValueError(f"op {i} ({k}): {key} must be a non-empty string")
+        if k == "replace_text":
+            slide_ok(i, o, allow_all=True); text("find"); text("replace", empty_ok=True)
+        elif k == "add_slide":
+            slide_ok(i, o, "after", allow_zero=True); text("title")
+            if o.get("layout", "title_and_content") not in _LAYOUT_NAMES:
+                raise ValueError(f"op {i} (add_slide): layout must be one of {', '.join(_LAYOUT_NAMES)}")
+        else:
+            slide_ok(i, o)
+        if k in ("set_title", "notes"):
+            text("text")
+        if k == "move_slide":
+            v = o.get("to")
+            if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+                raise ValueError(f"op {i} (move_slide): to must be a slide position from 1")
+        if k in ("set_bullets",) or (k == "add_slide" and "items" in o):
+            it = o.get("items")
+            if not isinstance(it, list) or not it or not all(isinstance(x, str) and x.strip() for x in it):
+                raise ValueError(f"op {i} ({k}): items must be a non-empty list of strings")
+        if k == "chart":
+            if o.get("type") not in ("bar", "column", "line", "pie"):
+                raise ValueError(f"op {i} (chart): type must be bar, column, line or pie")
+            cats = o.get("categories")
+            if not isinstance(cats, list) or not cats:
+                raise ValueError(f"op {i} (chart): categories must be a non-empty list")
+            ser = o.get("series")
+            if not isinstance(ser, list) or not ser:
+                raise ValueError(f"op {i} (chart): series must be a non-empty list of {{name, values}}")
+            for se in ser:
+                vals = se.get("values") if isinstance(se, dict) else None
+                if not isinstance(vals, list) or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                                                         for v in vals):
+                    raise ValueError(f"op {i} (chart): each series needs numeric values")
+                if len(vals) != len(cats):
+                    raise ValueError(f"op {i} (chart): {len(vals)} values for {len(cats)} categories")
+
+
+def _set_tf(tf, lines):
+    """Replace a text frame's paragraphs with lines, keeping the first paragraph's and run's formatting."""
+    import copy
+    paras = tf.paragraphs
+    proto = copy.deepcopy(paras[0]._p)
+    for p in paras[1:]:
+        p._p.getparent().remove(p._p)
+    def fill(p, t):
+        runs = p.runs
+        if runs:
+            runs[0].text = t
+            for r in runs[1:]:
+                r._r.getparent().remove(r._r)
+        else:
+            p.add_run().text = t
+    fill(tf.paragraphs[0], lines[0])
+    for t in lines[1:]:
+        el = copy.deepcopy(proto)
+        tf._txBody.append(el)
+        fill(tf.paragraphs[-1], t)
+
+
+def _body_ph(sl):
+    from pptx.enum.shapes import PP_PLACEHOLDER
+    cands = [ph for ph in sl.placeholders if ph.placeholder_format.idx != 0 and ph.has_text_frame
+             and ph.placeholder_format.type not in (PP_PLACEHOLDER.DATE, PP_PLACEHOLDER.FOOTER,
+                                                    PP_PLACEHOLDER.SLIDE_NUMBER, PP_PLACEHOLDER.TITLE,
+                                                    PP_PLACEHOLDER.CENTER_TITLE)]
+    return max(cands, key=lambda s: (s.width or 0) * (s.height or 0)) if cands else None
+
+
+def _edit_chart(prs, sl, o):
+    from pptx.enum.dml import MSO_THEME_COLOR
+    accents = [MSO_THEME_COLOR.ACCENT_1, MSO_THEME_COLOR.ACCENT_2, MSO_THEME_COLOR.ACCENT_3,
+               MSO_THEME_COLOR.ACCENT_4, MSO_THEME_COLOR.ACCENT_5, MSO_THEME_COLOR.ACCENT_6]
+    target = _body_ph(sl)
+    if target is None:
+        boxes = [s for s in sl.shapes if s.has_text_frame and (sl.shapes.title is None
+                                                               or s.shape_id != sl.shapes.title.shape_id)]
+        target = max(boxes, key=lambda s: (s.width or 0) * (s.height or 0)) if boxes else None
+    if target is not None and target.width and target.height:
+        x, y, w, h = target.left, target.top, target.width, target.height
+        target._element.getparent().remove(target._element)
+    else:
+        x, y = Emu(int(prs.slide_width * 0.08)), Emu(int(prs.slide_height * 0.25))
+        w, h = Emu(int(prs.slide_width * 0.84)), Emu(int(prs.slide_height * 0.65))
+    take = (o.get("takeaway") or "").strip()
+    th = Inches(0.6) if take else 0
+    cd = CategoryChartData()
+    cd.categories = [str(c) for c in o["categories"]]
+    series = o["series"][:1] if o["type"] == "pie" else o["series"]
+    for se in series:
+        cd.add_series(str(se.get("name") or ""), se["values"])
+    gf = sl.shapes.add_chart(CHARTS[o["type"]], x, y, w, Emu(h - th), cd)
+    ch = gf.chart
+    ch.font.size = Pt(MIN_PT + 2)
+    plot = ch.plots[0]
+    plot.has_data_labels = True
+    dl = plot.data_labels
+    dl.font.size = Pt(MIN_PT + 2)
+    if o.get("number_format"):
+        dl.number_format, dl.number_format_is_linked = o["number_format"], False
+    if o["type"] == "pie":
+        for i, pt in enumerate(plot.series[0].points):
+            pt.format.fill.solid()
+            pt.format.fill.fore_color.theme_color = accents[i % 6]
+        ch.has_legend, ch.legend.position, ch.legend.include_in_layout = True, XL_LEGEND_POSITION.RIGHT, False
+    else:
+        for i, se in enumerate(plot.series):
+            if o["type"] == "line":
+                se.format.line.color.theme_color = accents[i % 6]
+                se.smooth = False
+            else:
+                se.format.fill.solid()
+                se.format.fill.fore_color.theme_color = accents[i % 6]
+        if o["type"] in ("bar", "column"):
+            ch.value_axis.visible = False
+            ch.value_axis.has_major_gridlines = False
+            if o["type"] == "bar":
+                ch.category_axis.reverse_order = True
+        ch.has_legend = len(series) > 1
+        if ch.has_legend:
+            ch.legend.position, ch.legend.include_in_layout = XL_LEGEND_POSITION.BOTTOM, False
+    if take:
+        tb = sl.shapes.add_textbox(x, Emu(y + h - th), w, th)
+        tb.name = "takeaway"
+        tf = tb.text_frame
+        tf.word_wrap = True
+        r = tf.paragraphs[0].add_run()
+        r.text = take
+        r.font.size = Pt(16)
+        r.font.bold = True  # font name left unset: inherits the deck's own body (minor) font
+
+
+def _pick_layout(prs, name, fallback):
+    want = _LAYOUT_NAMES[name]
+    for lay in prs.slide_layouts:
+        nm = (lay.name or "").lower()
+        if any(w in nm for w in want):
+            return lay
+    return fallback
+
+
+def deck_edit(path, ops, out_path=None, root=None) -> dict:
+    """Change an existing .pptx in place: its masters, layouts, fonts and untouched slides stay as they are."""
+    import datetime
+    from pptx.oxml.ns import qn
+    p = safe(path, root)
+    if not p.is_file() or p.suffix.lower() != ".pptx":
+        raise ValueError(f"not a .pptx: {path}")
+    out = safe(out_path, root) if out_path else p
+    if out.suffix.lower() != ".pptx":
+        raise ValueError("out_path must end in .pptx")
+    prs = Presentation(str(p))
+    orig = list(prs.slides)
+    _validate_ops(ops, len(orig))
+    sldlst = prs.slides._sldIdLst
+    sid_of = {id(sl): el for sl, el in zip(orig, list(sldlst))}
+    fallback = orig[1].slide_layout if len(orig) > 1 else prs.slide_layouts[1 if len(prs.slide_layouts) > 1 else 0]
+    applied, not_found, deleted = [], [], set()
+    for i, o in enumerate(ops, 1):
+        k = o["op"]
+        n = o.get("slide")
+        sl = orig[n - 1] if isinstance(n, int) and n >= 1 else None
+        if sl is not None and n in deleted:
+            raise ValueError(f"op {i} ({k}): slide {n} was deleted by an earlier op")
+        if k == "set_title":
+            t = sl.shapes.title
+            if t is None:
+                not_found.append({"op": i, "slide": n, "what": "title placeholder"})
+                continue
+            _set_tf(t.text_frame, [o["text"].strip()])
+        elif k == "replace_text":
+            targets = [s for j, s in enumerate(orig, 1) if j not in deleted] if n == "all" else [sl]
+            hits = 0
+            for s_ in targets:
+                for sh in s_.shapes:
+                    if not sh.has_text_frame:
+                        continue
+                    for para in sh.text_frame.paragraphs:
+                        if o["find"] not in para.text:
+                            continue
+                        one = [r for r in para.runs if o["find"] in r.text]
+                        if one:
+                            for r in one:
+                                hits += r.text.count(o["find"])
+                                r.text = r.text.replace(o["find"], o["replace"])
+                        else:
+                            full = para.text
+                            hits += full.count(o["find"])
+                            runs = para.runs
+                            runs[0].text = full.replace(o["find"], o["replace"])
+                            for r in runs[1:]:
+                                r._r.getparent().remove(r._r)
+            if not hits:
+                not_found.append({"op": i, "slide": n, "what": o["find"]})
+                continue
+        elif k == "set_bullets":
+            b = _body_ph(sl)
+            if b is None:
+                not_found.append({"op": i, "slide": n, "what": "body placeholder"})
+                continue
+            _set_tf(b.text_frame, [x.strip() for x in o["items"]])
+        elif k == "chart":
+            _edit_chart(prs, sl, o)
+        elif k == "notes":
+            sl.notes_slide.notes_text_frame.text = o["text"].strip()
+        elif k == "add_slide":
+            lay = _pick_layout(prs, o.get("layout", "title_and_content"), fallback)
+            new = prs.slides.add_slide(lay)
+            if new.shapes.title is not None:
+                new.shapes.title.text_frame.text = o["title"].strip()
+            if o.get("items"):
+                b = _body_ph(new)
+                if b is not None:
+                    _set_tf(b.text_frame, [x.strip() for x in o["items"]])
+            el = sldlst[-1]
+            after = o["after"]
+            if after >= 1:
+                sid_of[id(orig[after - 1])].addnext(el)
+            else:
+                sldlst.insert(0, el)
+        elif k == "delete_slide":
+            el = sid_of[id(sl)]
+            prs.part.drop_rel(el.get(qn("r:id")))
+            sldlst.remove(el)
+            deleted.add(n)
+        elif k == "move_slide":
+            el = sid_of[id(sl)]
+            sldlst.remove(el)
+            sldlst.insert(min(o["to"], len(sldlst) + 1) - 1, el)
+        applied.append(i)
+    backup = None
+    if out == p:
+        base = Path(root).resolve() if root is not None else p.parent
+        bdir = base / ".luma" / "backup"
+        bdir.mkdir(parents=True, exist_ok=True)
+        backup = bdir / f"{p.stem}-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.pptx"
+        shutil.copy2(p, backup)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    prs.save(out)
+    return {"path": str(out), "backup": str(backup) if backup else None, "applied": applied,
+            "not_found": not_found, "slides": len(prs.slides)}

@@ -37,7 +37,7 @@ def excluded(kind: str) -> list[str]:
 def core(kind: str) -> list[str]:
     return ALLOW[kind] + [f"mcp__{MCP_NAME}__{t}" for t in MCP_BY_KIND[kind]] + MCP_BY_KIND[kind]
 _BASE_MCP = ["update_plan", "remember"]
-DECK_TOOLS = ["deck_build", "deck_check", "deck_render"]
+DECK_TOOLS = ["deck_build", "deck_check", "deck_render", "deck_edit"]
 DOC_TOOLS = ["doc_build", "doc_check", "doc_render", "doc_import", "doc_revise", "deck_import"]
 EMAIL_TOOLS = ["email_draft"]
 WEB_TOOLS = ["web_search", "fetch_page"]
@@ -68,6 +68,9 @@ HINTS = {
                   "cool, mono, ink. See the deck skill for the full spec. Returns path, slide count, warnings.",
     "deck_check": "lint a .pptx: integrity, text overflow, wordy slides, weak or duplicate titles, em dashes, "
                   "off-brand fonts, tiny text, walls of bullets. Returns ok and issues per slide.",
+    "deck_edit": "change an existing .pptx in place and keep its template, fonts and untouched slides. ops run in "
+                 "order, slides numbered as before the call: set_title, replace_text, set_bullets, chart, add_slide, "
+                 "delete_slide, move_slide, notes. Use this for decks LumaCode didn't build. Writes a backup first.",
     "deck_render": "render a .pptx to PNG images per slide (LibreOffice) so you can look at it. Returns PNG paths.",
     "doc_build": "build a .docx from a JSON doc spec in the project. Blocks: heading, para, bullets, numbered, "
                  "table, callout, quote, image, pagebreak, toc; themes warm, cool, mono. See the doc skill for "
@@ -82,8 +85,8 @@ HINTS = {
     "email_draft": "save an email draft: body in Markdown, optional subject, to and file name. Writes "
                    "emails/<date>-<slug>.md and .html in the project and checks for em dashes, length, a "
                    "missing greeting and stock phrases. Returns paths, words, issues.",
-    "deck_import": "convert an existing .pptx into an editable <stem>.deck.json deck spec (lossy). Edit it, then "
-                   "deck_build. Returns the spec path, layouts and what was dropped.",
+    "deck_import": "read an existing .pptx as a <stem>.deck.json spec (lossy) to see its slides. To change it and "
+                   "keep its design use deck_edit; rebuild with deck_build only when asked to restyle.",
 }
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 
@@ -129,6 +132,15 @@ TOOL_DEFS = [
          "out_path": {"type": "string", "description": "output .pptx inside the project"}}}},
     {"name": "deck_check", "description": HINTS["deck_check"],
      "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}},
+    {"name": "deck_edit", "description": HINTS["deck_edit"],
+     "inputSchema": {"type": "object", "required": ["path", "ops"], "properties": {
+         "path": {"type": "string", "description": "existing .pptx inside the project"},
+         "out_path": {"type": "string", "description": "optional; default overwrites path after a backup"},
+         "ops": {"type": "array", "items": {"type": "object", "required": ["op"]},
+                 "description": "e.g. [{\"op\": \"set_title\", \"slide\": 1, \"text\": \"...\"}, {\"op\": \"chart\", "
+                                "\"slide\": 3, \"type\": \"column\", \"categories\": [...], \"series\": [{\"name\": \"Revenue\", "
+                                "\"values\": [...]}], \"takeaway\": \"...\"}, {\"op\": \"add_slide\", \"after\": 7, "
+                                "\"layout\": \"title_and_content\", \"title\": \"...\", \"items\": [...]}]"}}}},
     {"name": "deck_render", "description": HINTS["deck_render"],
      "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}},
     {"name": "doc_build", "description": HINTS["doc_build"],
@@ -189,6 +201,10 @@ async def _deck(sess, name: str, args: dict) -> str:
         await sess.emit("artifact", {"path": r["path"], "kind": "pptx", "pngs": []})
     elif name == "deck_check":
         r = await asyncio.to_thread(deck.check, s("path"), root)
+    elif name == "deck_edit":
+        out = args.get("out_path") if isinstance(args.get("out_path"), str) and args["out_path"].strip() else None
+        r = await asyncio.to_thread(deck.deck_edit, s("path"), args.get("ops"), out, root)
+        await sess.emit("artifact", {"path": r["path"], "kind": "pptx", "pngs": []})
     else:
         r = await asyncio.to_thread(deck.render, s("path"), root)
         await sess.emit("artifact", {"path": str(deck.safe(args["path"], root)), "kind": "pptx", "pngs": r["pngs"]})
