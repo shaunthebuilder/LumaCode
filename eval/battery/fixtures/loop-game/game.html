@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Dodge</title>
+<style>body{margin:0;background:#111;color:#eee;font-family:sans-serif;text-align:center}canvas{background:#222;display:block;margin:20px auto}</style>
+</head><body><h1>Dodge</h1><canvas id="c" width="480" height="640"></canvas><p id="s">Score: 0</p>
+<script>
+const c=document.getElementById('c'),x=c.getContext('2d'),sEl=document.getElementById('s');
+let p={x:220,y:600,w:40,h:20},blocks=[],score=0,over=false,keys={};
+addEventListener('keydown',e=>{keys[e.key]=true;if(over&&e.key===' ')reset();});
+addEventListener('keyup',e=>keys[e.key]=false);
+function reset(){blocks=[];score=0;over=false;p.x=220;}
+function step(){
+  if(!over){
+    if(keys.ArrowLeft)p.x=Math.max(0,p.x-6);
+    if(keys.ArrowRight)p.x=Math.min(c.width-p.w,p.x+6);
+    if(Math.random()<0.04)blocks.push({x:Math.random()*(c.width-30),y:-30,w:30,h:30});
+    for(const b of blocks){b.y+=4;if(b.x<p.x+p.w&&b.x+b.w>p.x&&b.y<p.y+p.h&&b.y+b.h>p.y)over=true;}
+    const n=blocks.length;blocks=blocks.filter(b=>b.y<c.height);score+=n-blocks.length;
+  }
+  x.clearRect(0,0,c.width,c.height);
+  x.fillStyle='#4cf';x.fillRect(p.x,p.y,p.w,p.h);
+  x.fillStyle='#f54';for(const b of blocks)x.fillRect(b.x,b.y,b.w,b.h);
+  sEl.textContent='Score: '+score+(over?'  Game over, press space':'');
+  requestAnimationFrame(step);
+}
+step();
+</script></body></html>
