@@ -1,0 +1,14 @@
+From: Daniel Okafor <daniel.okafor@example.org>
+To: Owner
+Subject: Planning session and the workshop
+
+Hi,
+
+Thanks again for offering to join our planning session. We have two slots that work on our side: Wednesday 14 January at 10:00 or Thursday 15 January at 14:00 (both IST, 90 minutes). Could you let me know which suits you?
+
+Separately, a few of the team asked whether you'd also run a half-day workshop on AI tooling for our engineers the following week. No pressure at all if that's too much.
+
+Also, is there anything you'd like us to send ahead of the session?
+
+Best,
+Daniel

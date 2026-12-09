@@ -35,7 +35,8 @@ def core(kind: str) -> list[str]:
     return ALLOW[kind] + [f"mcp__{MCP_NAME}__{t}" for t in MCP_BY_KIND[kind]] + MCP_BY_KIND[kind]
 _BASE_MCP = ["update_plan", "remember"]
 DECK_TOOLS = ["deck_build", "deck_check", "deck_render"]
-MCP_BY_KIND = {"write": _BASE_MCP + DECK_TOOLS, "build": list(_BASE_MCP), "research": list(_BASE_MCP)}
+DOC_TOOLS = ["doc_build", "doc_check", "doc_render", "doc_import", "doc_revise", "deck_import"]
+MCP_BY_KIND = {"write": _BASE_MCP + DECK_TOOLS + DOC_TOOLS, "build": list(_BASE_MCP), "research": list(_BASE_MCP)}
 MCP_TOOLS = list(dict.fromkeys(t for k in KINDS for t in MCP_BY_KIND[k]))  # union, for skills.py
 HINTS = {
     "read_file": "read a file (absolute path); read before you edit.",
@@ -53,6 +54,18 @@ HINTS = {
     "deck_check": "lint a .pptx: integrity, text overflow, wordy slides, weak or duplicate titles, em dashes, "
                   "off-brand fonts, tiny text, walls of bullets. Returns ok and issues per slide.",
     "deck_render": "render a .pptx to PNG images per slide (LibreOffice) so you can look at it. Returns PNG paths.",
+    "doc_build": "build a .docx from a JSON doc spec in the project. Blocks: heading, para, bullets, numbered, "
+                 "table, callout, quote, image, pagebreak, toc; themes warm, cool, mono. See the doc skill for "
+                 "the full spec. Returns path and warnings.",
+    "doc_check": "lint a .docx: opens, page count, fake bold headings, blank-line runs, em dashes, placeholders, "
+                 "skipped heading levels, tables without header rows. Returns ok, pages, issues.",
+    "doc_render": "render a .docx to PNG images per page (LibreOffice) so you can look at it. Returns PNG paths.",
+    "doc_import": "convert an existing .docx into an editable <stem>.doc.json doc spec (lossy). Edit it, then "
+                  "doc_build. Returns the spec path, block counts and what was dropped.",
+    "doc_revise": "apply tracked changes to a .docx: each change finds exact text in one paragraph and replaces "
+                  "it (empty replace deletes), with an optional Word comment. Returns applied and not_found.",
+    "deck_import": "convert an existing .pptx into an editable <stem>.deck.json deck spec (lossy). Edit it, then "
+                   "deck_build. Returns the spec path, layouts and what was dropped.",
 }
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 
@@ -100,6 +113,18 @@ TOOL_DEFS = [
      "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}},
     {"name": "deck_render", "description": HINTS["deck_render"],
      "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}},
+    {"name": "doc_build", "description": HINTS["doc_build"],
+     "inputSchema": {"type": "object", "required": ["spec_path", "out_path"], "properties": {
+         "spec_path": {"type": "string", "description": "doc spec JSON inside the project, e.g. memo.json"},
+         "out_path": {"type": "string", "description": "output .docx inside the project"}}}},
+] + [{"name": n, "description": HINTS[n], "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}}
+     for n in ("doc_check", "doc_render", "doc_import", "deck_import")] + [
+    {"name": "doc_revise", "description": HINTS["doc_revise"],
+     "inputSchema": {"type": "object", "required": ["path", "out_path", "changes"], "properties": {
+         "path": {"type": "string"}, "out_path": {"type": "string", "description": "output .docx"},
+         "author": {"type": "string"},
+         "changes": {"type": "array", "items": {"type": "object", "required": ["find", "replace"], "properties": {
+             "find": {"type": "string"}, "replace": {"type": "string"}, "comment": {"type": "string"}}}}}}},
 ]
 
 
@@ -128,6 +153,32 @@ async def _deck(sess, name: str, args: dict) -> str:
     else:
         r = await asyncio.to_thread(deck.render, s("path"), root)
         await sess.emit("artifact", {"path": str(deck.safe(args["path"], root)), "kind": "pptx", "pngs": r["pngs"]})
+    return json.dumps(r, separators=(",", ":"))
+
+
+async def _doc(sess, name: str, args: dict) -> str:
+    from .office import deck, doc  # lazy: python-docx only loads when a doc tool runs
+    root = sess.meta["dir"]
+    def s(k):
+        if not isinstance(args.get(k), str) or not args[k].strip():
+            raise ValueError(f"{k} must be a path")
+        return args[k]
+    if name == "doc_build":
+        r = await asyncio.to_thread(doc.build, s("spec_path"), s("out_path"), root)
+        await sess.emit("artifact", {"path": r["path"], "kind": "docx", "pngs": []})
+    elif name == "doc_check":
+        r = await asyncio.to_thread(doc.check, s("path"), root)
+    elif name == "doc_render":
+        r = await asyncio.to_thread(doc.render, s("path"), root)
+        await sess.emit("artifact", {"path": str(deck.safe(args["path"], root)), "kind": "docx", "pngs": r["pngs"]})
+    elif name == "doc_import":
+        r = await asyncio.to_thread(doc.doc_import, s("path"), root)
+    elif name == "deck_import":
+        r = await asyncio.to_thread(deck.deck_import, s("path"), root)
+    else:
+        author = args.get("author") if isinstance(args.get("author"), str) and args["author"].strip() else "LumaCode"
+        r = await asyncio.to_thread(doc.revise, s("path"), s("out_path"), args.get("changes"), author, root)
+        await sess.emit("artifact", {"path": r["path"], "kind": "docx", "pngs": []})
     return json.dumps(r, separators=(",", ":"))
 
 
@@ -176,6 +227,8 @@ async def handle(sess, msg: dict) -> dict | None:
                 text = r.get("message") or f"proposed ({r.get('status')})"
             elif name in MCP_BY_KIND[_kind(sess)] and name in DECK_TOOLS:
                 text = await _deck(sess, name, args)
+            elif name in MCP_BY_KIND[_kind(sess)] and name in DOC_TOOLS:
+                text = await _doc(sess, name, args)
             else:
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unknown tool {name}"}}
         except ValueError as e:

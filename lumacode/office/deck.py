@@ -590,7 +590,8 @@ def check(path, root=None) -> dict:
     return {"ok": not issues, "issues": issues}
 
 
-def render(path, root=None, timeout=90) -> dict:
+def render(path, root=None, timeout=90, prefix="slide", pngs=True) -> dict:
+    """Also used by doc.py (prefix="page"; pngs=False for a PDF-only page count)."""
     p = safe(path, root)
     if not p.is_file():
         raise ValueError(f"not found: {path}")
@@ -612,15 +613,17 @@ def render(path, root=None, timeout=90) -> dict:
     pdf = outdir / f"{p.stem}.pdf"
     if not pdf.exists():
         raise ValueError("soffice produced no PDF")
+    if not pngs:
+        return {"pdf": str(pdf), "pngs": []}
     tool = shutil.which("pdftoppm") or ("/opt/homebrew/bin/pdftoppm" if Path("/opt/homebrew/bin/pdftoppm").exists()
                                         else None)
     if tool:
         try:
-            subprocess.run([tool, "-png", "-r", "80", str(pdf), str(outdir / "slide")], capture_output=True,
+            subprocess.run([tool, "-png", "-r", "80", str(pdf), str(outdir / prefix)], capture_output=True,
                            timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
             raise ValueError(f"pdftoppm timed out after {timeout}s") from None
-        return {"pdf": str(pdf), "pngs": sorted(str(x) for x in outdir.glob("slide*.png"))}
+        return {"pdf": str(pdf), "pngs": sorted(str(x) for x in outdir.glob(f"{prefix}*.png"))}
     try:
         import fitz  # type: ignore  # PyMuPDF, only if already installed
     except ImportError:
@@ -628,7 +631,99 @@ def render(path, root=None, timeout=90) -> dict:
     pngs = []
     with fitz.open(pdf) as doc:
         for i, page in enumerate(doc, 1):
-            f = outdir / f"slide-{i:02d}.png"
+            f = outdir / f"{prefix}-{i:02d}.png"
             page.get_pixmap(dpi=80).save(f)
             pngs.append(str(f))
     return {"pdf": str(pdf), "pngs": pngs}
+
+
+# ---------- import ----------
+
+_CHART_BACK = {v: k for k, v in CHARTS.items()}
+
+
+def _max_pt(sh):
+    sizes = [r.font.size.pt for p in sh.text_frame.paragraphs for r in p.runs if r.font.size]
+    return max(sizes) if sizes else (28 if sh.is_placeholder else 14)
+
+
+def deck_import(path, root=None) -> dict:
+    """Lossy .pptx -> deck spec next to the file, so the model can edit JSON and rebuild with deck_build."""
+    p = safe(path, root)
+    if not p.is_file() or p.suffix.lower() != ".pptx":
+        raise ValueError(f"not a .pptx: {path}")
+    base = Path(root).resolve() if root is not None else p.parent
+    prs = Presentation(str(p))
+    imgdir = base / ".luma" / "import" / p.stem
+    slides, dropped = [], []
+    for n, sl in enumerate(prs.slides, 1):
+        shapes = list(sl.shapes)
+        # min: text boxes in the bottom strip are treated as footer/page number and skipped
+        texts = [s for s in shapes if s.has_text_frame and s.text_frame.text.strip()
+                 and (s.top or 0) < prs.slide_height - Inches(0.75)]
+        title_sh = sl.shapes.title if sl.shapes.title is not None and sl.shapes.title.text.strip() else None
+        if title_sh is None and texts:
+            # min: topmost of the text frames at >=20 pt (else the largest); kpi values can win on odd layouts
+            big = [s for s in texts if _max_pt(s) >= 20] or [max(texts, key=_max_pt)]
+            title_sh = min(big, key=lambda s: (s.top or 0, -_max_pt(s)))
+        title = title_sh.text_frame.text.strip().replace("\n", " ") if title_sh is not None else f"Slide {n}"
+        body = [s for s in texts if s is not title_sh]
+        lines = [pp.text.strip() for s in sorted(body, key=lambda s: (s.top or 0, s.left or 0))
+                 for pp in s.text_frame.paragraphs if pp.text.strip()]
+        charts = [s for s in shapes if getattr(s, "has_chart", False) and s.has_chart]
+        tables = [s for s in shapes if getattr(s, "has_table", False) and s.has_table]
+        pics = [s for s in shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE]
+        if any(s.shape_type == MSO_SHAPE_TYPE.GROUP for s in shapes):
+            dropped.append(f"slide {n}: grouped shapes")
+        s: dict = {"title": title}
+        if charts:
+            ch = charts[0].chart
+            typ = _CHART_BACK.get(ch.chart_type)
+            if typ is None:
+                typ = "column"
+                dropped.append(f"slide {n}: chart type {ch.chart_type} shown as column")
+            plot = ch.plots[0]
+            s.update(layout="chart", type=typ, categories=[str(c) for c in plot.categories],
+                     series=[{"name": se.name or "", "values": [v if v is not None else 0 for v in se.values]}
+                             for se in plot.series])
+            if typ == "pie":
+                s["series"] = s["series"][:1]
+            if lines:
+                s["takeaway"] = " ".join(lines)
+        elif tables:
+            rows = [[c.text.strip() for c in r.cells] for r in tables[0].table.rows]
+            if len(rows) >= 2:
+                s.update(layout="table", columns=rows[0], rows=rows[1:])
+            else:
+                s.update(layout="section")
+        elif pics:
+            imgdir.mkdir(parents=True, exist_ok=True)
+            img = pics[0].image
+            f = imgdir / f"slide-{n}.{img.ext}"
+            f.write_bytes(img.blob)
+            s.update(layout="image", path=str(f.relative_to(base)))
+            if lines:
+                s["caption"] = lines[0]
+            if len(pics) > 1:
+                dropped.append(f"slide {n}: {len(pics) - 1} extra picture(s)")
+        elif lines:
+            s.update(layout="bullets", items=lines[:5])
+            if len(lines) > 5:
+                dropped.append(f"slide {n}: {len(lines) - 5} extra text line(s)")
+        else:
+            s.update(layout="title" if n == 1 else "section")
+        if len(charts) + len(tables) > 1:
+            dropped.append(f"slide {n}: extra charts/tables")
+        if sl.has_notes_slide and sl.notes_slide.notes_text_frame.text.strip():
+            s["notes"] = sl.notes_slide.notes_text_frame.text.strip()
+        slides.append(s)
+    spec = {"title": prs.core_properties.title or p.stem, "theme": "warm", "slides": slides}
+    if prs.core_properties.author:
+        spec["author"] = prs.core_properties.author
+    validate(spec)
+    out = p.with_name(f"{p.stem}.deck.json")
+    out.write_text(json.dumps(spec, indent=1, ensure_ascii=False))
+    lay = {}
+    for s in slides:
+        lay[s["layout"]] = lay.get(s["layout"], 0) + 1
+    return {"path": str(out), "slides": len(slides), "layouts": lay, "dropped": dropped}

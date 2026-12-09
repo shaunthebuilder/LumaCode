@@ -1,0 +1,17 @@
+{"title": "Decision memo: close automation", "subtitle": "For the finance leadership team", "author": "Finance Platform", "date": "10 December 2026", "page": "A4", "theme": "warm",
+ "blocks": [
+  {"type": "toc"},
+  {"type": "heading", "level": 1, "text": "Recommendation"},
+  {"type": "para", "text": "Approve **1.2M** for the second phase. It pays back within *two quarters* and needs no new headcount."},
+  {"type": "callout", "tone": "info", "title": "Decision needed", "text": "Approve by 20 December so the build starts in January."},
+  {"type": "heading", "level": 2, "text": "Why now"},
+  {"type": "bullets", "items": ["Cycle time fell by a third in the pilot", "Dispute triage is **fully** automated", "Audit found no control gaps"]},
+  {"type": "heading", "level": 3, "text": "Plan"},
+  {"type": "numbered", "items": ["Extend to the remaining entities", "Retire the shared inbox", "Review in Q2"]},
+  {"type": "table", "columns": ["Option", "Cost", "Impact"], "rows": [["A: hold", "Low", "Low"], ["B: extend", "Medium", "*High*"], ["C: rebuild", "High", "High"]], "highlight_row": 1},
+  {"type": "quote", "text": "The close finally feels boring, which is what we wanted.", "by": "Regional controller"},
+  {"type": "image", "path": "chart.png", "caption": "Days to close by month", "width_in": 4},
+  {"type": "pagebreak"},
+  {"type": "heading", "level": 1, "text": "Appendix"},
+  {"type": "para", "text": "Method and data sources are in the shared folder."}
+ ]}

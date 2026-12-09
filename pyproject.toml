@@ -2,7 +2,7 @@
 name = "lumacode"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["aiohttp>=3.9", "python-pptx>=1.0"]
+dependencies = ["aiohttp>=3.9", "python-pptx>=1.0", "python-docx>=1.2"]
 
 [project.optional-dependencies]
 test = ["pytest"]
