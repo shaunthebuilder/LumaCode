@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
+import shutil
 import subprocess
 import time
 import uuid
@@ -20,6 +22,49 @@ import aiohttp
 
 MAX_TRIES = 3
 KEEP_P = 0.6
+DEADLINE_GRACE = 60
+_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def json_safe(o):
+    """Strip raw control characters (keep tab/newline) and non-finite floats so any strict JSON parser accepts it."""
+    if isinstance(o, str):
+        return _CTRL.sub("", o)
+    if isinstance(o, float):
+        return o if math.isfinite(o) else None
+    if isinstance(o, dict):
+        return {str(k): json_safe(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [json_safe(v) for v in o]
+    if o is None or isinstance(o, (bool, int)):
+        return o
+    return str(o)
+
+
+def dumps_strict(o) -> str:
+    return json.dumps(json_safe(o), ensure_ascii=True, allow_nan=False)
+
+
+async def vision_compare(a_png: str, b_png: str, rubric: str, goal: str) -> dict:
+    """Ask the local vision model which screenshot (A = current best, B = candidate) is better. Temperature 0."""
+    from .vision import MODEL, encode, TIMEOUT_S
+    from .gateway import UPSTREAM
+    imgs = await asyncio.to_thread(lambda: [encode(Path(a_png)), encode(Path(b_png))])
+    text = (f"Two screenshots of the same project. Goal: {goal}\nRubric:\n{rubric[:2000]}\n"
+            "Image A is the current best, image B is the candidate. Which is better against the rubric? "
+            "Answer on the first line with only A or B, then one line with the reason.")
+    body = {"model": MODEL, "stream": False, "temperature": 0, "max_tokens": 300, "reasoning_effort": "low",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": text}]
+                          + [{"type": "image_url", "image_url": {"url": u}} for u in imgs]}]}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as s:
+        async with s.post(UPSTREAM.rstrip("/") + "/chat/completions", json=body) as r:
+            data = await r.json(content_type=None)
+    reply = (data["choices"][0]["message"].get("content") or "").strip()
+    m = re.match(r"\W*([AB])\b", reply)
+    if not m:
+        raise ValueError(f"no A/B answer: {reply[:80]}")
+    rest = reply[m.end():].strip(" .:-\n")
+    return {"choice": m.group(1), "reason": rest.split("\n")[0][:200]}
 
 
 class Runner(Protocol):
@@ -118,7 +163,10 @@ class Loop:
                  judge: Callable[[dict], Awaitable[float]] | None = None,
                  power: Callable[[], Awaitable[bool]] = on_battery, verify_fn: Callable[[str], dict] | None = None,
                  max_calls: int = 40, iter_seconds: float = 1200, idle_seconds: float = 300,
-                 power_interval: float = 60, tick: float = 1.0):
+                 power_interval: float = 60, tick: float = 1.0,
+                 vision: Callable[[str, str, str, str], Awaitable[dict]] | None = vision_compare,
+                 shot_fn: Callable[[str], str | None] | None = None):
+        self.vision, self.shot_fn = vision, shot_fn
         self.root = os.path.realpath(dir)
         self.runner, self.on_event, self.judge, self.power = runner, on_event, judge, power
         self.verify_fn = verify_fn
@@ -187,6 +235,8 @@ class Loop:
                 why = f"watchdog: no session event for {round(self.idle_seconds)} s"
             elif self._stop:
                 why = "stop requested"
+            elif time.time() >= self.state["deadline"]:
+                why = "stopped at deadline"
             if why:
                 task.cancel()
                 try:
@@ -231,7 +281,8 @@ class Loop:
         chk = self.state.get("check")
         if chk:
             try:
-                r = subprocess.run(chk, shell=True, cwd=self.root, capture_output=True, text=True, timeout=300)
+                r = subprocess.run(chk, shell=True, cwd=self.root, capture_output=True, text=True,
+                                   timeout=max(5, min(300, self.state["deadline"] + DEADLINE_GRACE - time.time())))
                 return {"ok": r.returncode == 0, "how": f"check `{chk}` exit {r.returncode}",
                         "tail": (r.stdout + r.stderr)[-500:]}
             except subprocess.TimeoutExpired:
@@ -259,6 +310,47 @@ class Loop:
         except Exception as e:
             return None, f"min: judge unavailable ({str(e)[:80]})"
 
+    def screenshot(self, tag: str) -> str | None:
+        """Screenshot of the main page in its current state, copied into the loop folder; None if not visual."""
+        try:
+            if self.shot_fn:
+                src = self.shot_fn(self.root)
+            else:
+                page = main_html(self.root, self.state.get("main"))
+                if not page:
+                    return None
+                from .appcheck import check as app_check
+                src = app_check(str(page), self.root).get("screenshot")
+        except Exception:
+            return None
+        if not src or not Path(src).is_file():
+            return None
+        dst = self.folder / "shots" / f"{tag}.png"
+        dst.parent.mkdir(exist_ok=True)
+        shutil.copyfile(src, dst)
+        return str(dst)
+
+    def visual(self) -> bool:
+        return bool(self.shot_fn or main_html(self.root, self.state.get("main")) or self.state.get("screenshot"))
+
+    async def eyes(self, before: str | None, v: dict, n: int) -> tuple[dict | None, str]:
+        """Vision verdict comparing best (A) with candidate (B); (None, note) if unavailable."""
+        if not before or not self.vision:
+            return None, "no before screenshot" if self.vision else "vision off"
+        after = None
+        if v.get("screenshot") and Path(v["screenshot"]).is_file():
+            after = str(self.folder / "shots" / f"{n}-after.png")
+            shutil.copyfile(v["screenshot"], after)
+        else:
+            after = await asyncio.to_thread(self.screenshot, f"{n}-after")
+        if not after:
+            return None, "no after screenshot"
+        try:
+            r = await self.vision(before, after, self.rubric(), self.state["goal"])
+            return {"choice": r["choice"], "reason": r.get("reason", "")}, ""
+        except Exception as e:
+            return None, f"vision unavailable ({str(e)[:80]})"
+
     async def wait_power(self) -> None:
         paused = False
         while not self._stop and await self.power():
@@ -284,6 +376,7 @@ class Loop:
             self.state["best"] = git_commit(self.root, "luma: pre-loop snapshot")
         best = self.state["best"]
         self.save()
+        before = await asyncio.to_thread(self.screenshot, f"{n}-best") if self.visual() else None
         tried = "; ".join(item.get("reasons", [])) or "none"
         prompt = (f"[Harness] Loop {self.id}, iteration {n}. Goal: {self.state['goal']}. Rubric:\n{self.rubric()}\n"
                   f"Work on ONE item only: {item['text']}.\nAlready tried and reverted for this item: {tried}.\n"
@@ -296,6 +389,13 @@ class Loop:
         rec = {"n": n, "item": item["text"], "session": res.get("session"), "calls": res.get("calls"),
                "seconds": res.get("seconds"), "verify": None, "judge_p": None}
         kept = False
+        if res.get("cancelled") == "stopped at deadline":
+            git_revert(self.root, best)
+            rec.update({"outcome": "stopped at deadline", "reason": "stopped at deadline mid-iteration; work reverted"})
+            self.journal(rec)
+            self.save()
+            await self.emit(item["text"], "stopped at deadline")
+            return
         if res.get("cancelled") or res.get("error") or not reply or re.search(r"^\s*BLOCKED:", reply, re.M) or not m:
             outcome = "failed"
             b = re.search(r"BLOCKED:\s*(.*)", reply)
@@ -312,11 +412,18 @@ class Loop:
             else:
                 p, note = await self.judge_p(item["text"], m.group(1), v)
                 rec["judge_p"] = p
-                if p is None or p >= KEEP_P:
-                    kept, outcome = True, "kept"
-                    reason = (note or f"judge p={p}") + f"; {m.group(1)[:150]}"
+                vis, vnote = await self.eyes(before, v, n) if before else (None, "text only")
+                rec["vision"] = vis or {"unavailable": vnote}
+                if vis:
+                    kept = vis["choice"] == "B"
+                    why = f"vision {vis['choice']}: {vis['reason']}; judge p={p}"
                 else:
-                    outcome, reason = "reverted", f"judge p={p} < {KEEP_P}"
+                    kept = p is None or p >= KEEP_P
+                    why = (note or f"judge p={p}") + ("" if vnote == "text only" else f"; {vnote}")
+                if kept:
+                    outcome, reason = "kept", f"{why}; {m.group(1)[:150]}"
+                else:
+                    outcome, reason = "reverted", why if vis else f"judge p={p} < {KEEP_P}"
         if kept:
             self.state["best"] = git_commit(self.root, f"luma loop {self.id} #{n}: {item['text'][:80]}")
             item["status"], item["commit"] = "done", self.state["best"][:10]
@@ -325,12 +432,13 @@ class Loop:
             git_revert(self.root, best)
             item["tries"] += 1
             item.setdefault("reasons", []).append(reason[:160])
-            self.state["counts"]["failed" if outcome == "failed" else "reverted"] += 1
+            was = "failed" if outcome == "failed" else "reverted"
+            self.state["counts"][was] += 1
             if item["tries"] >= MAX_TRIES:
                 item["status"] = "parked"
                 self.state["counts"]["parked"] += 1
                 outcome = "parked"
-        rec.update({"outcome": outcome, "reason": reason})
+        rec.update({"outcome": outcome, "reason": reason, "was": "kept" if kept else was})
         self.journal(rec)
         self.save()
         await self.emit(item["text"], outcome)
@@ -359,7 +467,14 @@ class Loop:
                 item = self.pick()
                 if not item:
                     break
-                await self.iteration(item)
+                try:
+                    await asyncio.wait_for(self.iteration(item),
+                                           max(1, self.state["deadline"] + DEADLINE_GRACE - time.time()))
+                except asyncio.TimeoutError:
+                    git_revert(self.root, self.state["best"])
+                    self.journal({"n": self.state["iteration"], "item": item["text"], "outcome": "stopped at deadline",
+                                  "reason": "stopped at deadline (hard stop at +60 s); work reverted"})
+                    break
             self.state["status"] = "stopped" if self._stop else "done"
         except asyncio.CancelledError:
             self.state["status"] = "stopped"
@@ -384,7 +499,17 @@ class Loop:
         mins = round(((s.get("ended") or time.time()) - s["started"]) / 60, 1)
         kept = [b for b in s["backlog"] if b["status"] == "done"]
         parked = [b for b in s["backlog"] if b["status"] == "parked"]
-        tried = [b for b in s["backlog"] if b["status"] == "open" and b["tries"]]
+        jp = self.folder / "journal.jsonl"
+        recs = []
+        for x in (jp.read_text().splitlines() if jp.exists() else []):
+            try:
+                recs.append(json.loads(x))
+            except ValueError:
+                pass
+
+        def lines(kinds):
+            return [f"- #{r.get('n')} {r.get('item')}: {r.get('reason')}" for r in recs
+                    if (r.get("was") or r.get("outcome")) in kinds]
         c = s["counts"]
         L = [f"# Loop {self.id} report", "", f"Goal: {s['goal']}", f"Status: {s['status']}",
              f"Duration: {mins} min (budget {s['hours']} h)",
@@ -393,7 +518,8 @@ class Loop:
         if s.get("error"):
             L += [f"Error: {s['error']}", ""]
         L += ["## Kept"] + ([f"- {b['text']} ({b.get('commit')})" for b in kept] or ["- none"]) + [""]
-        L += ["## Reverted"] + ([f"- {b['text']}: {'; '.join(b.get('reasons', []))}" for b in tried] or ["- none"]) + [""]
+        L += ["## Reverted"] + (lines(("reverted",)) or ["- none"]) + [""]
+        L += ["## Failed"] + (lines(("failed", "stopped at deadline")) or ["- none"]) + [""]
         L += ["## Parked"] + ([f"- {b['text']}: {'; '.join(b.get('reasons', []))}" for b in parked] or ["- none"]) + [""]
         L += [f"Last verify: {s.get('last_verify')}"]
         if s.get("screenshot"):
@@ -412,7 +538,7 @@ class Loop:
         rp = self.folder / "report.md"
         if self.state["status"] in ("done", "stopped", "failed") and rp.exists():
             out["report"] = rp.read_text()
-        return out
+        return json_safe(out)
 
 
 class SessionRunner:

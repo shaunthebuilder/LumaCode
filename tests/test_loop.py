@@ -203,3 +203,119 @@ def test_routes_create_list_stop(tmp_path, monkeypatch):
         finally:
             await c.close()
     asyncio.run(go())
+
+
+def test_report_lists_every_reverted_and_failed_iteration(tmp_path):
+    p = repo(tmp_path)
+    ps = iter([0.1, 0.9, 0.9, 0.9])
+
+    async def judge(state):
+        return next(ps)
+    lp = mk(p, Fake(["done", "blocked", "done", "done"]), judge=judge)
+    asyncio.run(lp.run())
+    rep = (lp.folder / "report.md").read_text()
+    rev = rep.split("## Reverted")[1].split("##")[0]
+    fail = rep.split("## Failed")[1].split("##")[0]
+    assert "#1 make Ada faster: judge p=0.1" in rev  # later kept, still listed
+    assert "#2 " in fail and "BLOCKED" in fail
+
+
+def test_deadline_mid_iteration_cancels_and_reverts(tmp_path):
+    p = repo(tmp_path)
+    lp = mk(p, Fake(["hang"]))
+
+    async def go():
+        t = asyncio.create_task(lp.run())
+        while lp.state["status"] != "running":
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)
+        lp.state["deadline"] = time.time()
+        t0 = time.monotonic()
+        await asyncio.wait_for(t, 5)
+        return time.monotonic() - t0
+    took = asyncio.run(go())
+    assert took < 2 and lp.state["status"] == "done"
+    j = [json.loads(x) for x in (lp.folder / "journal.jsonl").read_text().splitlines()]
+    assert j[-1]["outcome"] == "stopped at deadline"
+    assert (p / "game.txt").read_text() == "v0\n"
+    assert "stopped at deadline" in (lp.folder / "report.md").read_text()
+
+
+def _shots(tmp_path):
+    img = tmp_path / "shot.png"
+    img.write_bytes(b"png")
+    return lambda root: str(img)
+
+
+def test_vision_decides_keep_and_revert(tmp_path):
+    p = repo(tmp_path)
+    seen = []
+    answers = iter(["A", "B"])
+
+    async def vision(a, b, rubric, goal):
+        seen.append((a, b))
+        return {"choice": next(answers), "reason": "looks cleaner"}
+
+    async def judge(state):
+        return 0.9
+    lp = mk(p, Fake(["done", "done"], backlog="- one\n- two\n"), judge=judge, vision=vision, shot_fn=_shots(tmp_path))
+    asyncio.run(lp.run())
+    j = [json.loads(x) for x in (lp.folder / "journal.jsonl").read_text().splitlines()]
+    assert [r["outcome"] for r in j[:2]] == ["reverted", "kept"]  # p=0.9 but vision said A
+    assert j[0]["vision"]["choice"] == "A" and j[0]["judge_p"] == 0.9
+    assert seen[0][0].endswith("1-best.png") and seen[0][1].endswith("1-after.png")
+
+
+def test_vision_unavailable_falls_back_to_judge(tmp_path):
+    p = repo(tmp_path)
+
+    async def vision(a, b, rubric, goal):
+        raise ValueError("model down")
+
+    async def judge(state):
+        return 0.3
+    lp = mk(p, Fake(["done"], backlog="- one\n"), judge=judge, vision=vision, shot_fn=_shots(tmp_path))
+    asyncio.run(lp.run())
+    r = json.loads((lp.folder / "journal.jsonl").read_text().splitlines()[0])
+    assert r["outcome"] == "reverted" and "unavailable" in r["vision"]["unavailable"]
+
+
+def test_loop_detail_is_strict_json(tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "DATA", tmp_path / "data")
+    p = repo(tmp_path)
+
+    async def go():
+        d = dm.Daemon(token=TOKEN)
+        lp = lm.Loop(str(p), Fake([]), goal="g\x01oal", power=no_batt, vision=None)
+        lp.state.update(status="done", deadline=float("nan"))
+        (lp.folder / "report.md").write_text("tab\there \x07bell\n")
+        lp.journal({"n": 1, "item": "x\x02", "reason": "a\tb"})
+        d.loops[lp.id] = lp
+        async with TestClient(TestServer(d.app())) as c:
+            r = await c.get(f"/loops/{lp.id}", headers=H)
+            return await r.text()
+    out = json.loads(asyncio.run(go()), strict=True)
+    assert out["report"] == "tab\there bell\n" and out["goal"] == "goal" and out["deadline"] is None
+
+
+def test_cli_loop_commands(monkeypatch, capsys):
+    from lumacode import cli
+    calls = []
+
+    def call(method, path, body=None):
+        calls.append((method, path, body))
+        if path == "/loops":
+            return {"id": "L1"} if method == "POST" else [{"id": "L1", "status": "running", "goal": "g", "dir": "/d",
+                                                           "iteration": 2, "counts": {"kept": 1}}]
+        if path.endswith("/stop"):
+            return {"stopping": True}
+        return {"id": "L1", "status": "done", "goal": "g", "dir": "/d", "counts": {}, "deadline": 0,
+                "journal": [{"n": i, "outcome": "kept", "item": f"it{i}"} for i in range(8)], "report": "# R\n"}
+    monkeypatch.setattr(cli, "call", call)
+    for argv in (["start", "/tmp", "--goal", "fun", "--hours", "2", "--check", "make"], ["ls"], ["status", "L1"],
+                 ["report", "L1"], ["stop", "L1"]):
+        monkeypatch.setattr("sys.argv", ["luma", "loop", *argv])
+        cli.main()
+    out = capsys.readouterr().out
+    assert calls[0][2]["check"] == "make" and calls[0][2]["hours"] == 2.0
+    assert "it7" in out and "it2" not in out and "# R" in out and calls[-1][:2] == ("POST", "/loops/L1/stop")

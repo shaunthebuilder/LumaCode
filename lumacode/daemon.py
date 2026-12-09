@@ -927,7 +927,8 @@ class Daemon:
 
         @r.get("/loops/{lid}")
         async def loop_get(req):
-            return web.json_response(the_loop(req).detail())
+            from .loop import dumps_strict
+            return web.json_response(the_loop(req).detail(), dumps=dumps_strict)
 
         @r.post("/loops/{lid}/stop")
         async def loop_stop(req):

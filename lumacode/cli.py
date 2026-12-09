@@ -242,6 +242,21 @@ def main() -> None:
     k.add_argument("action", choices=["ls", "install", "enable", "disable", "update", "remove"])
     k.add_argument("name", nargs="?")
     k.add_argument("--kinds", default="", help="comma list, e.g. write,build")
+    lo = sp.add_parser("loop", help="run unattended improvement loops on a project",
+                       description="Run an unattended improvement loop: it works through a backlog, keeps changes "
+                                   "that pass checks and look better, and undoes the rest.")
+    lsp = lo.add_subparsers(dest="loop_cmd", required=True)
+    ls_ = lsp.add_parser("start", help="start a loop on a project folder")
+    ls_.add_argument("dir", help="project folder")
+    ls_.add_argument("--goal", required=True, help="what the loop should improve, in plain words")
+    ls_.add_argument("--hours", type=float, required=True, help="how long to run (0.1 to 12 hours)")
+    ls_.add_argument("--kind", default="build", help="session kind (default: build)")
+    ls_.add_argument("--check", help="command that must pass for a change to be kept, e.g. \"npm test\"")
+    ls_.add_argument("--main", help="main file to screenshot and check, e.g. index.html")
+    lsp.add_parser("ls", help="list loops and their progress")
+    for c, h in (("status", "show a loop's state and its last 5 journal lines"), ("stop", "stop a loop after undoing "
+                 "unfinished work"), ("report", "print a loop's report")):
+        lsp.add_parser(c, help=h).add_argument("id", help="loop id (see luma loop ls)")
     args = ap.parse_args()
 
     if args.cmd == "daemon":
@@ -281,6 +296,8 @@ def main() -> None:
         print(call("POST", f"/approvals/{args.id}", {"decision": args.cmd}))
     elif args.cmd == "skills":
         skills_cmd(args)
+    elif args.cmd == "loop":
+        loop_cmd(args)
     elif args.cmd == "memory":
         proj = args.project or (session_dir(args.session) if args.session else os.getcwd())
         if args.action == "proposals":
@@ -294,6 +311,37 @@ def main() -> None:
                 print(memory.resolve(proj, args.id, args.action == "accept"))
             except memory.MemoryError_ as e:
                 sys.exit(str(e))
+
+
+def loop_cmd(args) -> None:
+    c = args.loop_cmd
+    if c == "start":
+        body = {"dir": os.path.abspath(args.dir), "goal": args.goal, "hours": args.hours, "kind": args.kind}
+        body.update({k: getattr(args, k) for k in ("check", "main") if getattr(args, k)})
+        print(call("POST", "/loops", body)["id"])
+    elif c == "ls":
+        for x in call("GET", "/loops"):
+            n = x.get("counts") or {}
+            print(f"{x['id']}  {x['status']:8} iter={x.get('iteration', 0):<3} kept={n.get('kept', 0)} "
+                  f"reverted={n.get('reverted', 0)} failed={n.get('failed', 0)}  {x['goal'][:40]:40}  {x['dir']}")
+    elif c == "status":
+        x = call("GET", f"/loops/{args.id}")
+        n = x.get("counts") or {}
+        left = max(0, round((x.get("deadline", 0) - time.time()) / 60))
+        print(f"{x['id']}  {x['status']}  iteration {x.get('iteration')}  kept {n.get('kept', 0)}, reverted "
+              f"{n.get('reverted', 0)}, failed {n.get('failed', 0)}, parked {n.get('parked', 0)}  ({left} min left)")
+        print(f"goal: {x.get('goal')}\ndir: {x.get('dir')}")
+        for r in (x.get("journal") or [])[-5:]:
+            print(f"  #{r.get('n')} {r.get('outcome')}: {r.get('item')} ({str(r.get('reason'))[:100]})")
+    elif c == "stop":
+        print(call("POST", f"/loops/{args.id}/stop"))
+    elif c == "report":
+        x = call("GET", f"/loops/{args.id}")
+        if x.get("report"):
+            print(x["report"], end="")
+        else:
+            p = Path(x["dir"]) / ".luma" / "loops" / x["id"] / "report.md"
+            print(p.read_text() if p.exists() else f"no report yet (loop is {x['status']})", end="")
 
 
 def skills_cmd(args) -> None:
