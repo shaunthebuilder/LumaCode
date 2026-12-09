@@ -110,6 +110,9 @@ async def handle(sess, msg: dict) -> dict | None:
     if method == "ping":
         return ok({})
     if method == "tools/list":
+        ev = getattr(sess, "mcp_ready", None)
+        if ev is not None:
+            ev.set()  # Qwen Code has our tools; the first prompt may go
         return ok({"tools": TOOL_DEFS})
     if method == "tools/call":
         p = msg.get("params") or {}

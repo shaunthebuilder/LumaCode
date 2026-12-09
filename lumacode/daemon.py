@@ -88,6 +88,8 @@ class Session:
         self.used_tokens = 0
         self.ctx = Ctx(meta["dir"], daemon.policy)
         self.busy = False
+        self.mcp_ready = asyncio.Event()  # set when Qwen Code's tools/list reaches our /mcp
+        self.mcp_waited = False
 
     @property
     def id(self) -> str:
@@ -261,6 +263,18 @@ class Session:
             finally:
                 self.busy = False
 
+    async def wait_mcp(self, timeout: float = 10.0) -> None:
+        """Hold the first prompt until Qwen Code has listed our MCP tools (else model call 1 lacks them)."""
+        if self.mcp_waited:
+            return
+        self.mcp_waited = True
+        t0 = time.monotonic()
+        try:
+            await asyncio.wait_for(self.mcp_ready.wait(), timeout)
+            await self.emit("mcp_ready", {"wait_s": round(time.monotonic() - t0, 2)})
+        except asyncio.TimeoutError:
+            await self.emit("mcp_timeout", {"wait_s": round(time.monotonic() - t0, 2)})
+
     async def _run_prompt(self, text: str) -> None:
         self.last_request = text
         self.meta["last_request"] = text
@@ -270,6 +284,7 @@ class Session:
         self.save()
         await self.emit("user", {"text": text})
         await self.ensure_acp()
+        await self.wait_mcp()
         card = ""  # focus card now rides on model calls via the gateway
         if self.meta.get("resumed_note"):
             card = "\n\n" + self.meta.pop("resumed_note")

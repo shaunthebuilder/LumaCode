@@ -181,6 +181,7 @@ class Gateway:
         self.upstream = upstream
         self.http: aiohttp.ClientSession | None = None
         self.runner: web.AppRunner | None = None
+        self.site: web.TCPSite | None = None
         self.gate = Gate()
         self.sleep = asyncio.sleep
 
@@ -406,13 +407,20 @@ class Gateway:
         return app
 
     async def start(self, host: str = GW_HOST, port: int = GW_PORT) -> None:
-        self.runner = web.AppRunner(self.app())
+        self.runner = web.AppRunner(self.app(), shutdown_timeout=1.0)
         await self.runner.setup()
-        await web.TCPSite(self.runner, host, port).start()
+        self.site = web.TCPSite(self.runner, host, port, reuse_address=True)
+        await self.site.start()
         log.info("gateway listening on %s:%s", host, port)
 
     async def stop(self) -> None:
-        if self.http:
-            await self.http.close()
+        """Free 7789 at once: stop the listener first, then drop open connections."""
+        if self.site:
+            await self.site.stop()
+            self.site = None
         if self.runner:
             await self.runner.cleanup()
+            self.runner = None
+        if self.http:
+            await self.http.close()
+            self.http = None

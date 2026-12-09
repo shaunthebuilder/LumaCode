@@ -27,3 +27,12 @@
 - Cause 2 (open): discovery is async, so the FIRST model_call (6,937 prompt tokens, write) still lacks them; the model wrote a file instead, so no `plan` event yet. Next fix: set an asyncio.Event when /mcp serves tools/list for the sid and await it (about 10 s timeout) before the first session/prompt; add a test.
 - Also open: picker accuracy (9 samples), build/research first-request tokens, and port 7789 is still in use for a few seconds after `daemon stop`.
 - pytest: 105 passed (no new test yet).
+
+## 2c finish (2026-12-09)
+
+- First prompt now waits for Qwen Code's MCP `tools/list` (per-session `asyncio.Event` set in `lumacode/mcp_http.py`, awaited by `Session.wait_mcp` in `lumacode/daemon.py`, 10 s cap) and emits `mcp_ready {wait_s}` or `mcp_timeout`. Observed wait: 0.05 s.
+- `Gateway.stop` (`lumacode/gateway.py`) stops the TCPSite, then cleans the runner (shutdown_timeout 1 s); 7789 frees at once. Daemon stop then start back to back worked.
+- Tests: `tests/test_mcp_ready.py` (ready, timeout, start/stop/start x3). 108 pass.
+- Live (write, 1209-e9e835): first model_call tools include mcp__luma__update_plan and mcp__luma__remember; "Plan these three steps with update_plan..." produced a `plan` event (3 entries), 7.4 s.
+- Picker: 9/9 correct. P: write 1.0, 1.0, 1.0; build 1.0, 0.999, 0.999; research 0.966, 1.0, 0.985.
+- First-request prompt tokens: write 7,167, build 7,426, research 5,644. Write misses its 6K target (was 6,937 before the MCP tools reached call 1).
