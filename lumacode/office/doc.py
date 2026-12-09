@@ -136,15 +136,34 @@ def _inline(p, text, bold=False, color=None):
             r.font.color.rgb = color
 
 
-def _field(p, instr, placeholder="1"):
+def _rpr(size=None, color=None):
+    rp = OxmlElement("w:rPr")
+    if color is not None:
+        e = OxmlElement("w:color"); e.set(qn("w:val"), str(color)); rp.append(e)
+    if size is not None:
+        for tag in ("w:sz", "w:szCs"):
+            e = OxmlElement(tag); e.set(qn("w:val"), str(int(size * 2))); rp.append(e)
+    return rp
+
+
+def _field(p, instr, placeholder="1", size=None, color=None):
+    """A complex field; size/color style every run so the field matches its surrounding text."""
     def fc(kind):
-        r = OxmlElement("w:r"); e = OxmlElement("w:fldChar"); e.set(qn("w:fldCharType"), kind); r.append(e)
+        r = OxmlElement("w:r")
+        if size is not None or color is not None:
+            r.append(_rpr(size, color))
+        e = OxmlElement("w:fldChar"); e.set(qn("w:fldCharType"), kind); r.append(e)
+        return r
+    def run():
+        r = OxmlElement("w:r")
+        if size is not None or color is not None:
+            r.append(_rpr(size, color))
         return r
     p._p.append(fc("begin"))
-    r = OxmlElement("w:r"); it = OxmlElement("w:instrText"); it.set(qn("xml:space"), "preserve"); it.text = instr
+    r = run(); it = OxmlElement("w:instrText"); it.set(qn("xml:space"), "preserve"); it.text = instr
     r.append(it); p._p.append(r)
     p._p.append(fc("separate"))
-    r = OxmlElement("w:r"); t = OxmlElement("w:t"); t.text = placeholder; r.append(t); p._p.append(r)
+    r = run(); t = OxmlElement("w:t"); t.text = placeholder; r.append(t); p._p.append(r)
     p._p.append(fc("end"))
 
 
@@ -176,12 +195,81 @@ def _setup(doc, c, spec):
     _font(st["Quote"], HEAD, 12, c.c("ink"), italic=True)
     fp = sec.footer.paragraphs[0]
     fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    fp.add_run("Page ").font.size = Pt(9)
-    _field(fp, "PAGE")
-    fp.add_run(" of ").font.size = Pt(9)
-    _field(fp, "NUMPAGES")
+    muted = c.c("muted")
+    for part in ("Page ", "PAGE", " of ", "NUMPAGES"):
+        if part.isupper():
+            _field(fp, part, size=9, color=str(muted))
+        else:
+            r = fp.add_run(part); r.font.size = Pt(9); r.font.color.rgb = muted
+    _title_rule(st["Title"], c.acc(0))
     upd = OxmlElement("w:updateFields"); upd.set(qn("w:val"), "true")  # Word refreshes TOC/fields on open
     doc.settings.element.append(upd)
+
+
+def _title_rule(style, hexcolor):
+    """Recolour the Title style's bottom rule (Word's default is blue 4F81BD) to the theme accent."""
+    pPr = style.element.get_or_add_pPr()
+    bdr = pPr.find(qn("w:pBdr"))
+    if bdr is None:
+        bdr = OxmlElement("w:pBdr"); pPr.append(bdr)
+    bot = bdr.find(qn("w:bottom"))
+    if bot is None:
+        bot = OxmlElement("w:bottom"); bdr.append(bot)
+    bot.set(qn("w:val"), "single"), bot.set(qn("w:sz"), "8"), bot.set(qn("w:space"), "4")
+    bot.set(qn("w:color"), hexcolor.lstrip("#"))
+
+
+def _tint(hexcolor, k=0.45):
+    """Mix a colour toward white; k is how much of the colour is kept."""
+    h = hexcolor.lstrip("#")
+    return "".join(f"{round(int(h[i:i + 2], 16) * k + 255 * (1 - k)):02X}" for i in (0, 2, 4))
+
+
+def _table_look(tb, line_hex):
+    """Light theme-coloured grid (4 eighth-points) and roomy cell padding."""
+    tblPr = tb._tbl.tblPr
+    for tag in ("w:tblBorders", "w:tblCellMar"):
+        old = tblPr.find(qn(tag))
+        if old is not None:
+            tblPr.remove(old)
+    b = OxmlElement("w:tblBorders")
+    for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        e = OxmlElement(f"w:{side}")
+        e.set(qn("w:val"), "single"), e.set(qn("w:sz"), "4"), e.set(qn("w:space"), "0")
+        e.set(qn("w:color"), line_hex.lstrip("#"))
+        b.append(e)
+    tblPr.append(b)
+    m = OxmlElement("w:tblCellMar")
+    for side, tw in (("top", 60), ("left", 100), ("bottom", 60), ("right", 100)):
+        e = OxmlElement(f"w:{side}"); e.set(qn("w:w"), str(tw)); e.set(qn("w:type"), "dxa"); m.append(e)
+    tblPr.append(m)
+
+
+def _restart_numbering(doc, para):
+    """Give this list a fresh w:num on the List Number abstract numbering, starting at 1. Returns numId."""
+    numbering = doc.part.numbering_part.element
+    style_num = doc.styles["List Number"].element.xpath("./w:pPr/w:numPr/w:numId/@w:val")
+    abs_id = None
+    if style_num:
+        abs_id = numbering.xpath(f'./w:num[@w:numId="{style_num[0]}"]/w:abstractNumId/@w:val')
+    if not abs_id:
+        return None
+    ids = [int(x) for x in numbering.xpath("./w:num/@w:numId")]
+    new_id = max(ids + [0]) + 1
+    num = OxmlElement("w:num"); num.set(qn("w:numId"), str(new_id))
+    a = OxmlElement("w:abstractNumId"); a.set(qn("w:val"), abs_id[0]); num.append(a)
+    ov = OxmlElement("w:lvlOverride"); ov.set(qn("w:ilvl"), "0")
+    so = OxmlElement("w:startOverride"); so.set(qn("w:val"), "1"); ov.append(so); num.append(ov)
+    numbering.append(num)
+    return new_id
+
+
+def _set_num(para, num_id):
+    pPr = para._p.get_or_add_pPr()
+    numPr = OxmlElement("w:numPr")
+    il = OxmlElement("w:ilvl"); il.set(qn("w:val"), "0"); numPr.append(il)
+    ni = OxmlElement("w:numId"); ni.set(qn("w:val"), str(num_id)); numPr.append(ni)
+    pPr.append(numPr)
 
 
 def _table(doc, c, b, usable):
@@ -189,6 +277,7 @@ def _table(doc, c, b, usable):
     tb = doc.add_table(rows=len(rows) + 1, cols=len(cols))
     tb.style = doc.styles["Table Grid"]
     tb.autofit = False
+    _table_look(tb, c.t["line"])
     lens = [max(len(str(cols[k])), *(len(str(r[k])) for r in rows), 6) for k in range(len(cols))]
     tot = sum(lens)
     shares = [max(l / tot, 0.5 / len(cols)) for l in lens]
@@ -205,7 +294,7 @@ def _table(doc, c, b, usable):
                 _inline(p, str(cols[k]), bold=True, color=RGBColor(0xFF, 0xFF, 0xFF))
             else:
                 if ri % 2 == 0:
-                    _shade(cell, c.t["card"])
+                    _shade(cell, _tint(c.t["line"], 0.7))
                 hot = hl == ri - 1
                 _inline(p, str(rows[ri - 1][k]), bold=hot, color=_rgb(c.acc(0)) if hot else None)
     doc.add_paragraph()
@@ -261,9 +350,12 @@ def build(spec_path, out_path, root=None) -> dict:
         elif t == "para":
             _inline(doc.add_paragraph(), b["text"])
         elif t in ("bullets", "numbered"):
-            # min: all numbered blocks share one numbering list, so a second list continues the count
+            num_id = _restart_numbering(doc, None) if t == "numbered" else None
             for it in b["items"]:
-                _inline(doc.add_paragraph(style="List Bullet" if t == "bullets" else "List Number"), it)
+                p = doc.add_paragraph(style="List Bullet" if t == "bullets" else "List Number")
+                if num_id is not None:
+                    _set_num(p, num_id)
+                _inline(p, it)
         elif t == "table":
             _table(doc, c, b, usable)
         elif t == "callout":

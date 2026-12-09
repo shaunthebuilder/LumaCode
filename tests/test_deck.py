@@ -108,3 +108,21 @@ def test_mcp_deck_build_and_refusals(tmp_path):
     assert r["result"]["isError"] and "outside" in r["result"]["content"][0]["text"]
     r = call(Sess(tmp_path, "research"), "tools/call", {"name": "deck_build", "arguments": {}})
     assert "error" in r
+
+
+def test_no_shape_has_a_shadow(tmp_path):
+    from pptx import Presentation
+    from pptx.oxml.ns import qn
+    project(tmp_path)
+    deck.build("deck.json", "out.pptx", tmp_path)
+    n = 0
+    for sl in Presentation(str(tmp_path / "out.pptx")).slides:
+        for sp in sl.shapes._spTree.iter(qn("p:sp")):
+            if sp.find(qn("p:spPr")).find(qn("a:prstGeom")) is None:
+                continue
+            n += 1
+            eff = sp.find(qn("p:spPr")).find(qn("a:effectLst"))
+            assert eff is not None and len(eff) == 0, sp.xpath("string(.//p:cNvPr/@name)")
+            ref = sp.find(qn("p:style"))
+            assert ref is None or ref.find(qn("a:effectRef")).get("idx") == "0"
+    assert n > 0

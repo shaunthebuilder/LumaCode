@@ -524,7 +524,9 @@ def decide_tool(ctx: Ctx, tool_call: dict) -> Decision:
                         f"tool {name}")
     if kind == "think" or name in ("todo_write", "exit_plan_mode"):
         return Decision("allow", "planning tool", f"tool {name}")
-    if name in ("remember", "update_plan") or name in ("mcp__luma__remember", "mcp__luma__update_plan"):
-        return Decision("allow", "harness plan/memory tool", f"mcp {name}")
+    from .mcp_http import MCP_TOOLS  # lazy: mcp_http imports memory, not policy
+    if name.startswith("mcp__luma__") or name in MCP_TOOLS:
+        # LumaCode's own tools run in the daemon and refuse paths outside the project themselves.
+        return Decision("allow", "harness tool", f"mcp {name}")
     args = ", ".join(f"{k}={str(v)[:80]}" for k, v in list(raw.items())[:6])
     return Decision("gray", f"tool {name} ({kind}) not classified", f"tool {name}({args})")

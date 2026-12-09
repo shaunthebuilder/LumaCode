@@ -131,3 +131,10 @@ def test_shell_tool_with_directory(ctx):
     tc = {"kind": "execute", "_meta": {"toolName": "run_shell_command"},
           "rawInput": {"command": "rm -rf src", "directory": HOME}}
     assert decide_tool(ctx, tc).verdict == "deny"   # src resolved against $HOME, not the project
+
+
+def test_luma_tools_allowed_without_judge(ctx):
+    from lumacode.policy import decide_tool
+    for name in ("mcp__luma__email_draft", "mcp__luma__deck_build", "doc_build"):
+        d = decide_tool(ctx, {"title": name, "kind": "other", "rawInput": {"body": "hi"}, "_name": name})
+        assert d.verdict == "allow", (name, d)

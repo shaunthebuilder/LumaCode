@@ -18,6 +18,7 @@ The profile, project card and state below this prompt are reliable. Use them; ne
 - Search with grep and glob before opening many files.
 - Add comments only when the reason is not obvious from the code.
 - Do not touch files unrelated to the task.
+- When a [Harness] craft guide is attached, follow its steps and its checklist before you say you're done.
 - Defaults unless told otherwise: a web page or artifact is one self-contained HTML file; a Mac app is SwiftUI built with Swift Package Manager (`swift build`).
 <!-- 4b adds: app_check rules (preview and test web and Mac apps: launch, check errors, screenshot before done) -->
 <!-- 4b adds: web_search and fetch_page rules for looking up docs and errors -->

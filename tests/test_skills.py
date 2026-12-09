@@ -14,7 +14,8 @@ def found():
 
 
 def test_discovery_and_dedupe(found):
-    assert set(found) == {"plain", "tooly", "webby", "agenty", "plug"}
+    assert {n for n, s in found.items() if s.source != "builtin"} == {"plain", "tooly", "webby", "agenty", "plug"}
+    assert {"deck", "doc", "email", "study", "webapp", "macapp", "research"} <= set(found)
     assert found["plug"].source == "plugin" and ".openclaw" not in found["plug"].path
     # "dupe" folder has the same content as "plain": deduped by name and hash
     assert sum(1 for s in sk.discover(FIX) if s.name == "plain") == 1

@@ -141,3 +141,24 @@ def test_mcp_doc_tools_and_path_escape(tmp_path):
         r = call(s, "tools/call", {"name": name, "arguments": args})
         assert r["result"]["isError"] and "outside" in r["result"]["content"][0]["text"], name
     assert "error" in call(Sess(tmp_path, "build"), "tools/call", {"name": "doc_build", "arguments": {}})
+
+
+def test_numbered_lists_restart_and_styling(tmp_path):
+    from docx import Document
+    spec = project(tmp_path)
+    spec["blocks"] += [{"type": "numbered", "items": ["a", "b"]}, {"type": "para", "text": "x"},
+                       {"type": "numbered", "items": ["c", "d"]}]
+    (tmp_path / "memo.json").write_text(json.dumps(spec))
+    doc.build("memo.json", "out.docx", tmp_path)
+    d = Document(str(tmp_path / "out.docx"))
+    ids = [p._p.xpath("string(./w:pPr/w:numPr/w:numId/@w:val)") for p in d.paragraphs if p.style.name == "List Number"]
+    groups = list(dict.fromkeys(ids))
+    assert len(groups) >= 2 and all(groups)
+    num = d.part.numbering_part.element
+    for g in groups:
+        assert num.xpath(f'string(./w:num[@w:numId="{g}"]/w:lvlOverride/w:startOverride/@w:val)') == "1"
+    accent = doc.THEMES["warm"]["accents"][0].lstrip("#")
+    assert d.styles["Title"].element.xpath("string(./w:pPr/w:pBdr/w:bottom/@w:color)") == accent
+    foot = d.sections[0].footer.paragraphs[0]._p
+    assert all(r.xpath("string(./w:rPr/w:sz/@w:val)") == "18" for r in foot.xpath("./w:r"))
+    assert any(t._tbl.tblPr.xpath("string(./w:tblBorders/w:insideH/@w:sz)") == "4" for t in d.tables)

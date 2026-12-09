@@ -1,0 +1,71 @@
+"""Detect which built-in craft guides a prompt needs, and build the [Harness] preamble that carries them."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from lumacode import config, skills
+
+ORDER = ("deck", "doc", "study", "email", "webapp", "macapp", "research")
+MAX_PER_PROMPT = 2
+VOICE_CRAFTS = {"deck", "doc", "email"}
+
+_WORDS = {
+    "deck": r"pptx|decks?|slides?|presentations?|pitch",
+    "doc": r"docx|word document|memo|reports?|proposals?|letter|policy",
+    "email": r"emails?|e-mails?|reply to|draft a reply|thread\.txt",
+    "study": r"study page|quiz|revision|worksheet|exam prep|teach me|grade \d+",
+    "webapp": r"web app|webpage|html|game|artifact|dashboard",
+    "macapp": r"swiftui|mac app|menu-bar|menubar|macos app",
+    "research": r"research|cite|sources|latest|what changed",
+}
+PATTERNS = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in _WORDS.items()}
+EXT = {".pptx": "deck", ".docx": "doc", ".eml": "email", ".html": "webapp", ".swift": "macapp"}
+
+
+def detect(text: str, attachments=()) -> list[str]:
+    hits = {k for k, rx in PATTERNS.items() if rx.search(text or "")}
+    for a in attachments or ():
+        name = Path(str(a)).name.lower()
+        if name == "thread.txt":
+            hits.add("email")
+        elif Path(name).suffix in EXT:
+            hits.add(EXT[Path(name).suffix])
+    return [k for k in ORDER if k in hits]
+
+
+def body(name: str, home: Path | None = None) -> str:
+    src = skills.BUILTIN / name / "SKILL.md"
+    if not src.is_file():
+        src = (home or config.DATA) / "skills" / name / "SKILL.md"
+    _, b = skills.parse_frontmatter(src.read_text())
+    return b.strip()
+
+
+def load_settings(home: Path | None = None) -> dict:
+    p = (home or config.DATA) / "settings.json"
+    try:
+        d = json.loads(p.read_text()) if p.is_file() else {}
+    except (OSError, ValueError):
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def save_settings(d: dict, home: Path | None = None) -> None:
+    p = (home or config.DATA) / "settings.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(d, indent=1))
+
+
+def preamble(text: str, kind: str, done: list[str], home: Path | None = None) -> tuple[str, list[str]]:
+    """Return (prefix, newly injected crafts). done is the session's already-injected list."""
+    picked = [c for c in detect(text) if c not in done and skills.enabled(c, kind, home)][:MAX_PER_PROMPT]
+    if not picked:
+        return "", []
+    out = "".join(f"[Harness] Craft guide for this task, from the {c} skill. Follow it.\n{body(c, home)}\n"
+                  f"[End of guide]\n\n" for c in picked)
+    voice = load_settings(home).get("voice_skill")
+    if isinstance(voice, str) and voice and VOICE_CRAFTS & set(picked) and skills.enabled(voice, kind, home):
+        out += f"[Harness] Write all text in the owner's voice: call the skill tool with name {voice} before writing.\n\n"
+    return out, picked

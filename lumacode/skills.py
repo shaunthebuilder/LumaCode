@@ -200,7 +200,8 @@ def load_skill(folder: Path, source: str, available=HARNESS_TOOLS) -> Skill | No
     text = md.read_text(errors="replace")
     meta, body = parse_frontmatter(text)
     texts = [text] + [p.read_text(errors="replace") for p in _text_files(folder) if p != md]
-    req = required_tools(meta, texts)
+    # Built-ins are written for LumaCode's own tools; a prose word like "Task" is not a Claude Code tool here.
+    req = set() if source == "builtin" else required_tools(meta, texts)
     name = str(meta.get("name") or folder.name)
     desc = str(meta.get("description") or "")
     return Skill(name=name, description=desc, source=source, path=str(folder), hash=dir_hash(folder),
@@ -240,6 +241,8 @@ def discover(claude_home: Path | None = None, project: Path | None = None,
     """Find skills; skip dot-dir copies; dedupe by name (first wins) and by hash."""
     claude_home = claude_home or Path.home() / ".claude"
     folders: list[tuple[Path, str]] = []
+    if BUILTIN.is_dir():
+        folders += [(p, "builtin") for p in sorted(BUILTIN.iterdir()) if (p / "SKILL.md").is_file()]
     us = claude_home / "skills"
     if us.is_dir():
         folders += [(p, "user") for p in sorted(us.iterdir()) if p.is_dir() and not p.name.startswith(".")]
@@ -261,6 +264,32 @@ def discover(claude_home: Path | None = None, project: Path | None = None,
 
 
 # ---------- registry and install ----------
+
+BUILTIN = Path(__file__).parent / "builtin_skills"
+BUILTIN_KINDS = {"deck": ["write"], "doc": ["write"], "email": ["write"], "study": ["build"],
+                 "webapp": ["build"], "macapp": ["build"], "research": ["research"]}
+
+
+def ensure_builtins(home: Path | None = None, available=None) -> list[str]:
+    """Install missing builtins, refresh changed ones in place; default kinds only on first install."""
+    home = home or config.DATA
+    available = available if available is not None else available_tools()
+    done = []
+    for folder in sorted(BUILTIN.iterdir()) if BUILTIN.is_dir() else []:
+        sk = load_skill(folder, "builtin", available)
+        if sk is None:
+            continue
+        entry = load_registry(home).get(sk.name)
+        if entry and entry.get("source_hash") == sk.hash and (home / "skills" / sk.name).is_dir():
+            continue
+        install(sk, home, available)
+        if not entry:
+            reg = load_registry(home)
+            reg[sk.name]["kinds"] = BUILTIN_KINDS.get(sk.name, [])
+            save_registry(reg, home)
+        done.append(sk.name)
+    return done
+
 
 def registry_path(home: Path | None = None) -> Path:
     return (home or config.DATA) / "skills.json"
@@ -287,7 +316,7 @@ def rewrite_paths(text: str, name: str, dest: Path) -> str:
 
 def install(skill: Skill, home: Path | None = None, available=HARNESS_TOOLS) -> Path:
     home = home or config.DATA
-    if verdict(set(skill.required), available) == "incompatible":
+    if skill.source != "builtin" and verdict(set(skill.required), available) == "incompatible":
         raise ValueError(f"{skill.name} is incompatible (missing {', '.join(skill.missing)}); adapt with Claude Code")
     dest = home / "skills" / skill.name
     if dest.exists():
@@ -328,6 +357,8 @@ def update(skill: Skill, home: Path | None = None, available=HARNESS_TOOLS) -> b
 
 def remove(name: str, home: Path | None = None, trash: Path | None = None) -> Path | None:
     home = home or config.DATA
+    if load_registry(home).get(name, {}).get("source") == "builtin":
+        raise ValueError(f"{name} is a built-in skill; disable it per kind instead of removing it")
     trash = trash or Path.home() / ".Trash"
     src = home / "skills" / name
     target = None
@@ -361,6 +392,11 @@ def available_tools() -> frozenset:
     return frozenset(t for k in mcp_http.KINDS for t in mcp_http.ALLOW[k]) | frozenset(mcp_http.MCP_TOOLS)
 
 
+def enabled(name: str, kind: str, home: Path | None = None) -> bool:
+    home = home or config.DATA
+    return kind in load_registry(home).get(name, {}).get("kinds", []) and (home / "skills" / name / "SKILL.md").is_file()
+
+
 def kind_tools(kind: str) -> set[str]:
     from lumacode import mcp_http
     return set(mcp_http.ALLOW[kind]) | set(mcp_http.MCP_TOOLS)
@@ -392,7 +428,7 @@ def set_kinds(name: str, kinds: list[str], home: Path | None = None, available=N
     if name not in reg or not folder.is_dir():
         raise ValueError(f"{name} is not installed")
     sk = load_skill(source_dir(name, folder, home), reg[name].get("source", "user"))
-    req = sk.required if sk else []
+    req = sk.required if sk and reg[name].get("source") != "builtin" else []  # builtins are the harness's own
     for k in kinds:
         why = kind_refusal(req, k, available)
         if why:

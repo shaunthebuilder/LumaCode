@@ -199,6 +199,22 @@ def _rect(c, sl, x, y, w, h, fill, line=None, rounded=False, name="card"):
     return sh
 
 
+def _no_shadow(sh) -> None:
+    """No shadow anywhere: explicit empty a:effectLst, and the shape style's effectRef points at none.
+    LibreOffice draws the theme effect via p:style even when spPr is silent."""
+    from pptx.oxml.ns import qn
+    sp = sh._element
+    spPr = sp.find(qn("p:spPr"))
+    if spPr is None or sp.tag not in (qn("p:sp"), qn("p:cxnSp")):
+        return
+    if spPr.find(qn("a:effectLst")) is None:
+        sh.shadow.inherit = False
+    style = sp.find(qn("p:style"))
+    ref = style.find(qn("a:effectRef")) if style is not None else None
+    if ref is not None:
+        ref.set("idx", "0")
+
+
 def _text(c, sl, x, y, w, h, paras, lo, hi, font=BODY, color="ink", bold=False, italic=False,
           align=None, anchor=MSO_ANCHOR.TOP, name="body", what="text"):
     """paras: list of str or (text, scale, color_or_None, bold_or_None)."""
@@ -511,6 +527,8 @@ def build(spec_path, out_path, root=None) -> dict:
         bg.solid()
         bg.fore_color.rgb = c.rgb("bg")
         draw(c, sl, s)
+        for sh in sl.shapes:
+            _no_shadow(sh)
     out.parent.mkdir(parents=True, exist_ok=True)
     prs.save(out)
     return {"path": str(out), "slides": len(spec["slides"]), "warnings": c.warnings}

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import os
 import platform
+import re
 import time
 from pathlib import Path
 
@@ -36,7 +38,8 @@ def core(kind: str) -> list[str]:
 _BASE_MCP = ["update_plan", "remember"]
 DECK_TOOLS = ["deck_build", "deck_check", "deck_render"]
 DOC_TOOLS = ["doc_build", "doc_check", "doc_render", "doc_import", "doc_revise", "deck_import"]
-MCP_BY_KIND = {"write": _BASE_MCP + DECK_TOOLS + DOC_TOOLS, "build": list(_BASE_MCP), "research": list(_BASE_MCP)}
+EMAIL_TOOLS = ["email_draft"]
+MCP_BY_KIND = {"write": _BASE_MCP + DECK_TOOLS + DOC_TOOLS + EMAIL_TOOLS, "build": list(_BASE_MCP), "research": list(_BASE_MCP)}
 MCP_TOOLS = list(dict.fromkeys(t for k in KINDS for t in MCP_BY_KIND[k]))  # union, for skills.py
 HINTS = {
     "read_file": "read a file (absolute path); read before you edit.",
@@ -64,6 +67,9 @@ HINTS = {
                   "doc_build. Returns the spec path, block counts and what was dropped.",
     "doc_revise": "apply tracked changes to a .docx: each change finds exact text in one paragraph and replaces "
                   "it (empty replace deletes), with an optional Word comment. Returns applied and not_found.",
+    "email_draft": "save an email draft: body in Markdown, optional subject, to and file name. Writes "
+                   "emails/<date>-<slug>.md and .html in the project and checks for em dashes, length, a "
+                   "missing greeting and stock phrases. Returns paths, words, issues.",
     "deck_import": "convert an existing .pptx into an editable <stem>.deck.json deck spec (lossy). Edit it, then "
                    "deck_build. Returns the spec path, layouts and what was dropped.",
 }
@@ -117,6 +123,11 @@ TOOL_DEFS = [
      "inputSchema": {"type": "object", "required": ["spec_path", "out_path"], "properties": {
          "spec_path": {"type": "string", "description": "doc spec JSON inside the project, e.g. memo.json"},
          "out_path": {"type": "string", "description": "output .docx inside the project"}}}},
+    {"name": "email_draft", "description": HINTS["email_draft"],
+     "inputSchema": {"type": "object", "required": ["body"], "properties": {
+         "body": {"type": "string", "description": "the email in Markdown, greeting first"},
+         "subject": {"type": "string"}, "to": {"type": "string"},
+         "name": {"type": "string", "description": "short file name; defaults to the subject"}}}},
 ] + [{"name": n, "description": HINTS[n], "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}}
      for n in ("doc_check", "doc_render", "doc_import", "deck_import")] + [
     {"name": "doc_revise", "description": HINTS["doc_revise"],
@@ -182,6 +193,78 @@ async def _doc(sess, name: str, args: dict) -> str:
     return json.dumps(r, separators=(",", ":"))
 
 
+SLOP = re.compile(r"hope this (?:email|message) finds you|please do not hesitate|circle back|touch base|"
+                  r"I wanted to reach out|as per my last email", re.I)
+GREETING = re.compile(r"^(?:hi|hello|hey|dear|good (?:morning|afternoon|evening)|greetings|team|all)\b", re.I)
+DASH = re.compile(r"\s[\u2014\u2013]\s|\w\u2014\w|\u2014")
+
+
+def _slug(t: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (t or "").lower()).strip("-")
+    return s[:50].strip("-") or "email"
+
+
+def _md_inline(t: str) -> str:
+    t = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+|mailto:[^)\s]+)\)", r'<a href="\2">\1</a>', t)
+    t = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", t)
+    return re.sub(r"(?<![*\w])\*([^*\s][^*]*)\*(?!\*)", r"<em>\1</em>", t)
+
+
+def md_to_html(md: str) -> str:
+    """min: tiny Markdown subset (paragraphs, line breaks, bold, italic, - and 1. lists, links); no nesting."""
+    out = []
+    for block in re.split(r"\n\s*\n", html.escape(md.strip(), quote=False)):
+        lines = [l for l in block.split("\n") if l.strip()]
+        if not lines:
+            continue
+        if all(re.match(r"\s*[-*] ", l) for l in lines):
+            out.append("<ul>" + "".join(f"<li>{_md_inline(re.sub(r'^\s*[-*] ', '', l))}</li>" for l in lines) + "</ul>")
+        elif all(re.match(r"\s*\d+[.)] ", l) for l in lines):
+            out.append("<ol>" + "".join(f"<li>{_md_inline(re.sub(r'^\s*\d+[.)] ', '', l))}</li>" for l in lines) + "</ol>")
+        else:
+            out.append("<p>" + "<br>\n".join(_md_inline(l) for l in lines) + "</p>")
+    return "\n".join(out)
+
+
+def email_issues(body: str) -> tuple[int, list[str]]:
+    words = len(re.findall(r"\S+", body))
+    issues = []
+    if DASH.search(body):
+        issues.append("uses an em or en dash as a dash; use a comma, full stop or parentheses")
+    if words > 180:
+        issues.append(f"{words} words; aim for 180 or fewer")
+    for m in dict.fromkeys(x.group(0).lower() for x in SLOP.finditer(body)):
+        issues.append(f"stock phrase: '{m}'")
+    first = next((l.strip() for l in body.splitlines() if l.strip()), "")
+    if not GREETING.match(first):
+        issues.append("no greeting line (e.g. 'Hi Sam,')")
+    return words, issues
+
+
+async def _email(sess, args: dict) -> str:
+    from .office import deck
+    body = args.get("body")
+    if not isinstance(body, str) or not body.strip():
+        raise ValueError("body must be the email text in Markdown")
+    subject = args.get("subject") if isinstance(args.get("subject"), str) else ""
+    to = args.get("to") if isinstance(args.get("to"), str) else ""
+    name = args.get("name") if isinstance(args.get("name"), str) and args["name"].strip() else subject
+    root = sess.meta["dir"]
+    base = deck.safe(f"emails/{time.strftime('%Y-%m-%d')}-{_slug(name)}.md", root)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    head = "".join(f"{k}: {v}\n" for k, v in (("Subject", subject), ("To", to)) if v)
+    base.write_text((head + "\n" if head else "") + body.strip() + "\n")
+    page = md_to_html(body)
+    hp = base.with_suffix(".html")
+    title = html.escape(subject or "Email")
+    hp.write_text(f'<!doctype html><meta charset="utf-8"><title>{title}</title>\n<body>\n{page}\n</body>\n')
+    words, issues = email_issues(body)
+    await sess.emit("email", {"subject": subject, "to": to, "body_md": body, "html": page, "path": str(base),
+                              "words": words, "issues": issues})
+    return json.dumps({"path": str(base), "html_path": str(hp), "words": words, "issues": issues},
+                      separators=(",", ":"))
+
+
 def _plan_items(args: dict) -> list[dict]:
     items = args.get("items")
     if not isinstance(items, list) or not items or len(items) > 30:
@@ -227,6 +310,8 @@ async def handle(sess, msg: dict) -> dict | None:
                 text = r.get("message") or f"proposed ({r.get('status')})"
             elif name in MCP_BY_KIND[_kind(sess)] and name in DECK_TOOLS:
                 text = await _deck(sess, name, args)
+            elif name in MCP_BY_KIND[_kind(sess)] and name in EMAIL_TOOLS:
+                text = await _email(sess, args)
             elif name in MCP_BY_KIND[_kind(sess)] and name in DOC_TOOLS:
                 text = await _doc(sess, name, args)
             else:

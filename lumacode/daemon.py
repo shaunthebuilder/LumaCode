@@ -20,7 +20,7 @@ from pathlib import Path
 import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import memory, skills
+from . import crafts, memory, skills
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
@@ -299,8 +299,16 @@ class Session:
         self.meta.setdefault("goal", text)
         self.calls_this_turn = 0
         self.meta["turns"] = self.meta.get("turns", 0) + 1
+        try:
+            guide, picked = crafts.preamble(text, self.meta.get("kind", "build"), self.meta.get("crafts", []))
+        except OSError:
+            guide, picked = "", []
+        if picked:
+            self.meta["crafts"] = self.meta.get("crafts", []) + picked
         self.save()
-        await self.emit("user", {"text": text})
+        await self.emit("user", {"text": text})  # the transcript shows the user's own words
+        for c in picked:
+            await self.emit("notice", {"text": f"Using the {c} guide"})
         await self.ensure_acp()
         await self.wait_mcp()
         card = ""  # focus card now rides on model calls via the gateway
@@ -309,7 +317,7 @@ class Session:
         memory.log(self.meta["dir"], f"[{self.id}] prompt: {text[:200]}")
         t0 = time.monotonic()
         res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
-                                                        "prompt": [{"type": "text", "text": text + card}]})
+                                                        "prompt": [{"type": "text", "text": guide + text + card}]})
         secs = round(time.monotonic() - t0, 1)
         stop = res.get("stopReason")
         memory.log(self.meta["dir"], f"[{self.id}] turn ended: {stop} in {secs}s")
@@ -616,6 +624,30 @@ class Daemon:
             except ValueError as e:
                 return web.json_response({"error": str(e)}, status=400)
 
+        @r.get("/settings")
+        async def settings_get(req):
+            return web.json_response({"voice_skill": crafts.load_settings().get("voice_skill")})
+
+        @r.post("/settings")
+        async def settings_set(req):
+            try:
+                b = await req.json()
+            except ValueError:
+                b = None
+            if not isinstance(b, dict):
+                return web.json_response({"error": "body must be a JSON object"}, status=400)
+            unknown = set(b) - {"voice_skill"}
+            if unknown:
+                return web.json_response({"error": f"unknown keys: {', '.join(sorted(unknown))}"}, status=400)
+            cur = crafts.load_settings()
+            if "voice_skill" in b:
+                v = b["voice_skill"]
+                if v is not None and not isinstance(v, str):
+                    return web.json_response({"error": "voice_skill must be a string or null"}, status=400)
+                cur["voice_skill"] = v or None
+            crafts.save_settings(cur)
+            return web.json_response({"voice_skill": cur.get("voice_skill")})
+
         @r.get("/health")
         async def health(req):
             return web.json_response({"ok": True})
@@ -703,6 +735,10 @@ def main() -> None:
     ensure_profile()
     d = Daemon()
     d.load()
+    try:
+        skills.ensure_builtins(available=d.tools)
+    except Exception:
+        logging.exception("builtin skill install failed")
     pidf = DATA / "lumad.pid"
     pidf.write_text(str(os.getpid()))
     try:
