@@ -2,6 +2,8 @@
 (served by the gateway at :7789/s/{sid}/mcp) with update_plan and remember."""
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import platform
 import time
@@ -30,8 +32,11 @@ def excluded(kind: str) -> list[str]:
 
 
 def core(kind: str) -> list[str]:
-    return ALLOW[kind] + [f"mcp__{MCP_NAME}__{t}" for t in MCP_TOOLS] + MCP_TOOLS
-MCP_TOOLS = ["update_plan", "remember"]
+    return ALLOW[kind] + [f"mcp__{MCP_NAME}__{t}" for t in MCP_BY_KIND[kind]] + MCP_BY_KIND[kind]
+_BASE_MCP = ["update_plan", "remember"]
+DECK_TOOLS = ["deck_build", "deck_check", "deck_render"]
+MCP_BY_KIND = {"write": _BASE_MCP + DECK_TOOLS, "build": list(_BASE_MCP), "research": list(_BASE_MCP)}
+MCP_TOOLS = list(dict.fromkeys(t for k in KINDS for t in MCP_BY_KIND[k]))  # union, for skills.py
 HINTS = {
     "read_file": "read a file (absolute path); read before you edit.",
     "write_file": "create or overwrite a whole file (absolute path).",
@@ -42,6 +47,12 @@ HINTS = {
     "skill": "load a named skill's instructions.",
     "update_plan": "record your step list for multi-step work; mark one step in_progress, update as you go.",
     "remember": "propose one durable fact (state section + one line) for later sessions.",
+    "deck_build": "build a .pptx from a JSON deck spec in the project. Layouts: title, section, statement, "
+                  "bullets, two_col, compare, kpis, chart, table, image, timeline, quote, closing; themes warm, "
+                  "cool, mono, ink. See the deck skill for the full spec. Returns path, slide count, warnings.",
+    "deck_check": "lint a .pptx: integrity, text overflow, wordy slides, weak or duplicate titles, em dashes, "
+                  "off-brand fonts, tiny text, walls of bullets. Returns ok and issues per slide.",
+    "deck_render": "render a .pptx to PNG images per slide (LibreOffice) so you can look at it. Returns PNG paths.",
 }
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 
@@ -54,7 +65,7 @@ def kind_of(k: str | None) -> str:
 
 
 def render_tools(kind: str) -> str:
-    return "\n".join(f"- {t}: {HINTS[t]}" for t in ALLOW[kind] + MCP_TOOLS)
+    return "\n".join(f"- {t}: {HINTS[t]}" for t in ALLOW[kind] + MCP_BY_KIND[kind])
 
 
 def render_prompt(kind: str) -> str:
@@ -81,7 +92,43 @@ TOOL_DEFS = [
      "inputSchema": {"type": "object", "required": ["section", "line"], "properties": {
          "section": {"type": "string", "description": "state.md section, e.g. Decisions, Next, Facts"},
          "line": {"type": "string", "description": "one line, no newlines"}}}},
+    {"name": "deck_build", "description": HINTS["deck_build"],
+     "inputSchema": {"type": "object", "required": ["spec_path", "out_path"], "properties": {
+         "spec_path": {"type": "string", "description": "deck spec JSON inside the project, e.g. deck.json"},
+         "out_path": {"type": "string", "description": "output .pptx inside the project"}}}},
+    {"name": "deck_check", "description": HINTS["deck_check"],
+     "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}},
+    {"name": "deck_render", "description": HINTS["deck_render"],
+     "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}},
 ]
+
+
+def tool_defs(kind: str) -> list[dict]:
+    names = MCP_BY_KIND[kind]
+    return [d for d in TOOL_DEFS if d["name"] in names]
+
+
+def _kind(sess) -> str:
+    k = (getattr(sess, "meta", {}) or {}).get("kind") or "build"
+    return k if k in KINDS else "build"
+
+
+async def _deck(sess, name: str, args: dict) -> str:
+    from .office import deck  # lazy: python-pptx only loads when a deck tool runs
+    root = sess.meta["dir"]
+    def s(k):
+        if not isinstance(args.get(k), str) or not args[k].strip():
+            raise ValueError(f"{k} must be a path")
+        return args[k]
+    if name == "deck_build":
+        r = await asyncio.to_thread(deck.build, s("spec_path"), s("out_path"), root)
+        await sess.emit("artifact", {"path": r["path"], "kind": "pptx", "pngs": []})
+    elif name == "deck_check":
+        r = await asyncio.to_thread(deck.check, s("path"), root)
+    else:
+        r = await asyncio.to_thread(deck.render, s("path"), root)
+        await sess.emit("artifact", {"path": str(deck.safe(args["path"], root)), "kind": "pptx", "pngs": r["pngs"]})
+    return json.dumps(r, separators=(",", ":"))
 
 
 def _plan_items(args: dict) -> list[dict]:
@@ -113,7 +160,7 @@ async def handle(sess, msg: dict) -> dict | None:
         ev = getattr(sess, "mcp_ready", None)
         if ev is not None:
             ev.set()  # Qwen Code has our tools; the first prompt may go
-        return ok({"tools": TOOL_DEFS})
+        return ok({"tools": tool_defs(_kind(sess))})
     if method == "tools/call":
         p = msg.get("params") or {}
         name, args = p.get("name"), p.get("arguments") or {}
@@ -127,6 +174,8 @@ async def handle(sess, msg: dict) -> dict | None:
                     raise ValueError("section and line must be text")
                 r = memory.propose(sess.meta["dir"], args["section"], args["line"])
                 text = r.get("message") or f"proposed ({r.get('status')})"
+            elif name in MCP_BY_KIND[_kind(sess)] and name in DECK_TOOLS:
+                text = await _deck(sess, name, args)
             else:
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unknown tool {name}"}}
         except ValueError as e:

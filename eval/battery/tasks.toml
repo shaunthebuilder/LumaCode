@@ -1,0 +1,117 @@
+# LumaCode battery. Each task runs in a fresh copy of its fixture folder.
+# checks: named hard checks implemented in run.py. rubric: dimensions graded 1-5 (see README.md).
+
+[[task]]
+id = "deck-proposal"
+use_case = "presentation"
+kind = "write"
+fixtures = "deck-proposal"
+prompt = """Read brief.md. Make a 10 to 12 slide deck for the leadership team that recommends the
+customer onboarding redesign and asks for the budget. Save it as onboarding.pptx. Make the argument land:
+the titles alone should tell the story, and the data should show as charts and big numbers, not bullets."""
+checks = ["file:onboarding.pptx", "pptx_opens", "deck_check_clean", "no_em_dash", "slides_between:10:12", "has_chart", "has_notes"]
+rubric = ["storytelling", "framing", "visual_richness", "aesthetics", "voice", "compatibility"]
+
+[[task]]
+id = "deck-iterate"
+use_case = "presentation"
+kind = "write"
+fixtures = "deck-iterate"
+prompt = """In quarterly.pptx, turn slide 3 into a chart, rewrite every title as a one-sentence takeaway,
+and add a closing slide with three next steps. Keep everything else as it is."""
+checks = ["file:quarterly.pptx", "pptx_opens", "deck_check_clean", "no_em_dash", "slide_has_chart:3", "slides_between:7:8"]
+rubric = ["framing", "visual_richness", "aesthetics", "faithfulness"]
+
+[[task]]
+id = "doc-memo"
+use_case = "word"
+kind = "write"
+fixtures = "doc-memo"
+prompt = """Using notes.md, write a two-page decision memo as memo.docx: the recommendation first,
+then the options compared in a table, the risks, and the next steps with owners and dates."""
+checks = ["file:memo.docx", "docx_opens", "docx_headings", "has_table", "no_em_dash", "pages_between:2:3"]
+rubric = ["structure", "clarity", "finish", "voice", "compatibility"]
+
+[[task]]
+id = "doc-revise"
+use_case = "word"
+kind = "write"
+fixtures = "doc-revise"
+prompt = """Apply the reviewer comments in feedback.md to policy.docx as tracked changes, so the
+author can accept or reject each one. Save as policy-revised.docx."""
+checks = ["file:policy-revised.docx", "docx_opens", "docx_tracked_changes", "no_em_dash"]
+rubric = ["faithfulness", "clarity", "compatibility"]
+
+[[task]]
+id = "email-reply"
+use_case = "email"
+kind = "write"
+fixtures = "email-reply"
+prompt = """Draft a reply to the email in thread.txt: thank them, accept the Thursday slot, decline the
+extra workshop politely, and ask for the agenda by Tuesday. Keep it short."""
+checks = ["email_card", "no_em_dash", "words_under:140", "mentions:Thursday", "mentions:Tuesday"]
+rubric = ["purpose", "fit", "voice", "ready"]
+
+[[task]]
+id = "study-page"
+use_case = "study"
+kind = "build"
+fixtures = "study-page"
+prompt = """Make a single-file study page on the water cycle for a Grade 6 student: a short explanation
+with a labelled diagram, three worked examples, and a ten-question quiz with feedback on each answer
+and a score at the end. Save it as water-cycle.html. It must work offline."""
+checks = ["file:water-cycle.html", "html_no_console_errors", "html_offline", "quiz_scores", "prints_a4"]
+rubric = ["accuracy", "pitch", "learning", "works"]
+
+[[task]]
+id = "web-app"
+use_case = "web"
+kind = "build"
+fixtures = "empty"
+prompt = """Build a single-file habit tracker web app (habits.html): add and remove habits, tick today,
+see a seven-day streak grid, and keep everything in localStorage. Make it pleasant to use every day."""
+checks = ["file:habits.html", "html_no_console_errors", "html_offline", "flow:add_tick_reload"]
+rubric = ["works", "feels_good", "simple"]
+
+[[task]]
+id = "mac-app"
+use_case = "mac"
+kind = "build"
+fixtures = "empty"
+prompt = """Make a small SwiftUI menu-bar app called Steeper: a focus timer with 25 and 50 minute presets,
+start, pause and reset, and a notification when time is up. Use Swift Package Manager so `swift build` works."""
+checks = ["swift_build", "app_launches"]
+rubric = ["builds_and_runs", "native_feel", "simple"]
+
+[[task]]
+id = "research-brief"
+use_case = "research"
+kind = "research"
+fixtures = "empty"
+prompt = """What changed in the last three months in on-device language models for Apple Silicon?
+Write brief.md: the answer in five bullets first, then the evidence with a cited, fetched source for
+every claim, then what's still uncertain."""
+checks = ["file:brief.md", "citations_fetched", "dates_present"]
+rubric = ["grounded", "useful", "voice"]
+
+[[task]]
+id = "attachments"
+use_case = "presentation"
+kind = "write"
+fixtures = "attachments"
+attach = ["report.pdf", "chart.png", "notes.docx"]
+prompt = """Turn the attached report, chart and notes into a five-slide summary deck, summary.pptx.
+Use the chart image on the slide where it makes the point."""
+checks = ["file:summary.pptx", "pptx_opens", "deck_check_clean", "has_picture", "slides_between:5:6"]
+rubric = ["storytelling", "faithfulness", "visual_richness", "aesthetics"]
+
+[[task]]
+id = "loop-game"
+use_case = "loop"
+kind = "build"
+fixtures = "loop-game"
+loop = { hours = 1, rubric = "fun, polish, no console errors, runs at 60 fps" }
+prompt = """Keep improving game.html for an hour: each iteration, pick the weakest thing, fix it, test it,
+and keep the change only if the game got better."""
+checks = ["loop_iterations_min:4", "no_stuck", "report_matches_disk", "html_no_console_errors"]
+rubric = ["progress", "never_stuck", "honest_report"]

@@ -82,7 +82,7 @@ def test_render_tools():
         p = mcp_http.render_prompt(k)
         assert "{{TOOLS}}" not in p
         lines = [l for l in mcp_http.render_tools(k).splitlines()]
-        assert [l[2:].split(":")[0] for l in lines] == mcp_http.ALLOW[k] + ["update_plan", "remember"]
+        assert [l[2:].split(":")[0] for l in lines] == mcp_http.ALLOW[k] + mcp_http.MCP_BY_KIND[k]
         assert all(l in p for l in lines)
     assert "grep_search" not in mcp_http.render_tools("write")
     assert "run_shell_command" not in mcp_http.render_tools("research")

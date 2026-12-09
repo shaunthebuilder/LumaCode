@@ -2,7 +2,7 @@
 name = "lumacode"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["aiohttp>=3.9"]
+dependencies = ["aiohttp>=3.9", "python-pptx>=1.0"]
 
 [project.optional-dependencies]
 test = ["pytest"]
@@ -16,7 +16,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["lumacode"]
+packages = ["lumacode", "lumacode.office"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

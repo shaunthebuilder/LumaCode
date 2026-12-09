@@ -22,3 +22,6 @@ local.toml
 prompts/reference/
 
 .DS_Store
+
+# Battery runs (outputs, logs, grades)
+/eval/battery/runs/
