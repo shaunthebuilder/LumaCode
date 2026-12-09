@@ -615,9 +615,10 @@ class Daemon:
                 st = json.loads(sp.read_text())
             except (OSError, ValueError):
                 continue
-            if st.get("status") not in ("running", "paused", "setup"):
-                continue
             lp = self.make_loop(d, id=lid)
+            if st.get("status") not in ("running", "paused", "setup"):
+                self.loops[lid] = lp  # finished: listed with its report, not run
+                continue
             if time.time() >= st.get("deadline", 0):
                 lp.state["status"] = "stopped"
                 lp.state["error"] = "past deadline at daemon restart"

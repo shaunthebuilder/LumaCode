@@ -236,6 +236,7 @@ function renderHome() {
   const dirs = [...new Set(recent.map((s) => s.dir))].slice(0, 12);
   $("h-dirs").replaceChildren(...dirs.map((d) => { const o = el("option"); o.value = d; o.label = tildify(d); return o; }));
   if (!$("h-dir").value && dirs[0]) $("h-dir").value = dirs[0];
+  syncDirLabel();
   const box = $("recent"); box.replaceChildren();
   $("continue-h").hidden = !recent.length;
   for (const s of recent.slice(0, 6)) {
@@ -290,14 +291,23 @@ function bootHome() {
   $("h-input").addEventListener("paste", (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); addFiles(f); } });
   $("home-form").addEventListener("submit", (e) => { e.preventDefault(); startFromHome(); });
   $("home-approvals").addEventListener("click", () => showPanel("inbox"));
+  bootFolder();
 }
 async function startFromHome() {
   const text = $("h-input").value.trim();
   let dir = $("h-dir").value.trim();
   const err = $("h-error"); err.hidden = true;
-  if (!dir) { err.textContent = "Pick a folder to work in."; err.hidden = false; $("h-dir").focus(); return; }
+  if (!dir) { err.textContent = "Pick a folder to work in."; err.hidden = false; ($("h-dir").hidden ? $("h-dir-btn") : $("h-dir")).focus(); return; }
   if (!text && !att.pending.length) { err.textContent = "Say what you would like to make."; err.hidden = false; $("h-input").focus(); return; }
   if (dir.startsWith("~") && state.home) dir = state.home.replace(/\/+$/, "") + dir.slice(1);
+  if (loopOn("h")) {
+    if (!text) { err.textContent = "Say what the loop should improve."; err.hidden = false; $("h-input").focus(); return; }
+    $("h-start").disabled = true;
+    try { await startLoop(dir, text, "h"); $("h-input").value = ""; setLoop("h", false); }
+    catch (e) { err.textContent = `Could not start the loop: ${e.message || e}`; err.hidden = false; }
+    finally { $("h-start").disabled = false; }
+    return;
+  }
   const words = text.replace(/\s+/g, " ").split(" ");
   const title = words.slice(0, 7).join(" ").replace(/[.,:;]$/, "") + (words.length > 7 ? "…" : "");
   $("h-start").disabled = true;
@@ -325,6 +335,231 @@ function goHome() {
 }
 window.lumaNewSession = goHome;
 
+// ---- home folder field ------------------------------------------------------
+function syncDirLabel() {
+  const v = $("h-dir").value.trim(), lab = $("h-dir-label"), b = $("h-dir-btn");
+  lab.textContent = v ? midTrunc(tildify(v), 48) : "Choose a folder";
+  b.title = v || "Choose a folder";
+  b.setAttribute("aria-label", v ? `Folder: ${tildify(v)}. Change folder` : "Choose a folder");
+}
+function folderMenu(open) {
+  const m = $("h-dir-menu"), b = $("h-dir-btn");
+  if (!open) { m.hidden = true; b.setAttribute("aria-expanded", "false"); return; }
+  const dirs = [...new Set([...state.sessions].sort(byNewest).map((s) => s.dir))].slice(0, 8);
+  const item = (label, title, fn, cls = "") => {
+    const x = el("button", "h-dir-item " + cls, label); x.type = "button"; x.setAttribute("role", "menuitem"); x.tabIndex = -1;
+    if (title) x.title = title;
+    x.addEventListener("click", () => { folderMenu(false); fn(); });
+    return x;
+  };
+  m.replaceChildren(...dirs.map((d) => item(tildify(d), d, () => { $("h-dir").value = d; syncDirLabel(); b.focus(); })),
+    item("Type a path...", "", editFolder, "type"));
+  m.hidden = false; b.setAttribute("aria-expanded", "true");
+  m.querySelector(".h-dir-item").focus();
+}
+function editFolder() {
+  const i = $("h-dir"); $("h-dir-btn").hidden = true; i.hidden = false;
+  if (i.value) i.value = tildify(i.value);
+  i.focus(); i.select();
+}
+function doneFolder(keep) {
+  const i = $("h-dir");
+  if (!keep) i.value = i.dataset.prev || "";
+  if (!i.value.trim()) return;  // stay editable until there is a path
+  i.hidden = true; $("h-dir-btn").hidden = false; syncDirLabel();
+}
+function bootFolder() {
+  const b = $("h-dir-btn"), m = $("h-dir-menu"), i = $("h-dir");
+  b.addEventListener("click", () => folderMenu(m.hidden));
+  b.addEventListener("keydown", (e) => { if (e.key === "ArrowDown") { e.preventDefault(); folderMenu(true); } });
+  m.addEventListener("keydown", (e) => {
+    const items = [...m.querySelectorAll(".h-dir-item")], at = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); folderMenu(false); b.focus(); }
+    else if (e.key === "Tab") folderMenu(false);
+  });
+  document.addEventListener("click", (e) => { if (!m.hidden && !e.target.closest(".h-folder")) folderMenu(false); });
+  i.addEventListener("focus", () => { i.dataset.prev = i.value; });
+  i.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); doneFolder(true); $("h-dir-btn").focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); doneFolder(false); }
+  });
+  i.addEventListener("blur", () => doneFolder(true));
+}
+
+// ---- overnight loops --------------------------------------------------------
+state.loops = []; state.loopId = null; state.loop = null; state.pvBases = {};
+const LOOP_LIVE = new Set(["setup", "running", "paused"]);
+const LOOP_LABEL = { setup: "Setting up", running: "Running", paused: "Paused", done: "Done", stopped: "Stopped", failed: "Failed" };
+const LOOP_DOT = { setup: "running", running: "running", paused: "approval", done: "idle", stopped: "ended", failed: "error" };
+const loopOn = (p) => $(p + "-loop")?.getAttribute("aria-pressed") === "true";
+function setLoop(p, on) {
+  $(p + "-loop").setAttribute("aria-pressed", String(on));
+  $(p + "-loop").classList.toggle("on", on);
+  $(p + "-loopf").hidden = !on;
+  if (p === "h") $("h-start").innerHTML = (on ? "Start loop" : "Start") + " <kbd>&#8984;&#9166;</kbd>";
+  else setRunning(state.running);
+}
+function fmtLeft(l) {
+  if (!LOOP_LIVE.has(l.status)) return LOOP_LABEL[l.status] || l.status;
+  const s = Math.max(0, (l.deadline || 0) - Date.now() / 1000);
+  return s < 60 ? "under a minute left" : s < 3600 ? `${Math.round(s / 60)}m left` : `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m left`;
+}
+function loopCounts(l) { const c = l.counts || {}; return `${c.kept || 0} kept · ${c.reverted || 0} reverted`; }
+function loopDot(status) {
+  const d = el("span", "dot " + (LOOP_DOT[status] || "idle"));
+  d.setAttribute("role", "img"); d.setAttribute("aria-label", LOOP_LABEL[status] || status); d.title = LOOP_LABEL[status] || status;
+  return d;
+}
+async function refreshLoops() {
+  try { state.loops = await api("GET", "/loops"); } catch { return; }
+  renderLoops();
+}
+function renderLoops() {
+  const nav = $("loop-list"); nav.hidden = !state.loops.length;
+  const rows = [...state.loops].sort((a, b) => (b.started || 0) - (a.started || 0)).map((l) => {
+    const b = el("button", "session-row loop-row"); b.type = "button";
+    if (state.panel === "loop" && state.loopId === l.id) b.setAttribute("aria-current", "true");
+    const txt = el("span", "lr-text");
+    txt.append(el("span", "t", short(l.goal, 60)), el("span", "lr-meta", `${loopCounts(l)} · ${fmtLeft(l)}`));
+    b.append(loopDot(l.status), txt);
+    b.title = l.goal + " (" + tildify(l.dir) + ")";
+    b.setAttribute("aria-label", `Loop: ${short(l.goal, 80)}, ${LOOP_LABEL[l.status] || l.status}, ${loopCounts(l)}, ${fmtLeft(l)}`);
+    b.addEventListener("click", () => { openLoop(l.id); $("sidebar").classList.remove("open"); });
+    return b;
+  });
+  nav.replaceChildren(el("div", "group-name", "Loops"), ...rows);
+}
+async function startLoop(dir, goal, p) {
+  const hours = Number($(p + "-hours").value);
+  if (!(hours >= 0.5 && hours <= 12)) { $(p + "-hours").focus(); throw new Error("hours must be between 0.5 and 12"); }
+  const check = $(p + "-check").value.trim(), body = { dir, goal, hours };
+  if (check) { if (!/\s/.test(check) && /\.\w+$/.test(check)) body.main = check; else body.check = check; }
+  const r = await api("POST", "/loops", body);
+  toast("Loop started");
+  await refreshLoops();
+  openLoop(r.id);
+}
+function openLoop(id) {
+  if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
+  state.current = null; state.running = false;
+  pvReset(); setPreviewOpen(false, false); setPlan(null); setGauge(0);
+  $("reconnect").hidden = true;
+  state.loopId = id; state.loop = null;
+  showPanel("loop"); renderHeader(); renderSidebar();
+}
+const outcomeKey = (o) => String(o || "").startsWith("stopped") ? "stopped" : String(o || "");
+function outcomeStrip(journal) {
+  const NS = "http://www.w3.org/2000/svg", w = 10, gap = 3, h = 22;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("class", "ld-strip"); svg.setAttribute("height", h);
+  svg.setAttribute("width", Math.max(w, journal.length * (w + gap)));
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Iteration outcomes, oldest first: " + (journal.map((j) => outcomeKey(j.outcome)).join(", ") || "none yet"));
+  journal.forEach((j, i) => {
+    const r = document.createElementNS(NS, "rect"), k = outcomeKey(j.outcome);
+    r.setAttribute("x", i * (w + gap)); r.setAttribute("y", k === "kept" ? 0 : 6); r.setAttribute("width", w);
+    r.setAttribute("height", k === "kept" ? h : h - 6); r.setAttribute("rx", 2); r.setAttribute("class", "o-" + k);
+    const t = document.createElementNS(NS, "title"); t.textContent = `#${j.n ?? i + 1} ${k}: ${short(j.item, 80)}`;
+    r.append(t); svg.append(r);
+  });
+  return svg;
+}
+async function loopShot(d) {
+  // min: loops have no session, so screenshots show only when a session of the same project exposes preview_base.
+  if (!d.screenshot) return null;
+  const s = [...state.sessions].sort(byNewest).find((x) => x.dir === d.dir);
+  if (!s) return null;
+  if (!(s.id in state.pvBases)) { try { state.pvBases[s.id] = (await api("GET", `/sessions/${s.id}`)).preview_base || ""; } catch { state.pvBases[s.id] = ""; } }
+  const base = state.pvBases[s.id], root = d.dir.replace(/\/+$/, "") + "/";
+  let rp = d.screenshot.startsWith(root) ? d.screenshot.slice(root.length) : d.screenshot;
+  if (!base || rp.startsWith("/")) return null;
+  const img = el("img", "ld-shot"); img.alt = "Latest screenshot of the app"; img.loading = "lazy";
+  img.src = base + rp.split("/").map(encodeURIComponent).join("/") + "?v=" + (d.iteration || 0);
+  return img;
+}
+async function renderLoop() {
+  const id = state.loopId; if (!id) return;
+  let d;
+  try { d = await api("GET", `/loops/${id}`); }
+  catch (e) { $("panel").replaceChildren(el("p", "error-text", `Could not load the loop: ${e.message || e}`)); return; }
+  if (state.panel !== "loop" || state.loopId !== id) return;
+  state.loop = d;
+  const live = LOOP_LIVE.has(d.status), c = d.counts || {}, journal = d.journal || [];
+  const wrap = el("div", "loop-dash");
+  const head = el("div", "ld-head");
+  head.append(el("h2", "ld-title", d.goal || "Loop"), el("span", "st-chip st-" + d.status, LOOP_LABEL[d.status] || d.status));
+  const acts = el("div", "ld-acts");
+  if (live) {
+    const stopB = el("button", "btn danger", "Stop loop"); stopB.type = "button";
+    stopB.addEventListener("click", async () => {
+      if (!confirm("Stop this loop? Kept changes stay; the current attempt is discarded.")) return;
+      stopB.disabled = true;
+      try { await api("POST", `/loops/${id}/stop`); toast("Stopping the loop"); } catch (e) { toast(`Could not stop: ${e.message || e}`, "error"); }
+      renderLoop(); refreshLoops();
+    });
+    acts.append(stopB);
+  } else {
+    const s = [...state.sessions].sort(byNewest).find((x) => x.dir === d.dir);
+    if (s) {
+      const ob = el("button", "btn", "Open folder"); ob.type = "button";
+      ob.addEventListener("click", () => api("POST", `/sessions/${s.id}/open`, { path: d.dir, reveal: false }).catch((e) => toast(`Could not open: ${e.message || e}`, "error")));
+      acts.append(ob);
+    }
+  }
+  head.append(acts);
+  const started = (d.started || 0) * 1000;
+  const sub = el("div", "ld-sub muted", `${tildify(d.dir)} · started ${started ? new Date(started).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "?"}`);
+  const total = Math.max(1, (d.deadline || 0) - (d.started || 0));
+  const used = Math.min(1, Math.max(0, (Date.now() / 1000 - (d.started || 0)) / total));
+  const prog = el("div", "ld-prog"); prog.setAttribute("role", "progressbar");
+  prog.setAttribute("aria-label", "Time used"); prog.setAttribute("aria-valuemin", "0"); prog.setAttribute("aria-valuemax", "100");
+  prog.setAttribute("aria-valuenow", String(Math.round(used * 100)));
+  const fill = el("div", "ld-fill"); fill.style.width = (used * 100).toFixed(1) + "%"; prog.append(fill);
+  const ptext = el("div", "ld-ptext muted", `${Math.round(used * 100)}% of ${d.hours}h · ${fmtLeft(d)}`);
+  const ctr = el("div", "ld-counters");
+  for (const [k, v] of [["Iterations", d.iteration || 0], ["Kept", c.kept || 0], ["Reverted", c.reverted || 0], ["Failed", c.failed || 0], ["Parked", c.parked || 0]]) {
+    const x = el("div", "ld-ctr c-" + k.toLowerCase()); x.append(el("strong", "", String(v)), el("span", "", k)); ctr.append(x);
+  }
+  wrap.append(head, sub, prog, ptext, ctr);
+  if (journal.length) { const sw = el("div", "ld-stripwrap"); sw.append(outcomeStrip(journal)); wrap.append(sw); }
+  if (live) {
+    const bl = d.backlog || [], cur = bl.find((b) => b.status === "active" || b.status === "working") || bl.find((b) => b.status === "open");
+    const cp = el("p", "ld-current");
+    cp.append(el("span", "muted", d.status === "setup" ? "Setting up: " : "Working on: "), document.createTextNode(cur ? cur.text : "planning the next step"));
+    wrap.append(cp);
+  }
+  const shot = await loopShot(d);
+  if (shot) wrap.append(shot);
+  if (d.report) { wrap.append(el("h3", "", "Morning report")); const r = el("div", "ld-report msg assistant"); renderMarkdown(r, d.report); wrap.append(r); }
+  wrap.append(el("h3", "", "Journal"));
+  if (!journal.length) wrap.append(el("p", "muted", live ? "No iterations yet. The first one is under way." : "No iterations were recorded."));
+  else {
+    const ul = el("ol", "ld-journal"); ul.reversed = true;
+    for (const j of [...journal].reverse()) {
+      const k = outcomeKey(j.outcome), li = el("li", "ld-j");
+      const top = el("div", "ld-jtop");
+      top.append(el("span", "ld-n muted", "#" + (j.n ?? "")), el("span", "ld-item", j.item || ""), el("span", "st-chip o-" + k, k || "?"));
+      const meta = el("div", "ld-jmeta muted", [j.seconds != null ? `${Math.round(j.seconds)}s` : "", j.calls != null ? `${j.calls} call${j.calls === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · "));
+      li.append(top); if (j.reason) li.append(el("div", "ld-reason", short(j.reason, 400))); li.append(meta);
+      ul.append(li);
+    }
+    wrap.append(ul);
+  }
+  if (state.panel !== "loop" || state.loopId !== id) return;
+  const p = $("panel"), y = p.scrollTop; p.replaceChildren(wrap); p.scrollTop = y;
+  $("s-title").textContent = "Loop"; $("s-dir").textContent = tildify(d.dir);
+}
+function bootLoops() {
+  for (const p of ["h", "c"]) {
+    $(p + "-loop").addEventListener("click", () => setLoop(p, !loopOn(p)));
+    $(p + "-loopf").querySelectorAll("[data-hours]").forEach((b) => b.addEventListener("click", () => { $(p + "-hours").value = b.dataset.hours; }));
+  }
+  setInterval(() => {
+    if (state.panel === "loop" && !document.hidden && (!state.loop || LOOP_LIVE.has(state.loop.status))) renderLoop();
+  }, 10000);
+}
+
 // ---- command palette --------------------------------------------------------
 const pal = { items: [], sel: 0 };
 function fuzzy(q, text) {
@@ -340,6 +575,7 @@ function fuzzy(q, text) {
 function palActions() {
   return [
     { label: "New session", hint: "Home", run: goHome },
+    { label: "Start a loop", hint: "Overnight", run: () => { goHome(); setLoop("h", true); $("h-input").focus(); } },
     { label: "Open approvals", hint: "Inbox", run: () => showPanel("inbox") },
     { label: "Open settings", hint: "Settings", run: () => showPanel("settings") },
     { label: "Toggle preview", hint: "Pane", run: () => setPreviewOpen($("preview").hidden) },
@@ -348,7 +584,9 @@ function palActions() {
 }
 function renderPalette() {
   const q = $("pal-input").value.trim().toLowerCase();
-  const all = [...palActions(), ...[...state.sessions].sort(byNewest).map((s) => ({
+  const loops = [...state.loops].sort((a, b) => (b.started || 0) - (a.started || 0)).map((l) => ({
+    label: "Loop: " + short(l.goal, 70), hint: (LOOP_LABEL[l.status] || l.status) + " · " + loopCounts(l), run: () => openLoop(l.id) }));
+  const all = [...palActions(), ...loops, ...[...state.sessions].sort(byNewest).map((s) => ({
     label: displayTitle(s), hint: basename(s.dir) + " · " + rel(s.created), kind: s.kind, session: true, run: () => openSession(s.id) }))];
   pal.items = all.map((it) => [fuzzy(q, it.label + " " + it.hint), it]).filter(([sc]) => sc > 0)
     .sort((a, b) => (q ? b[0] - a[0] : 0)).map(([, it]) => it).slice(0, 40);
@@ -408,6 +646,7 @@ async function refresh() {
       if (cur) { state.current = { ...cur, preview_base: state.current.preview_base }; renderHeader(); }
     }
     renderSidebar();
+    refreshLoops();
     if (!state.current && !state.panel) renderHome();
     setModelDot(status.model);
   } catch (e) {
@@ -970,6 +1209,7 @@ async function openSession(id) {
   const hist = await api("GET", `/sessions/${id}/events?since=0`);
   for (const ev of hist.events) onEvent(ev);
   state.next = hist.next;
+  if (state.current.status === "error" && state.current.error) notice(`This session stopped: ${state.current.error}.`, "error");
   state.live = true;
   setRunning(state.current.status === "busy");
   transcript().scrollTop = transcript().scrollHeight;
@@ -1002,7 +1242,7 @@ function connect(id) {
 function setRunning(on) {
   state.running = on;
   const b = $("send");
-  b.textContent = on ? "Stop" : "Send";
+  b.textContent = on ? "Stop" : loopOn("c") ? "Start loop" : "Send";
   b.setAttribute("aria-label", on ? "Stop the current turn (Esc)" : "Send message");
   b.classList.toggle("danger", on);
   b.classList.toggle("primary", !on);
@@ -1019,6 +1259,12 @@ async function send() {
   if (state.running) { await stop(); return; }
   if (uploading()) return;
   const text = $("input").value.trim();
+  if (loopOn("c")) {
+    if (!text) { toast("Say what the loop should improve", "error"); $("input").focus(); return; }
+    try { await startLoop(state.current.dir, text, "c"); $("input").value = ""; autosize(); setLoop("c", false); }
+    catch (e) { toast(`Could not start the loop: ${e.message || e}`, "error"); }
+    return;
+  }
   const attachments = att.items.filter((i) => i.state === "ok").map((i) => i.path);
   if (!text && !attachments.length) return;
   $("input").value = "";
@@ -1076,6 +1322,8 @@ function showPanel(name) {
   syncHome();
   if (name === "inbox") renderInbox();
   if (name === "settings") renderSettings();
+  if (name === "loop") renderLoop(); else state.loopId = name ? null : state.loopId;
+  renderLoops();
 }
 
 async function decideApproval(id, decision, status, btns) {
@@ -1243,6 +1491,7 @@ function boot() {
     const open = $("sidebar").classList.toggle("open");
     $("toggle-sidebar").setAttribute("aria-expanded", String(open));
   });
+  bootLoops();
   refresh();
   setInterval(refresh, 4000);
 }

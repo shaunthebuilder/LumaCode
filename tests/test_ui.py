@@ -147,3 +147,13 @@ def test_home_palette_theme_wiring():
         assert f'id="{i}"' in html
     assert "window.lumaNewSession" in js and "luma-theme" in js and "prefers-reduced-motion" in (ui / "app.css").read_text()
     assert "decideApproval" in js and "renderSettings" in js and "/kinds`" in js
+
+
+def test_loop_ui_wiring():
+    from pathlib import Path
+    ui = Path(__file__).resolve().parent.parent / "ui"
+    js, html = (ui / "app.js").read_text(), (ui / "index.html").read_text()
+    for i in ("h-loop", "h-loopf", "h-hours", "h-check", "c-loop", "c-loopf", "c-hours", "c-check", "loop-list", "h-dir-btn", "h-dir-menu"):
+        assert f'id="{i}"' in html
+    for f in ("startLoop", "renderLoop", "renderLoops", "openLoop", "outcomeStrip", "folderMenu", '"Start a loop"', "Loop: ", "/stop`", "min:"):
+        assert f in js

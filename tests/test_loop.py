@@ -319,3 +319,21 @@ def test_cli_loop_commands(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert calls[0][2]["check"] == "make" and calls[0][2]["hours"] == 2.0
     assert "it7" in out and "it2" not in out and "# R" in out and calls[-1][:2] == ("POST", "/loops/L1/stop")
+
+
+def test_finished_loops_listed_after_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "DATA", tmp_path / "data")
+    p = repo(tmp_path)
+    folder = p / ".luma" / "loops" / "L1"
+    folder.mkdir(parents=True)
+    (folder / "state.json").write_text(json.dumps({"id": "L1", "dir": str(p), "goal": "g", "status": "done",
+                                                   "deadline": time.time() - 10, "backlog": []}))
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "loops.json").write_text(json.dumps({"L1": str(p)}))
+
+    async def go():
+        d = dm.Daemon(token=TOKEN)
+        await d.resume_loops()
+        return list(d.loops), d.loop_tasks
+    ids, tasks = asyncio.run(go())
+    assert ids == ["L1"] and "L1" not in tasks

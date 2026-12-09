@@ -29,6 +29,7 @@
       <kbd class="search-kbd" aria-hidden="true">&#8984;K</kbd>
     </div>
     <button id="inbox-btn" class="side-link" type="button">Approvals <span id="inbox-count" class="badge" hidden>0</span></button>
+    <nav id="loop-list" class="loop-list" aria-label="Loops" hidden></nav>
     <nav id="session-list" class="session-list" aria-label="Session list"><div class="skel"></div><div class="skel"></div><div class="skel short"></div><div class="skel"></div></nav>
     <button id="settings-btn" class="side-link settings-link" type="button" aria-label="Settings"><span aria-hidden="true">&#9881;</span> Settings</button>
   </aside>
@@ -68,8 +69,12 @@
           <textarea id="h-input" rows="3" placeholder="Describe what you want, in plain words. Cmd+Enter to start."></textarea>
           <div id="h-chips" class="chips" aria-label="Files to attach" hidden></div>
           <div class="home-row">
-            <label for="h-dir" class="sr-only">Folder</label>
-            <input id="h-dir" class="h-dir" list="h-dirs" placeholder="Folder, e.g. ~/Documents/Decks" autocomplete="off" spellcheck="false">
+            <div class="h-folder">
+              <button id="h-dir-btn" class="h-dir-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="h-dir-menu"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v8.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 17.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg><span id="h-dir-label" class="h-dir-label">Choose a folder</span><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+              <div id="h-dir-menu" class="h-dir-menu" role="menu" aria-label="Recent folders" hidden></div>
+              <label for="h-dir" class="sr-only">Folder path</label>
+              <input id="h-dir" class="h-dir" list="h-dirs" placeholder="Folder, e.g. ~/Documents/Decks" autocomplete="off" spellcheck="false" hidden>
+            </div>
             <datalist id="h-dirs"></datalist>
           </div>
           <div class="home-row">
@@ -80,8 +85,16 @@
               <button type="button" role="radio" aria-checked="false" data-kind="research">Research</button>
             </div>
             <span class="spacer"></span>
+            <button id="h-loop" class="btn loop-toggle" type="button" aria-pressed="false" aria-controls="h-loopf" title="Let LumaCode keep improving this for hours, keeping only what gets better">&#8635; Loop</button>
             <button id="h-attach" class="btn icon" type="button" aria-label="Attach files" title="Attach files"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 01-7-7L14 4.5a3.5 3.5 0 015 5L10.5 18a2 2 0 01-3-3L15 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
             <button id="h-start" class="btn primary" type="submit">Start <kbd>&#8984;&#9166;</kbd></button>
+          </div>
+          <div id="h-loopf" class="loop-fields" hidden>
+            <label for="h-hours">Hours</label>
+            <input id="h-hours" class="loop-hours" type="number" min="0.5" max="12" step="0.5" value="1">
+            <span class="loop-quick" role="group" aria-label="Quick hours"><button type="button" class="chip-btn" data-hours="1">1h</button><button type="button" class="chip-btn" data-hours="4">4h</button><button type="button" class="chip-btn" data-hours="8">8h</button></span>
+            <label for="h-check">How to check it <span class="muted">(optional)</span></label>
+            <input id="h-check" class="loop-check" type="text" placeholder="e.g. npm test, or index.html" autocomplete="off" spellcheck="false">
           </div>
           <p id="h-error" class="error-text" role="alert" hidden></p>
         </form>
@@ -98,7 +111,15 @@
       <button id="attach-btn" class="btn icon" type="button" aria-label="Attach files" title="Attach files">&#128206;</button>
       <label for="input" class="sr-only">Message</label>
       <textarea id="input" rows="1" placeholder="Message LumaCode (Enter sends, Shift+Enter for a new line)" disabled></textarea>
+      <button id="c-loop" class="btn loop-toggle" type="button" aria-pressed="false" aria-controls="c-loopf" title="Let LumaCode keep improving this for hours, keeping only what gets better">&#8635; Loop</button>
       <button id="send" class="btn primary" type="submit" disabled>Send</button>
+      <div id="c-loopf" class="loop-fields" hidden>
+            <label for="c-hours">Hours</label>
+            <input id="c-hours" class="loop-hours" type="number" min="0.5" max="12" step="0.5" value="1">
+            <span class="loop-quick" role="group" aria-label="Quick hours"><button type="button" class="chip-btn" data-hours="1">1h</button><button type="button" class="chip-btn" data-hours="4">4h</button><button type="button" class="chip-btn" data-hours="8">8h</button></span>
+            <label for="c-check">How to check it <span class="muted">(optional)</span></label>
+            <input id="c-check" class="loop-check" type="text" placeholder="e.g. npm test, or index.html" autocomplete="off" spellcheck="false">
+          </div>
       <div id="c-meta" class="c-meta muted"><span id="c-kind"></span><span id="c-gauge"></span><span class="c-hint">Enter sends, Shift+Enter for a new line</span></div>
     </form>
     <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true">Drop files to attach</div>
