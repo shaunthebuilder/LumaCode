@@ -68,15 +68,21 @@ def launchd(action: str) -> None:
         print("uninstalled")
 
 
+def write_luma_path() -> None:
+    """Record this checkout's bin/luma so the Mac app can start the daemon."""
+    DATA.mkdir(parents=True, exist_ok=True)
+    (DATA / "luma.path").write_text(str((HARNESS / "bin" / "luma").resolve()) + "\n")
+
+
 def daemon(action: str) -> None:
     if action in ("install", "uninstall"):
         return launchd(action)
     if action == "status":
         print(json.dumps(call("GET", "/status"), indent=1) if up() else "stopped")
     elif action == "start":
+        write_luma_path()
         if up():
             return print("already running")
-        DATA.mkdir(parents=True, exist_ok=True)
         pidf = DATA / "lumad.pid"
         if pidf.exists() and not _alive(_read_pid(pidf)):
             pidf.unlink(missing_ok=True)  # stale: process is gone

@@ -25,3 +25,7 @@ prompts/reference/
 
 # Battery runs (outputs, logs, grades)
 /eval/battery/runs/
+
+# Mac app build output
+/mac/.build/
+/mac/build/

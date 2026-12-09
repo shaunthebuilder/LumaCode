@@ -2,6 +2,10 @@
 
 LumaCode is a local-first agent harness for Qwen4 on Apple Silicon. It runs coding and writing agents on your own Mac against a model served on the same machine. Your files, prompts and replies stay local; only web searches and package installs reach the internet.
 
+## Download
+
+[LumaCode-0.1.zip](LumaCode-0.1.zip) is the native Mac app: a window onto the LumaCode UI with a menu-bar item, approval notifications you can answer in place, a Dock badge for pending approvals, and Option+Cmd+L to bring it forward. It is ad-hoc signed, so the first launch needs right-click > Open.
+
 It has four parts:
 
 - **Daemon** (`lumad`): runs Qwen Code sessions over ACP and exposes a local HTTP + WebSocket API.

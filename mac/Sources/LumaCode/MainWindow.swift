@@ -1,0 +1,139 @@
+import AppKit
+import WebKit
+
+@MainActor
+final class MainWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
+    static let shared = MainWindow()
+
+    private var window: NSWindow!
+    private var web: WKWebView!
+    private var overlay: NSView!
+    private var overlayLabel: NSTextField!
+    private var loadedToken: String?
+
+    override init() {
+        super.init()
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        web = WKWebView(frame: .zero, configuration: cfg)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.setValue(false, forKey: "drawsBackground")
+
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        window.title = "LumaCode"
+        window.minSize = NSSize(width: 900, height: 600)
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = canvasNS
+        window.center()
+        window.setFrameAutosaveName("LumaCodeMain")
+
+        let container = NSView()
+        web.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(web)
+
+        overlay = NSView()
+        overlay.wantsLayer = true
+        overlay.layer?.backgroundColor = canvasNS.cgColor
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        overlayLabel = NSTextField(wrappingLabelWithString: "Starting LumaCode...")
+        overlayLabel.font = NSFont(name: "Georgia", size: 20) ?? .systemFont(ofSize: 20)
+        overlayLabel.textColor = inkNS
+        overlayLabel.alignment = .center
+        overlayLabel.translatesAutoresizingMaskIntoConstraints = false
+        overlay.addSubview(overlayLabel)
+        container.addSubview(overlay)
+
+        NSLayoutConstraint.activate([
+            web.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            web.topAnchor.constraint(equalTo: container.topAnchor),
+            web.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            overlay.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            overlay.topAnchor.constraint(equalTo: container.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            overlayLabel.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            overlayLabel.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            overlayLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
+        ])
+        window.contentView = container
+    }
+
+    func show() {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func boot() async {
+        if await Daemon.healthy() { return load() }
+        guard Daemon.lumaPath() != nil else {
+            return showMessage("Start LumaCode once from Terminal with bin/luma daemon start\n\nAfter that, this app can start it for you.")
+        }
+        showMessage("Starting LumaCode...")
+        if await Daemon.start() { load() }
+        else { showMessage("LumaCode did not start. Try bin/luma daemon start in Terminal, then press Cmd+R.") }
+    }
+
+    private func showMessage(_ s: String) {
+        overlayLabel.stringValue = s
+        overlay.isHidden = false
+    }
+
+    func load() {
+        loadedToken = Daemon.token()
+        var s = "http://127.0.0.1:7788/ui"
+        if let t = loadedToken { s += "#token=" + t }
+        overlay.isHidden = true
+        web.load(URLRequest(url: URL(string: s)!))
+    }
+
+    /// Reload if the daemon restarted with a different token, or if the UI never loaded.
+    func checkToken() {
+        if !overlay.isHidden || Daemon.token() != loadedToken { load() }
+    }
+
+    func reload() {
+        if web.url == nil || !overlay.isHidden { Task { await boot() } } else { load() }
+    }
+
+    func newSession() {
+        show()
+        web.evaluateJavaScript("window.lumaNewSession && window.lumaNewSession()", completionHandler: nil)
+    }
+
+    private func isInternal(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return true }
+        if scheme != "http" && scheme != "https" { return true }
+        let host = url.host?.lowercased() ?? ""
+        return (host == "127.0.0.1" || host == "localhost") && (url.port == 7788 || url.port == 7789)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url else { return decisionHandler(.allow) }
+        let isMain = action.targetFrame?.isMainFrame ?? true
+        if isInternal(url) || (!isMain && action.navigationType == .other && isInternal(url)) {
+            return decisionHandler(.allow)
+        }
+        if !isMain && action.navigationType == .other { return decisionHandler(.allow) } // subresource frames
+        NSWorkspace.shared.open(url)
+        decisionHandler(.cancel)
+    }
+
+    // target=_blank / window.open
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url {
+            if isInternal(url) { webView.load(action.request) } else { NSWorkspace.shared.open(url) }
+        }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {}
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        showMessage("Waiting for LumaCode...")
+    }
+}
