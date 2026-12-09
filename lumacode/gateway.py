@@ -11,6 +11,8 @@ import copy
 import heapq
 import itertools
 import json
+import mimetypes
+from pathlib import Path
 import logging
 import re
 import time
@@ -262,6 +264,22 @@ class Gateway:
             raise web.HTTPNotFound(text="no such session")
         return s
 
+    PREVIEW_CSP = ("default-src 'self' 'unsafe-inline' data: blob:; connect-src 'none'; "
+                   "frame-ancestors http://127.0.0.1:7788 http://localhost:7788")
+
+    async def preview(self, req):
+        key = req.match_info["key"]
+        s = next((x for x in self.d.sessions.values() if x.meta.get("preview_key") == key), None) if len(key) == 32 else None
+        rel = req.match_info["path"]
+        p = s.project_path(rel) if s and rel and not Path(rel).is_absolute() else None
+        if p is None or not p.is_file():
+            raise web.HTTPNotFound(text="not found")
+        ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        h = {"Content-Type": ctype, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
+        if ctype == "text/html":
+            h["Content-Security-Policy"] = self.PREVIEW_CSP
+        return web.Response(body=p.read_bytes(), headers=h)
+
     def _client(self) -> aiohttp.ClientSession:
         if self.http is None or self.http.closed:
             self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10))
@@ -405,6 +423,7 @@ class Gateway:
         app.router.add_get("/s/{sid}/v1/models", self.models)
         app.router.add_post("/s/{sid}/mcp", self.mcp)
         app.router.add_get("/s/{sid}/mcp", self.mcp_get)
+        app.router.add_get("/p/{key}/{path:.*}", self.preview)
         return app
 
     async def start(self, host: str = GW_HOST, port: int = GW_PORT) -> None:

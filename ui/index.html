@@ -35,6 +35,7 @@
         <h1 id="s-title">No session selected</h1>
         <div class="head-meta"><span id="s-dir"></span> <span id="s-kind" class="kind-tag" hidden></span></div>
       </div>
+      <button id="preview-toggle" class="btn" type="button" aria-controls="preview" aria-expanded="false" hidden>Preview</button>
       <button id="end-btn" class="btn" type="button" hidden>End session</button>
       <div id="gauge" class="gauge" hidden title="Context used">
         <div class="gauge-bar"><div id="gauge-fill" class="gauge-fill"></div></div>
@@ -67,7 +68,29 @@
       <button id="send" class="btn primary" type="submit" disabled>Send</button>
     </form>
   </main>
+  <aside id="preview" class="preview" aria-label="Preview" hidden>
+    <div class="pv-head">
+      <h2 class="pv-title">Preview</h2>
+      <button id="pv-close" class="btn icon" type="button" aria-label="Close preview">&times;</button>
+    </div>
+    <label for="pv-list" class="sr-only">Artifacts</label>
+    <select id="pv-list" class="pv-list" aria-label="Artifacts"></select>
+    <div class="pv-bar">
+      <span id="pv-name" class="pv-name mono"></span>
+      <button id="pv-reload" class="btn icon" type="button" aria-label="Reload page" hidden>&#8635;</button>
+      <button id="pv-open" class="btn" type="button">Open</button>
+      <button id="pv-reveal" class="btn" type="button">Reveal in Finder</button>
+    </div>
+    <div id="pv-body" class="pv-body" tabindex="0" aria-label="Preview content"><p class="muted">No artifacts yet.</p></div>
+  </aside>
 </div>
+<dialog id="pv-zoom" class="pv-zoom" aria-label="Enlarged page">
+  <img id="pv-zoom-img" alt="">
+  <div class="dialog-actions"><span id="pv-zoom-n" class="muted"></span>
+    <button class="btn" type="button" id="pv-prev" aria-label="Previous page">&larr;</button>
+    <button class="btn" type="button" id="pv-next" aria-label="Next page">&rarr;</button>
+    <button class="btn" type="button" id="pv-zoom-close">Close</button></div>
+</dialog>
 
 <dialog id="new-dialog" class="dialog">
   <form id="new-form" method="dialog">

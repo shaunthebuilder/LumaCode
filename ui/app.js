@@ -161,7 +161,7 @@ async function refresh() {
     else if (state.panel === "settings") renderModel();
     if (state.current) {
       const cur = sessions.find((s) => s.id === state.current.id);
-      if (cur) { state.current = cur; renderHeader(); }
+      if (cur) { state.current = { ...cur, preview_base: state.current.preview_base }; renderHeader(); }
     }
     renderSidebar();
     setModelDot(status.model);
@@ -418,9 +418,159 @@ function onEvent(ev) {
       setRunning(false);
       break;
     }
+    case "artifact": onArtifact(ev); break;
+    case "email": emailCard(ev); break;
     case "acp_ended": if (ev.reason) notice(`Agent stopped: ${short(ev.reason)}`); break;
     default: break;
   }
+}
+
+// ---- preview pane -----------------------------------------------------------
+const pv = { items: [], sel: null, pages: [], zoom: 0 };
+
+function pvRel(path) {
+  const root = (state.current?.dir || "").replace(/\/+$/, "");
+  return root && path.startsWith(root + "/") ? path.slice(root.length + 1) : path;
+}
+function pvUrl(path, ts) {
+  const rel = pvRel(path);
+  if (!state.current?.preview_base || rel.startsWith("/")) return "";
+  return state.current.preview_base + rel.split("/").map(encodeURIComponent).join("/") + "?v=" + encodeURIComponent(ts || "");
+}
+function setPreviewOpen(on, remember = true) {
+  $("preview").hidden = !on;
+  $("app").classList.toggle("pv-on", on);
+  $("preview-toggle").setAttribute("aria-expanded", String(on));
+  if (remember) localStorage.setItem("luma-preview", on ? "open" : "closed");
+}
+function pvReset() {
+  pv.items = []; pv.sel = null;
+  $("preview-toggle").hidden = true;
+  setPreviewOpen(false, false);
+  $("pv-list").replaceChildren();
+  $("pv-body").replaceChildren(el("p", "muted", "No artifacts yet."));
+  $("pv-name").textContent = "";
+}
+function onArtifact(ev) {
+  if (!ev.path) return;
+  const first = pv.items.length === 0;
+  pv.items = [ev, ...pv.items.filter((a) => a.path !== ev.path)];
+  $("preview-toggle").hidden = false;
+  const tool = (ev.source && state.view.tools.get(ev.source)) || [...state.view.tools.values()].pop();
+  if (tool && !tool.node.querySelector(`.pv-link[data-path="${CSS.escape(ev.path)}"]`)) {
+    const b = el("button", "pv-link", "Preview"); b.type = "button"; b.dataset.path = ev.path;
+    b.setAttribute("aria-label", "Preview " + pvRel(ev.path));
+    b.addEventListener("click", (e) => { e.preventDefault(); setPreviewOpen(true); pvSelect(ev.path); });
+    tool.node.querySelector("summary").append(b);
+  }
+  if (first && state.live) setPreviewOpen(true);  // first artifact of the session arrived live
+  else if (first && localStorage.getItem("luma-preview") === "open") setPreviewOpen(true, false);
+  pvSelect(ev.path);
+}
+function pvSelect(path) {
+  const a = pv.items.find((x) => x.path === path);
+  if (!a) return;
+  pv.sel = path;
+  $("pv-list").replaceChildren(...pv.items.map((x) => {
+    const o = el("option", "", `${pvRel(x.path)} (${x.kind})`); o.value = x.path; o.selected = x.path === path; return o;
+  }));
+  $("pv-name").textContent = pvRel(a.path);
+  $("pv-name").title = a.path;
+  $("pv-reload").hidden = a.kind !== "html";
+  const body = $("pv-body");
+  const pngs = (a.pngs || []).map((p) => pvUrl(p, a.ts)).filter(Boolean);
+  pv.pages = pngs;
+  if (a.kind === "html") {
+    const f = document.createElement("iframe");
+    f.setAttribute("sandbox", "allow-scripts allow-forms allow-modals");
+    f.title = "Preview of " + pvRel(a.path);
+    f.src = pvUrl(a.path, a.ts);
+    body.replaceChildren(f);
+  } else if (a.kind === "png") {
+    const i = document.createElement("img"); i.src = pvUrl(a.path, a.ts); i.alt = pvRel(a.path);
+    body.replaceChildren(i);
+  } else if (!pngs.length) {
+    body.replaceChildren(el("p", "muted", "No pages rendered yet."));
+  } else {
+    body.replaceChildren(...pngs.map((src, n) => {
+      const label = (a.kind === "pptx" ? "Slide " : "Page ") + (n + 1);
+      const i = document.createElement("img"); i.src = src; i.alt = label; i.loading = "lazy";
+      if (a.kind !== "pptx") return i;
+      const b = el("button", "thumb"); b.type = "button"; b.setAttribute("aria-label", "Enlarge " + label);
+      b.append(i); b.addEventListener("click", () => pvZoom(n));
+      return b;
+    }));
+  }
+}
+function pvZoom(n) {
+  if (!pv.pages.length) return;
+  pv.zoom = (n + pv.pages.length) % pv.pages.length;
+  $("pv-zoom-img").src = pv.pages[pv.zoom];
+  $("pv-zoom-img").alt = "Slide " + (pv.zoom + 1);
+  $("pv-zoom-n").textContent = `${pv.zoom + 1} / ${pv.pages.length}`;
+  if (!$("pv-zoom").open) $("pv-zoom").showModal();
+}
+async function openPath(path, reveal = false) {
+  if (!state.current || !path) return;
+  try { await api("POST", `/sessions/${state.current.id}/open`, { path, reveal }); }
+  catch (e) { notice(`Could not open ${pvRel(path)}: ${e.message}`, "error"); }
+}
+
+function emailCard(ev) {
+  closeBlocks();
+  const c = el("div", "msg email-card");
+  c.setAttribute("role", "group"); c.setAttribute("aria-label", "Email draft");
+  c.append(el("p", "em-subj", ev.subject || "(no subject)"), el("div", "muted", "To: " + (ev.to || "")));
+  const body = el("div", "em-body");
+  body.innerHTML = DOMPurify.sanitize(ev.html || marked.parse(ev.body_md || ""));
+  const foot = el("div", "em-foot");
+  if (ev.words != null) foot.append(el("span", "muted", `${ev.words} words`));
+  for (const i of ev.issues || []) foot.append(el("span", "chip warn", typeof i === "string" ? i : (i.msg || i.message || JSON.stringify(i))));
+  const copy = el("button", "btn", "Copy"); copy.type = "button";
+  copy.addEventListener("click", async () => {
+    const text = ev.body_md || body.textContent;
+    const html = DOMPurify.sanitize(ev.html || marked.parse(text));
+    try {
+      if (window.ClipboardItem && navigator.clipboard.write) {
+        await navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([html], { type: "text/html" }),
+                                                             "text/plain": new Blob([text], { type: "text/plain" }) })]);
+      } else await navigator.clipboard.writeText(text);
+    } catch { await navigator.clipboard.writeText(text); }
+    copy.textContent = "Copied";
+    setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+  });
+  foot.append(copy);
+  if (ev.path) {
+    const o = el("button", "btn", "Open draft file"); o.type = "button";
+    o.addEventListener("click", () => openPath(ev.path));
+    foot.append(o);
+  }
+  c.append(body, foot);
+  append(c);
+}
+
+function bootPreview() {
+  $("preview-toggle").addEventListener("click", () => setPreviewOpen($("preview").hidden));
+  $("pv-close").addEventListener("click", () => { setPreviewOpen(false); $("preview-toggle").focus(); });
+  $("pv-list").addEventListener("change", (e) => pvSelect(e.target.value));
+  $("pv-open").addEventListener("click", () => openPath(pv.sel));
+  $("pv-reveal").addEventListener("click", () => openPath(pv.sel, true));
+  $("pv-reload").addEventListener("click", () => { const f = $("pv-body").querySelector("iframe"); if (f) f.src = f.src; });
+  $("pv-prev").addEventListener("click", () => pvZoom(pv.zoom - 1));
+  $("pv-next").addEventListener("click", () => pvZoom(pv.zoom + 1));
+  $("pv-zoom-close").addEventListener("click", () => $("pv-zoom").close());
+  $("pv-zoom").addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") { e.preventDefault(); pvZoom(pv.zoom - 1); }
+    if (e.key === "ArrowRight") { e.preventDefault(); pvZoom(pv.zoom + 1); }
+  });
+  $("pv-body").addEventListener("keydown", (e) => {
+    const t = [...$("pv-body").querySelectorAll("button.thumb")];
+    const i = t.indexOf(document.activeElement);
+    if (!t.length || (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "ArrowRight" && e.key !== "ArrowLeft")) return;
+    e.preventDefault();
+    const n = i < 0 ? 0 : Math.max(0, Math.min(t.length - 1, i + (e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1)));
+    t[n].focus(); t[n].scrollIntoView({ block: "nearest" });
+  });
 }
 
 // ---- session open / stream --------------------------------------------------
@@ -428,12 +578,13 @@ async function openSession(id) {
   if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
   showPanel(null);
   state.retry = 0; $("reconnect").hidden = true;
-  state.current = state.sessions.find((s) => s.id === id) || (await api("GET", `/sessions/${id}`));
+  state.current = await api("GET", `/sessions/${id}`);
   state.view = newView();
   state.live = false;
   state.next = 0;
   setRunning(state.current.status === "busy");
   transcript().replaceChildren($("empty"));
+  pvReset();
   $("empty").hidden = true;
   setPlan(null); setGauge(0); renderHeader(); renderSidebar();
   $("input").disabled = false; $("send").disabled = false;
@@ -664,7 +815,7 @@ function skillCard(sk) {
 
 async function endSession() {
   if (!state.current) return;
-  try { state.current = await api("POST", `/sessions/${state.current.id}/end`); renderHeader(); await refresh(); }
+  try { state.current = { ...(await api("POST", `/sessions/${state.current.id}/end`)), preview_base: state.current.preview_base }; renderHeader(); await refresh(); }
   catch (e) { notice(`Could not end: ${e.message}`, "error"); }
 }
 
@@ -680,6 +831,7 @@ function boot() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && state.running && !$("new-dialog").open) { e.preventDefault(); stop(); }
   });
+  bootPreview();
   $("new-btn").addEventListener("click", () => openNew());
   $("inbox-btn").addEventListener("click", () => { showPanel(state.panel === "inbox" ? null : "inbox"); $("sidebar").classList.remove("open"); });
   $("settings-btn").addEventListener("click", () => { showPanel(state.panel === "settings" ? null : "settings"); $("sidebar").classList.remove("open"); });

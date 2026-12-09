@@ -79,9 +79,21 @@ VENDOR_FILES = {"marked.min.js": "marked/lib/marked.umd.js", "purify.min.js": "d
                 "highlight.min.js": "@highlightjs/cdn-assets/highlight.min.js",
                 "hl-light.min.css": "@highlightjs/cdn-assets/styles/github.min.css",
                 "hl-dark.min.css": "@highlightjs/cdn-assets/styles/github-dark.min.css"}
-UI_HEADERS = {"Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob:; "
-              "connect-src 'self' ws://127.0.0.1:7788 ws://localhost:7788; frame-ancestors 'none'",
+UI_HEADERS = {"Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob: http://127.0.0.1:7789; "
+              "frame-src http://127.0.0.1:7789; connect-src 'self' ws://127.0.0.1:7788 ws://localhost:7788; frame-ancestors 'none'",
               "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache"}
+
+
+def preview_key(s) -> str:
+    """Per-session random 128-bit key for the gateway's /p/ preview route; created on first use and persisted."""
+    k = s.meta.get("preview_key")
+    if not k:
+        k = s.meta["preview_key"] = secrets.token_hex(16)
+        try:
+            s.save()
+        except (OSError, AttributeError):
+            pass
+    return k
 
 
 class Session:
@@ -106,6 +118,18 @@ class Session:
     @property
     def id(self) -> str:
         return self.meta["id"]
+
+    def preview_key(self) -> str:
+        return preview_key(self)
+
+    def project_path(self, rel: str) -> Path | None:
+        """Resolve rel (relative or absolute) strictly inside the project dir; None if it escapes or is missing."""
+        root = Path(self.meta["dir"]).resolve()
+        p = Path(rel)
+        p = (p if p.is_absolute() else root / p).resolve()
+        if p != root and root not in p.parents:
+            return None
+        return p if p.exists() else None
 
     def save(self) -> None:
         (self.dir / "meta.json").write_text(json.dumps(self.meta, indent=1))
@@ -482,7 +506,19 @@ class Daemon:
 
         @r.get("/sessions/{sid}")
         async def get_s(req):
-            return web.json_response(summary(sess(req)))
+            s = sess(req)
+            return web.json_response({**summary(s), "preview_base": f"http://{GW_HOST}:{GW_PORT}/p/{preview_key(s)}/"})
+
+        @r.post("/sessions/{sid}/open")
+        async def open_path(req):
+            s = sess(req)
+            b = await req.json()
+            p = s.project_path(str(b.get("path") or ""))
+            if p is None:
+                return web.json_response({"ok": False, "error": "path not in project"}, status=400)
+            argv = ["open", "-R", str(p)] if b.get("reveal") else ["open", str(p)]
+            r = await asyncio.to_thread(subprocess.run, argv, check=False, capture_output=True)
+            return web.json_response({"ok": r.returncode == 0})
 
         @r.post("/sessions/{sid}/prompt")
         async def prompt(req):

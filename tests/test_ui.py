@@ -108,3 +108,21 @@ def test_cancel_reaches_acp(tmp_path):
     status, body = run(d, fn)
     assert status == 200 and body == {"cancelled": True}
     assert sent == [("session/cancel", {"sessionId": "acp-1"})]
+
+
+def test_ui_csp_allows_preview_origin():
+    from lumacode.daemon import UI_HEADERS
+    csp = UI_HEADERS["Content-Security-Policy"]
+    assert "img-src 'self' data: blob: http://127.0.0.1:7789" in csp
+    assert "frame-src http://127.0.0.1:7789" in csp
+
+
+def test_preview_ui_wiring():
+    from pathlib import Path
+    ui = Path(__file__).resolve().parent.parent / "ui"
+    js, html = (ui / "app.js").read_text(), (ui / "index.html").read_text()
+    assert 'case "artifact"' in js and 'case "email"' in js
+    assert '"allow-scripts allow-forms allow-modals"' in js and "allow-same-origin" not in js
+    assert "DOMPurify.sanitize" in js and "ClipboardItem" in js and "luma-preview" in js
+    for i in ("preview", "pv-open", "pv-reveal", "pv-close", "preview-toggle"):
+        assert f'id="{i}"' in html
