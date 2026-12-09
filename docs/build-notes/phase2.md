@@ -20,3 +20,10 @@
 - Context: contextWindowSize 131072, model.chatCompression.contextPercentageThreshold 0.85 and context.autoCompactThreshold 0.85 (a real 0.29.7 key, chunk-5SVIGVPR) (daemon.py).
 - Picker: lh/kinds.py uses judge.py's /v1/judgments shape. POST /sessions takes `request` (falls back to `title`). An explicit kind wins. A `kind` event is written at create. Unit test added. 105 pytest pass.
 - Unfinished (out of budget): no live runs. Still to do: tool-list check, plan event, live check of the settings, 9-sample picker accuracy, first-request tokens per kind. The CLI must be run through the README's command, not `lh` on PATH.
+
+## 2c MCP tools (worker, 2026-12-09, partial)
+- Server is fine: Qwen debug log (QWEN_DEBUG_LOG_FILE=1) shows `SessionMcpView[.../luma] applied 2 tools (filtered to 2 registered)`.
+- Cause 1 (fixed): the server lived only in settings `mcpServers` while ACP `session/new` passed `mcpServers: []`; the tools never reached a request. daemon.py now passes `{"type":"http","name":"luma","url":".../s/{sid}/mcp","headers":[]}` in session/new. Live session 1209-a4e530: model_call 2 tools include mcp__luma__update_plan and mcp__luma__remember.
+- Cause 2 (open): discovery is async, so the FIRST model_call (6,937 prompt tokens, write) still lacks them; the model wrote a file instead, so no `plan` event yet. Next fix: set an asyncio.Event when /mcp serves tools/list for the sid and await it (about 10 s timeout) before the first session/prompt; add a test.
+- Also open: picker accuracy (9 samples), build/research first-request tokens, and port 7789 is still in use for a few seconds after `daemon stop`.
+- pytest: 105 passed (no new test yet).

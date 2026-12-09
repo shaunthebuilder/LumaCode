@@ -186,7 +186,8 @@ class Session:
         await self.acp.start(self._argv(), self.meta["dir"], env, str(self.dir / "qwen.stderr.log"))
         init = await self.acp.request("initialize", {"protocolVersion": 1, "clientCapabilities": {
             "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}, timeout=120)
-        res = await self.acp.request("session/new", {"cwd": self.meta["dir"], "mcpServers": []}, timeout=180)
+        res = await self.acp.request("session/new", {"cwd": self.meta["dir"], "mcpServers": [
+            {"type": "http", "name": mcp_http.MCP_NAME, "url": f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/mcp", "headers": []}]}, timeout=180)
         self.acp_sid = res["sessionId"]
         self.meta.setdefault("acp_sessions", []).append({"id": self.acp_sid, "started": now()})
         self.meta["status"] = "active"
