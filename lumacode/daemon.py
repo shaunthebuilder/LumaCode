@@ -143,6 +143,8 @@ class Session:
                                                "trust": True, "alwaysLoadTools": True, "timeout": 30000}}
         (qh / "system.md").write_text(mcp_http.render_prompt(kind))
         skills.place(qh, kind)
+        # only skills LumaCode placed (user level); skip Qwen Code's bundled, project and extension skills
+        s["skills"] = {"disabledLevels": ["project", "extension", "bundled"]}
         s["memory"] = {"enableManagedAutoMemory": False, "enableManagedAutoDream": False, "enableAutoSkill": False}
         (qh / "settings.json").write_text(json.dumps(s, indent=1))
         # frozen per session: profile, then project card, then task state
@@ -617,8 +619,16 @@ def main() -> None:
     ensure_profile()
     d = Daemon()
     d.load()
-    (DATA / "lumad.pid").write_text(str(os.getpid()))
-    web.run_app(d.with_gateway(d.app()), host=HOST, port=PORT, print=lambda *_: log.info("lumad listening on %s:%s", HOST, PORT))
+    pidf = DATA / "lumad.pid"
+    pidf.write_text(str(os.getpid()))
+    try:
+        web.run_app(d.with_gateway(d.app()), host=HOST, port=PORT, print=lambda *_: log.info("lumad listening on %s:%s", HOST, PORT))
+    finally:
+        try:
+            if pidf.read_text().strip() == str(os.getpid()):
+                pidf.unlink()
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

@@ -77,6 +77,12 @@ def daemon(action: str) -> None:
         if up():
             return print("already running")
         DATA.mkdir(parents=True, exist_ok=True)
+        pidf = DATA / "lumad.pid"
+        if pidf.exists() and not _alive(_read_pid(pidf)):
+            pidf.unlink(missing_ok=True)  # stale: process is gone
+        busy = wait_ports_free()
+        if busy:
+            sys.exit(f"port {HOST}:{busy} is still in use; is another lumad running?")
         logf = open(DATA / "lumad.log", "ab")
         subprocess.Popen([str(PYTHON), "-m", "lumacode.daemon"], cwd=str(HARNESS), stdout=logf, stderr=logf,
                          start_new_session=True, env=dict(os.environ, PYTHONPATH=str(HARNESS)))
@@ -86,17 +92,73 @@ def daemon(action: str) -> None:
             time.sleep(0.2)
         sys.exit(f"did not start; see {DATA / 'lumad.log'}")
     elif action == "stop":
-        if not up():
+        pidf = DATA / "lumad.pid"
+        pid = _read_pid(pidf)
+        if up():
+            try:
+                call("POST", "/shutdown", {})
+            except Exception:
+                pass
+        elif not _alive(pid):
+            pidf.unlink(missing_ok=True)
             return print("not running")
-        call("POST", "/shutdown", {})
-        for _ in range(50):
-            if not up():
-                return print("stopped")
-            time.sleep(0.2)
-        pid = int((DATA / "lumad.pid").read_text())
-        os.kill(pid, signal.SIGKILL)
-        print("killed")
+        print(stop_pid(pid, pidf))
 
+
+def _read_pid(pidf: Path) -> int | None:
+    try:
+        return int(pidf.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def stop_pid(pid: int | None, pidf: Path, wait: float = 10.0) -> str:
+    """Wait for pid to exit (SIGKILL after `wait` s) and remove the pid file."""
+    end = time.time() + wait
+    while _alive(pid) and time.time() < end:
+        time.sleep(0.1)
+    msg = "stopped"
+    if _alive(pid):
+        os.kill(pid, signal.SIGKILL)
+        while _alive(pid) and time.time() < end + 2:
+            time.sleep(0.05)
+        msg = "killed"
+    pidf.unlink(missing_ok=True)
+    return msg
+
+
+def port_busy(port: int) -> bool:
+    import socket
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((HOST, port))
+        except OSError:
+            return True
+    return False
+
+
+def wait_ports_free(wait: float = 5.0) -> int | None:
+    """Return the first port still bound after `wait` s, or None when all are free."""
+    from .gateway import GW_PORT
+    end = time.time() + wait
+    while True:
+        busy = next((p for p in (PORT, GW_PORT) if port_busy(p)), None)
+        if busy is None or time.time() >= end:
+            return busy
+        time.sleep(0.2)
 
 def fmt(ev: dict) -> str | None:
     t = ev["type"]

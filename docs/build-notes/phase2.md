@@ -55,3 +55,17 @@
 - Live (session 1209-6e48a7): after `luma skills install my-voice` and `luma skills enable my-voice --kinds write`, a new write session listed my-voice among its skills. First request: 7,408 prompt tokens (7,167 before; the skill's description adds about 240).
 - Found: sessions also list 13 skills bundled with Qwen Code (agent-delegation, autofix-pr, batch, loop and others), several of which need tools LumaCode turns off. Next step hides them.
 - Found: a restart fails with EADDRINUSE on 7789 when the old daemon is still exiting; `luma daemon stop` should wait for the process to end.
+
+## 2d follow-up
+
+- Per-session settings now set `skills.disabledLevels = ["project", "extension", "bundled"]` (`lumacode/daemon.py`, `Session._qwen_home`), so a session sees only skills LumaCode placed in `<QWEN_HOME>/skills` (the "user" level). Qwen Code's 13 bundled skills no longer appear.
+- `luma daemon stop` waits up to 10 s for the process to exit, then SIGKILLs, and removes `lumad.pid`. `luma daemon start` drops a stale pid file, waits up to 5 s for 7788/7789 to free, else exits with one line naming the port. The daemon removes its own pid file when `run_app` exits or fails (`lumacode/cli.py`, `lumacode/daemon.py`). Stop then start back to back worked 3 times.
+- Tests: `tests/test_daemon_lifecycle.py` (4 new), 126 pass.
+
+Live check, each asked "Which skills can you use? Names only.":
+
+| Kind | First-request prompt tokens | Skills named |
+|---|---|---|
+| write | 5,786 (was 7,408) | my-voice |
+| build | 5,804 | none |
+| research | 4,011 | none |
