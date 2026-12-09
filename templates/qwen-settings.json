@@ -1,0 +1,20 @@
+{
+  "security": { "auth": { "selectedType": "openai" } },
+  "model": { "name": "qwen4-35b-a3b" },
+  "modelProviders": {
+    "openai": [
+      {
+        "id": "qwen4-35b-a3b",
+        "name": "Qwen4 35B-A3B (Splash)",
+        "envKey": "SPLASH_DUMMY_KEY",
+        "baseUrl": "http://127.0.0.1:8002/v1"
+      }
+    ]
+  },
+  "env": { "SPLASH_DUMMY_KEY": "sk-local" },
+  "general": { "enableAutoUpdate": false },
+  "privacy": {
+    "usageStatisticsEnabled": false
+  },
+  "$version": 4
+}

@@ -1,0 +1,40 @@
+# Permission gateway policy for lumad. The core hard denies live in lumacode/policy.py;
+# this file extends them. Lists here can add denies, never remove the built-in ones.
+
+[judge]
+url = "http://127.0.0.1:8002/v1/judgments"
+model = "qwen4-35b-a3b"
+allow_threshold = 0.90   # P(allow) must clear this, else the action is parked
+timeout_s = 30
+
+[paths]
+# Credential paths: any read or write is denied (~ is expanded).
+credential = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.config/gh", "~/.netrc", "~/.docker/config.json",
+              "~/Library/Keychains", "~/.kube", "~/.npmrc", "~/.pypirc", "~/.git-credentials",
+              "~/.claude", "~/.codex"]
+credential_globs = ["*.pem", "*.key", "*.p12", "id_rsa*", "id_ed25519*"]
+# Persistence locations: writes are denied.
+persistence = ["~/Library/LaunchAgents", "/Library/LaunchAgents", "/Library/LaunchDaemons",
+               "~/.zshrc", "~/.zshenv", "~/.zprofile", "~/.zlogin", "~/.bashrc", "~/.bash_profile",
+               "~/.profile", "~/.config/fish", "~/Library/Preferences"]
+# Writes to these relative names are denied anywhere, the project included.
+protected_names = [".git/hooks", ".git/config", ".luma/state.md", ".luma/project.md"]
+
+[commands]
+# Admin and system-control tools (exact program names, matched after unwrapping).
+deny = ["sudo", "su", "doas", "dscl", "launchctl", "systemsetup", "dseditgroup", "security",
+        "csrutil", "spctl", "chflags", "crontab", "osascript", "pmset", "networksetup"]
+deny_prefix = ["Privileges"]
+read_only = ["ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "printf", "which", "file",
+             "stat", "du", "df", "date", "whoami", "uname", "sort", "uniq", "cut", "tr", "diff", "less",
+             "tree", "basename", "dirname", "realpath", "true", "false", "test", "[", "jq",
+             "type", "id", "hostname", "sw_vers", "cmp", "md5", "shasum", "column", "nl", "seq", "sleep"]
+# Write inside the project only; a target outside goes to the judge (deletes outside are denied).
+local_write = ["mkdir", "touch", "cp", "mv", "ln", "tee", "chmod", "truncate", "install", "rmdir", "rm", "unlink"]
+git_read = ["status", "log", "diff", "show", "branch", "rev-parse", "ls-files", "blame", "tag", "describe"]
+git_local = ["add", "commit", "init", "checkout", "switch", "restore", "stash", "mv", "rm", "reset",
+             "merge", "rebase", "clean", "worktree"]
+
+[network]
+# Hosts the sandbox lets the Qwen Code process reach (srt proxy allow-list).
+allowed_domains = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "github.com"]

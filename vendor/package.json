@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.83",
+    "@qwen-code/qwen-code": "0.29.7"
+  }
+}

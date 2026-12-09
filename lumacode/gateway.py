@@ -1,0 +1,418 @@
+"""Model gateway on 127.0.0.1:7789: per-session proxy to Splash with focus card and telemetry.
+
+Qwen Code's baseUrl is http://127.0.0.1:7789/s/<sid>/v1. Agent-loop calls (those with `tools`)
+get the focus card appended as a final user message; tool-less utility calls pass untouched.
+Every streamed delta goes through Gateway.on_delta, the hook where 2b's guards will sit.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import heapq
+import itertools
+import json
+import logging
+import re
+import time
+import zlib
+
+import aiohttp
+from aiohttp import web
+
+from .focus import _clip, est_tokens
+
+log = logging.getLogger("lumad.gateway")
+
+UPSTREAM = "http://127.0.0.1:8002/v1"
+GW_HOST, GW_PORT = "127.0.0.1", 7789
+CONTEXT_K = 72
+CARD_HEAD = "[Harness reminder, not a new request]"
+CARD_MAX = 120
+RULES = ["No em dashes in prose.", "Stay inside the project folder; verify with a tool before saying done."]
+
+FORWARD, HOLD, ABORT = "forward", "hold", "abort"
+
+# 2a-ii: two concurrent 200-token generations took 4.28 s vs 4.25 s serial (2026-12-09), so one in flight.
+GATE_SLOTS = 1
+BACKOFF = [2, 4, 8, 16]
+BACKOFF_CAP, BACKOFF_TOTAL = 30, 600
+RETRY_STATUS = {502, 503}
+LOOP_MSG = ("[Harness] Your reply started repeating itself. Stop deliberating, pick the most "
+            "promising option and act.")
+EMPTY_MSG = "[Harness] You ended without an answer or a tool call. Continue the task."
+TEXT_TOOL_MSG = "[Harness] Call tools through the tool interface, not as text."
+MAX_TRIPS, HOLD_CHARS = 2, 300
+_TEXT_TOOL = re.compile(r'<tool_call>|\{\s*"name"\s*:[^{}]*?"arguments"', re.S)
+
+
+def looping(text: str) -> bool:
+    """Stream guard test: a 64-char window seen 4+ times in the last 6,000 chars (sampled every
+    32), or zlib ratio of the last 4,000 chars under 0.15."""
+    tail = text[-6000:]
+    seen: dict[str, int] = {}
+    for i in range(0, len(tail) - 63, 32):
+        w = tail[i:i + 64]
+        seen[w] = seen.get(w, 0) + 1
+        if seen[w] >= 4:
+            return True
+    last = text[-4000:].encode()
+    return len(last) >= 1000 and len(zlib.compress(last)) / len(last) < 0.15
+
+
+def backoff_delays():
+    """2, 4, 8, 16, then 30 s until 10 min of waiting."""
+    total, i = 0, 0
+    while True:
+        d = BACKOFF[i] if i < len(BACKOFF) else BACKOFF_CAP
+        if total + d > BACKOFF_TOTAL:
+            return
+        total += d
+        i += 1
+        yield d
+
+
+class Gate:
+    """Upstream slots; lower priority number first (0 interactive, 1 background), FIFO within."""
+
+    def __init__(self, slots: int = GATE_SLOTS):
+        self.slots, self.busy = slots, 0
+        self.q: list = []
+        self.seq = itertools.count()
+
+    async def acquire(self, prio: int = 0) -> None:
+        if self.busy < self.slots and not self.q:
+            self.busy += 1
+            return
+        fut = asyncio.get_running_loop().create_future()
+        heapq.heappush(self.q, (prio, next(self.seq), fut))
+        try:
+            await fut
+        except asyncio.CancelledError:
+            if fut.done() and not fut.cancelled():
+                self.release()
+            else:
+                self.q = [e for e in self.q if e[2] is not fut]
+                heapq.heapify(self.q)
+            raise
+
+    def release(self) -> None:
+        while self.q:
+            _, _, fut = heapq.heappop(self.q)
+            if not fut.done():
+                fut.set_result(None)  # slot handed over; busy unchanged
+                return
+        self.busy -= 1
+
+
+def build_card(goal: str, now: str, calls: int, used_tokens: int, rules: list[str] | None = None) -> str:
+    rules = (rules or RULES)[:3]
+    glen, nlen = 160, 100
+    while True:
+        card = (f"{CARD_HEAD}\nGoal: {_clip(goal, glen) or 'the user request'}\n"
+                f"Now: {_clip(now, nlen) or 'the latest user message'}\n"
+                "Rules: " + " ".join(rules) + "\n"
+                f"Budget: call {calls} this turn, context {used_tokens // 1000}K of {CONTEXT_K}K")
+        if est_tokens(card) < CARD_MAX or glen <= 30:
+            return card
+        glen, nlen = glen - 20, max(30, nlen - 10)
+
+
+def prepare_request(body: dict, card: str | None, effort: str | None = None) -> dict:
+    """Return a new request dict; never mutates `body` or its messages list."""
+    out = dict(body)
+    if not body.get("tools"):
+        return out
+    if card:
+        out["messages"] = list(body.get("messages") or []) + [{"role": "user", "content": card}]
+    out["parallel_tool_calls"] = False
+    if out.get("stream"):
+        so = dict(body.get("stream_options") or {})
+        so["include_usage"] = True
+        out["stream_options"] = so
+    if effort and "reasoning_effort" not in body:
+        out["reasoning_effort"] = effort
+    return out
+
+
+class CallStats:
+    def __init__(self):
+        self.t0 = time.monotonic()
+        self.t_first: float | None = None
+        self.usage: dict = {}
+
+    def feed(self, obj: dict) -> None:
+        if obj.get("usage"):
+            self.usage = obj["usage"]
+        for ch in obj.get("choices") or []:
+            d = ch.get("delta") or ch.get("message") or {}
+            if self.t_first is None and (d.get("content") or d.get("reasoning_content") or d.get("tool_calls")):
+                self.t_first = time.monotonic()
+
+    def result(self, focus_tokens: int = 0, retries: int = 0) -> dict:
+        end = time.monotonic()
+        u = self.usage
+        comp = u.get("completion_tokens", 0) or 0
+        ttft = (self.t_first or end) - self.t0
+        dec = end - (self.t_first or end)
+        return {"prompt_tokens": u.get("prompt_tokens", 0) or 0,
+                "cached_tokens": (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0,
+                "completion_tokens": comp,
+                "reasoning_tokens": (u.get("completion_tokens_details") or {}).get("reasoning_tokens", 0) or 0,
+                "ttft_s": round(ttft, 2), "decode_tok_s": round(comp / dec, 1) if dec > 0 else 0.0,
+                "total_s": round(end - self.t0, 2), "retries": retries, "focus_tokens": focus_tokens}
+
+
+def parse_sse(lines) -> CallStats:
+    """Feed SSE lines (str) into a CallStats; used by tests on recorded streams."""
+    st = CallStats()
+    for ln in lines:
+        ln = ln.strip()
+        if ln.startswith("data:") and ln[5:].strip() != "[DONE]":
+            try:
+                st.feed(json.loads(ln[5:]))
+            except ValueError:
+                pass
+    return st
+
+
+class Gateway:
+    def __init__(self, daemon, upstream: str = UPSTREAM):
+        self.d = daemon
+        self.upstream = upstream
+        self.http: aiohttp.ClientSession | None = None
+        self.runner: web.AppRunner | None = None
+        self.gate = Gate()
+        self.sleep = asyncio.sleep
+
+    def on_delta(self, sess, obj: dict, state: dict) -> str:
+        """Sees each parsed delta before it is forwarded: stream guard, empty stop, text tool call.
+        On ABORT, state["retry"] holds the user message for the next attempt."""
+        req = state["req"]
+        act = HOLD if state.get("holding") else FORWARD
+        for ch in obj.get("choices") or []:
+            d = ch.get("delta") or {}
+            if d.get("tool_calls"):
+                state["tool"] = True
+                state["holding"] = False
+                act = FORWARD
+            for key in ("reasoning_content", "content"):
+                t = d.get(key)
+                if not t:
+                    continue
+                buf = state.setdefault(key, "") + t
+                state[key] = buf
+                mark = state.get(key + "_chk", 0)
+                if len(buf) - mark >= 1000:
+                    state[key + "_chk"] = len(buf)
+                    if looping(buf) and req["trips"] < MAX_TRIPS:
+                        req["trips"] += 1
+                        state["retry"], state["why"] = LOOP_MSG, "stream_guard"
+                        return ABORT
+                    if looping(buf):
+                        state["why"] = "stream_guard_limit"
+                        return ABORT
+            c = state.get("content", "")
+            if c and req["tools"] and not state.get("hold_started") and not state.get("tool"):
+                state["hold_started"] = state["holding"] = True
+            if state.get("holding") and not state.get("tool"):
+                if _TEXT_TOOL.search(c[:HOLD_CHARS]):
+                    state["text_tool"] = True
+                elif len(c) >= HOLD_CHARS:
+                    state["holding"] = False
+                    act = FORWARD
+            fr = ch.get("finish_reason")
+            if fr:
+                if state.get("text_tool") and not state.get("tool") and not req["text"]:
+                    req["text"] = True
+                    state["retry"], state["why"] = TEXT_TOOL_MSG, "text_tool_call"
+                    return ABORT
+                if (fr == "stop" and req["tools"] and not c.strip() and not state.get("tool")
+                        and not req["empty"]):
+                    req["empty"] = True
+                    state["retry"], state["why"] = EMPTY_MSG, "empty_stop"
+                    return ABORT
+                state["holding"] = False
+        return HOLD if state.get("holding") else FORWARD
+
+    async def mcp(self, req):
+        from . import mcp_http
+        s = self._sess(req)
+        try:
+            msg = await req.json()
+        except Exception:
+            return web.json_response({"jsonrpc": "2.0", "id": None,
+                                      "error": {"code": -32700, "message": "parse error"}}, status=400)
+        if isinstance(msg, list):
+            out = [r for r in [await mcp_http.handle(s, m) for m in msg if isinstance(m, dict)] if r]
+            return web.json_response(out) if out else web.Response(status=202)
+        if not isinstance(msg, dict):
+            return web.json_response({"jsonrpc": "2.0", "id": None,
+                                      "error": {"code": -32600, "message": "invalid request"}}, status=400)
+        r = await mcp_http.handle(s, msg)
+        return web.json_response(r) if r else web.Response(status=202)
+
+    async def mcp_get(self, req):
+        self._sess(req)
+        return web.Response(status=405, headers={"Allow": "POST"})
+
+    def _sess(self, req):
+        s = self.d.sessions.get(req.match_info["sid"])
+        if not s:
+            raise web.HTTPNotFound(text="no such session")
+        return s
+
+    def _client(self) -> aiohttp.ClientSession:
+        if self.http is None or self.http.closed:
+            self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10))
+        return self.http
+
+    async def models(self, req):
+        self._sess(req)
+        async with self._client().get(self.upstream + "/models") as r:
+            return web.Response(body=await r.read(), status=r.status, content_type="application/json")
+
+    async def _open(self, s, out: dict):
+        """POST upstream; before the first byte, back off on refusal, 502/503 or timeout.
+        Returns the response, or None after 10 minutes."""
+        delays = backoff_delays()
+        attempt = 0
+        while True:
+            err = None
+            try:
+                up = await self._client().post(self.upstream + "/chat/completions", json=out)
+                if up.status not in RETRY_STATUS:
+                    return up
+                err = f"HTTP {up.status}"
+                up.release()
+            except (aiohttp.ClientConnectionError, asyncio.TimeoutError) as e:
+                err = type(e).__name__
+            d = next(delays, None)
+            if d is None:
+                return None
+            attempt += 1
+            await s.emit("model_wait", {"attempt": attempt, "wait_s": d, "error": err})
+            await self.sleep(d)
+
+    async def chat(self, req):
+        s = self._sess(req)
+        body = await req.json()
+        card = None
+        if body.get("tools"):
+            s.last_tool_names = [(x.get("function") or {}).get("name") for x in body["tools"]]
+            s.calls_this_turn = getattr(s, "calls_this_turn", 0) + 1
+            card = s.gateway_card() if hasattr(s, "gateway_card") else None
+        out = prepare_request(body, card, s.meta.get("reasoning_effort", "medium") if body.get("tools") else None)
+        prio = int(s.meta.get("priority", 0) or 0)
+        await self.gate.acquire(prio)
+        try:
+            return await self._chat(req, s, out, card)
+        finally:
+            self.gate.release()
+
+    async def _chat(self, req, s, out: dict, card):
+        st = CallStats()
+        up = await self._open(s, out)
+        if up is None:
+            await self._record(s, st, card)
+            return web.json_response({"error": {"message": "model server unavailable"}}, status=503)
+        if not out.get("stream") or up.status != 200:
+            async with up:
+                data = await up.read()
+            try:
+                st.feed(json.loads(data))
+            except ValueError:
+                pass
+            await self._record(s, st, card)
+            return web.Response(body=data, status=up.status, content_type=up.content_type)
+        resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream",
+                                                       "Cache-Control": "no-cache"})
+        await resp.prepare(req)
+        rq = {"trips": 0, "empty": False, "text": False, "tools": bool(out.get("tools"))}
+        retries = 0
+        while True:
+            state: dict = {"req": rq}
+            held: list[bytes] = []
+            aborted = False
+            async with up:
+                buf = b""
+                async for chunk in up.content.iter_any():
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        txt = line.decode("utf-8", "replace").strip()
+                        act = HOLD if held else FORWARD
+                        if txt.startswith("data:") and txt[5:].strip() != "[DONE]":
+                            try:
+                                obj = json.loads(txt[5:])
+                            except ValueError:
+                                obj = None
+                            if obj is not None:
+                                st.feed(obj)
+                                act = self.on_delta(s, obj, state)
+                        if act == ABORT:
+                            aborted = True
+                            break
+                        if act == HOLD:
+                            held.append(line + b"\n")
+                            continue
+                        for h in held:
+                            await resp.write(h)
+                        held = []
+                        await resp.write(line + b"\n")
+                    if aborted:
+                        break
+                if not aborted:
+                    for h in held:
+                        await resp.write(h)
+                    if buf:
+                        await resp.write(buf)
+            if not aborted:
+                break
+            why = state.get("why")
+            await s.emit("stream_guard" if why.startswith("stream_guard") else "model_retry",
+                         {"reason": why, "retry": bool(state.get("retry"))})
+            nxt = None
+            if state.get("retry"):
+                out = dict(out, messages=list(out.get("messages") or []) +
+                           [{"role": "user", "content": state["retry"]}])
+                nxt = await self._open(s, out)
+                if nxt is not None and nxt.status != 200:
+                    nxt.release()
+                    nxt = None
+            if nxt is None:
+                stop = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+                await resp.write(b"data: " + json.dumps(stop).encode() + b"\n\ndata: [DONE]\n\n")
+                break
+            retries += 1
+            up = nxt
+        await resp.write_eof()
+        await self._record(s, st, card, retries)
+        return resp
+
+    async def _record(self, s, st: CallStats, card: str | None, retries: int = 0) -> None:
+        res = st.result(est_tokens(card) if card else 0, retries)
+        if card and getattr(s, "last_tool_names", None):
+            res["tools"] = s.last_tool_names
+        if res["prompt_tokens"]:
+            s.used_tokens = res["prompt_tokens"] + res["completion_tokens"]
+        await s.emit("model_call", res)
+
+    def app(self) -> web.Application:
+        app = web.Application(client_max_size=64 * 1024 * 1024)
+        app.router.add_post("/s/{sid}/v1/chat/completions", self.chat)
+        app.router.add_get("/s/{sid}/v1/models", self.models)
+        app.router.add_post("/s/{sid}/mcp", self.mcp)
+        app.router.add_get("/s/{sid}/mcp", self.mcp_get)
+        return app
+
+    async def start(self, host: str = GW_HOST, port: int = GW_PORT) -> None:
+        self.runner = web.AppRunner(self.app())
+        await self.runner.setup()
+        await web.TCPSite(self.runner, host, port).start()
+        log.info("gateway listening on %s:%s", host, port)
+
+    async def stop(self) -> None:
+        if self.http:
+            await self.http.close()
+        if self.runner:
+            await self.runner.cleanup()

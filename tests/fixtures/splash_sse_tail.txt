@@ -1,0 +1,6 @@
+data: {"id":"chatcmpl-17f8e53a88f4a1ce30af5334258b082e","object":"chat.completion.chunk","created":1796827707,"model":"qwen4-35b-a3b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"timings":{"prompt_n":34,"prompt_ms":106.762,"prompt_per_second":318.4653715741556,"predicted_n":52,"predicted_ms":365.434,"predicted_per_second":139.56008472118083,"cache_n":0,"draft_n":82,"draft_n_accepted":39}}
+
+data: {"id":"chatcmpl-17f8e53a88f4a1ce30af5334258b082e","object":"chat.completion.chunk","created":1796827707,"model":"qwen4-35b-a3b","choices":[],"usage":{"prompt_tokens":34,"completion_tokens":52,"total_tokens":86,"prompt_tokens_details":{"cached_tokens":0,"prefix_tokens":0,"state_source":null,"lost_state":false,"reuse_end":"nothing_matched","reuse_end_tokens":0},"completion_tokens_details":{"reasoning_tokens":29}},"metrics":{"prefill":{"tokens":34},"decode":{"tokens":51},"request_latency":{"start_to_first_token_ms":106.762,"first_token_to_done_ms":365.434,"wall_ms":472.559,"ttft_ms":107.125,"queue_to_start_ms":0.36299999999999955,"stream_tokens_per_second":139.56008472118083},"cache":{"status":"miss","matched_tokens":0,"deduplicated_tokens":0,"lane":0},"speculation":{"drafted_tokens":82,"accepted_draft_tokens":39,"cycles":12}}}
+
+data: [DONE]
+

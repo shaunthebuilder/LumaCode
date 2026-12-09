@@ -1,0 +1,565 @@
+"""lumad: the harness daemon. HTTP + WebSocket API on 127.0.0.1:7788.
+
+Each session is a project folder plus one Qwen Code ACP subprocess. The daemon is
+the ACP client and answers every session/request_permission through the gateway.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+
+import signal
+import secrets
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+from aiohttp import WSMsgType, web
+
+from . import memory
+from .acp import AcpClient
+from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
+                     QWEN_SH, SESSIONS, SRT)
+from .focus import focus_card
+from . import kinds, mcp_http
+CONTEXT_WINDOW = 131072  # the model's real limit
+COMPACT_AT = 0.85
+from .gateway import GW_HOST, GW_PORT, Gateway, build_card
+from .judge import judge
+from .policy import Ctx, Decision, decide_tool, load_policy
+
+log = logging.getLogger("lumad")
+MAX_TURNS = 50
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+# ---- audit and approvals ----------------------------------------------------
+def audit(rec: dict) -> None:
+    AUDIT.parent.mkdir(parents=True, exist_ok=True)
+    new = not AUDIT.exists()
+    with open(AUDIT, "a") as f:
+        f.write(json.dumps({"ts": now(), **rec}) + "\n")
+    if new:  # append-only from here on (user flag, no admin needed)
+        subprocess.run(["chflags", "uappnd", str(AUDIT)], check=False)
+
+
+def approvals_state() -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    if APPROVALS.exists():
+        for l in APPROVALS.read_text().splitlines():
+            try:
+                r = json.loads(l)
+            except json.JSONDecodeError:
+                continue
+            out.setdefault(r["id"], {}).update(r)
+    return out
+
+
+def approvals_append(rec: dict) -> None:
+    with open(APPROVALS, "a") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def notify(title: str, body: str) -> None:
+    """Phase 4 will send ntfy with signed Approve/Deny; for now it only logs."""
+    log.warning("NOTIFY %s: %s", title, body)
+
+
+# ---- sessions ---------------------------------------------------------------
+class Session:
+    def __init__(self, daemon: "Daemon", meta: dict):
+        self.d = daemon
+        self.meta = meta
+        self.dir = SESSIONS / meta["id"]
+        self.events = self.dir / "events.jsonl"
+        self.acp: AcpClient | None = None
+        self.acp_sid: str | None = None
+        self.queue: asyncio.Queue = asyncio.Queue()
+        self.worker: asyncio.Task | None = None
+        self.subscribers: set[web.WebSocketResponse] = set()
+        self.tools: dict[str, dict] = {}
+        self.last_request = meta.get("last_request", "")
+        self.used_tokens = 0
+        self.ctx = Ctx(meta["dir"], daemon.policy)
+        self.busy = False
+
+    @property
+    def id(self) -> str:
+        return self.meta["id"]
+
+    def save(self) -> None:
+        (self.dir / "meta.json").write_text(json.dumps(self.meta, indent=1))
+
+    def nevents(self) -> int:
+        return sum(1 for _ in open(self.events)) if self.events.exists() else 0
+
+    async def emit(self, kind: str, data: dict) -> None:
+        ev = {"ts": now(), "type": kind, **data}
+        with open(self.events, "a") as f:
+            f.write(json.dumps(ev) + "\n")
+        dead = []
+        for ws in self.subscribers:
+            try:
+                await ws.send_json(ev)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.subscribers.discard(ws)
+
+    # -- ACP lifecycle
+    def _qwen_home(self) -> Path:
+        qh = self.dir / "qwen-home"
+        qh.mkdir(exist_ok=True)
+        s = json.loads(QWEN_HOME_TEMPLATE.read_text())
+        s.setdefault("tools", {})["approvalMode"] = "default"
+        # Seatbelt (srt) refuses posix_openpt, so run shell commands without a PTY
+        s["tools"]["shell"] = {"enableInteractiveShell": False}
+        # no blocking ask tool: the agent asks in its reply instead (v2 key for excludeTools)
+        ex = s["tools"].setdefault("exclude", [])
+        if "ask_user_question" not in ex:
+            ex.append("ask_user_question")
+        s.setdefault("context", {})["fileName"] = CONTEXT_FILE
+        for mp in s.get("modelProviders", {}).get("openai", []):
+            mp["baseUrl"] = f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/v1"
+        kind = self.meta.get("kind", "build")
+        # per-kind allow-list: only these built-ins exist (no tool_search/tool_call, so nothing is deferred)
+        s["tools"]["core"] = mcp_http.core(kind)
+        s["tools"]["exclude"] = mcp_http.excluded(kind)
+        s["model"]["skipStartupContext"] = True
+        for mp in s.get("modelProviders", {}).get("openai", []):
+            mp.setdefault("generationConfig", {})["contextWindowSize"] = CONTEXT_WINDOW
+        # Qwen's own summary is a last resort: compact only near 0.85 of the real window
+        s["model"]["chatCompression"] = {"contextPercentageThreshold": COMPACT_AT}
+        s.setdefault("context", {})["autoCompactThreshold"] = COMPACT_AT
+        s["mcpServers"] = {mcp_http.MCP_NAME: {"httpUrl": f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/mcp",
+                                               "trust": True, "alwaysLoadTools": True, "timeout": 30000}}
+        (qh / "system.md").write_text(mcp_http.render_prompt(kind))
+        s["memory"] = {"enableManagedAutoMemory": False, "enableManagedAutoDream": False, "enableAutoSkill": False}
+        (qh / "settings.json").write_text(json.dumps(s, indent=1))
+        # frozen per session: profile, then project card, then task state
+        (qh / CONTEXT_FILE).write_text(mcp_http.startup_line(self.meta["dir"]) + memory.build_context(self.meta["dir"]))
+        return qh
+
+    def _argv(self) -> list[str]:
+        base = [str(QWEN_SH), "--acp", "--approval-mode", "default"]
+        if self.d.sandbox and SRT.exists():
+            # 127.0.0.1 goes through srt's proxy (not NO_PROXY), so the allow-list admits 7789 and refuses 7788
+            return [str(SRT), "--settings", str(self._srt_settings()), "--",
+                    "/usr/bin/env", "NO_PROXY=localhost,::1", "no_proxy=localhost,::1"] + base
+        return base
+
+    def _srt_settings(self) -> Path:
+        p = self.dir / "srt.json"
+        pol = self.d.policy
+        cfg = {
+            # allowLocalBinding off: no direct localhost; srt's allow-list proxy admits only 7789 of our ports.
+            "network": {"allowedDomains": [f"{GW_HOST}:{GW_PORT}"] + [d for d in pol["network"]["allowed_domains"] if not d.endswith(":7788")],
+                        "deniedDomains": ["169.254.169.254", "127.0.0.1:7788", "localhost:7788"],
+                        "allowLocalBinding": False},
+            "filesystem": {
+                "denyRead": [os.path.expanduser(x) for x in ("~/.ssh", "~/.aws", "~/.gnupg", "~/Library/Keychains")]
+                            + [str(TOKEN_FILE)],
+                "allowWrite": [self.meta["dir"], str(self.dir), "/tmp", "/private/tmp",
+                               os.path.realpath(os.environ.get("TMPDIR", "/tmp"))],
+                "denyWrite": [os.path.join(self.meta["dir"], ".git/hooks"),
+                              os.path.join(self.meta["dir"], ".luma/state.md"),
+                              os.path.join(self.meta["dir"], ".luma/project.md"),
+                              os.path.expanduser("~/Library/LaunchAgents")],
+            },
+        }
+        p.write_text(json.dumps(cfg, indent=1))
+        return p
+
+    async def ensure_acp(self) -> None:
+        if self.acp and self.acp.alive and self.acp_sid:
+            return
+        promoted = memory.promote_auto(self.meta["dir"])
+        qh = self._qwen_home()
+        env = dict(os.environ, QWEN_HOME=str(qh), LUMA_PROJECT=self.meta["dir"], QWEN_SYSTEM_MD=str(qh / "system.md"))
+        self.acp = AcpClient(self.on_request, self.on_notify)
+        await self.acp.start(self._argv(), self.meta["dir"], env, str(self.dir / "qwen.stderr.log"))
+        init = await self.acp.request("initialize", {"protocolVersion": 1, "clientCapabilities": {
+            "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}, timeout=120)
+        res = await self.acp.request("session/new", {"cwd": self.meta["dir"], "mcpServers": []}, timeout=180)
+        self.acp_sid = res["sessionId"]
+        self.meta.setdefault("acp_sessions", []).append({"id": self.acp_sid, "started": now()})
+        self.meta["status"] = "active"
+        self.save()
+        await self.emit("acp_started", {"acp_session": self.acp_sid, "agent": init.get("agentInfo"),
+                                        "sandbox": bool(self.d.sandbox and SRT.exists()),
+                                        "memory_promoted": promoted})
+
+    # -- ACP callbacks
+    async def on_notify(self, method: str, params: dict) -> None:
+        if method != "session/update":
+            await self.emit("agent_notice", {"method": method})
+            return
+        u = params.get("update", {})
+        k = u.get("sessionUpdate")
+        if k == "usage_update":
+            self.used_tokens = u.get("used", self.used_tokens)
+        if k == "plan":
+            pass  # the plan comes from the luma update_plan MCP tool
+        if k == "available_commands_update":
+            return  # large and static; not useful in the event log
+        tid = u.get("toolCallId")
+        if tid:
+            t = self.tools.setdefault(tid, {})
+            for key in ("title", "kind", "rawInput", "locations"):
+                if u.get(key):
+                    t[key] = u[key]
+            if u.get("status") in ("completed", "failed"):
+                raw = t.get("rawInput") or {}
+                what = raw.get("command") or ", ".join(l.get("path", "") for l in t.get("locations") or []) \
+                    or t.get("title", "")
+                memory.log(self.meta["dir"], f"[{self.id}] {t.get('kind', 'tool')} {u['status']}: {what[:200]}")
+        await self.emit("update", {"update": u})
+
+    async def on_request(self, method: str, params: dict) -> dict:
+        if method == "session/request_permission":
+            return await self.d.gateway(self, params)
+        await self.emit("agent_request", {"method": method})
+        raise NotImplementedError(method)
+
+    # -- prompts
+    def focus(self) -> str:
+        goal = self.meta.get("title") or memory.section_first(self.meta["dir"], "Goal") or self.last_request
+        step = memory.section_first(self.meta["dir"], "Now") or "the user's message above"
+        turns = self.meta.get("turns", 0)
+        budget = f"turn {turns}/{MAX_TURNS}, context {self.used_tokens // 1000}K of 128K"
+        return focus_card(goal, step, None, budget)
+
+    def gateway_card(self) -> str:
+        """Focus card the gateway appends to agent-loop model calls."""
+        goal = self.meta.get("goal") or self.meta.get("title") or self.last_request
+        now_ = next((e.get("content", "") for e in getattr(self, "plan", []) if e.get("status") == "in_progress"),
+                    "") or self.last_request
+        return build_card(goal, now_, getattr(self, "calls_this_turn", 1), self.used_tokens)
+
+    async def submit(self, text: str) -> int:
+        await self.queue.put(text)
+        if not self.worker or self.worker.done():
+            self.worker = asyncio.create_task(self._work())
+        return self.queue.qsize()
+
+    async def _work(self) -> None:
+        while not self.queue.empty():
+            text = await self.queue.get()
+            self.busy = True
+            try:
+                await self._run_prompt(text)
+            except Exception as e:
+                log.exception("prompt failed")
+                await self.emit("error", {"message": str(e)[:500]})
+            finally:
+                self.busy = False
+
+    async def _run_prompt(self, text: str) -> None:
+        self.last_request = text
+        self.meta["last_request"] = text
+        self.meta.setdefault("goal", text)
+        self.calls_this_turn = 0
+        self.meta["turns"] = self.meta.get("turns", 0) + 1
+        self.save()
+        await self.emit("user", {"text": text})
+        await self.ensure_acp()
+        card = ""  # focus card now rides on model calls via the gateway
+        if self.meta.get("resumed_note"):
+            card = "\n\n" + self.meta.pop("resumed_note")
+        memory.log(self.meta["dir"], f"[{self.id}] prompt: {text[:200]}")
+        t0 = time.monotonic()
+        res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
+                                                        "prompt": [{"type": "text", "text": text + card}]})
+        secs = round(time.monotonic() - t0, 1)
+        stop = res.get("stopReason")
+        memory.log(self.meta["dir"], f"[{self.id}] turn ended: {stop} in {secs}s")
+        await self.emit("turn_end", {"stopReason": stop, "seconds": secs})
+
+    async def end_acp(self, reason: str) -> None:
+        if self.acp:
+            await self.acp.close()
+        if self.acp_sid:
+            await self.emit("acp_ended", {"acp_session": self.acp_sid, "reason": reason})
+        self.acp, self.acp_sid = None, None
+
+
+# ---- daemon -----------------------------------------------------------------
+class Daemon:
+    def __init__(self, token: str | None = None):
+        self.token = token
+        self.policy = load_policy()
+        self.sessions: dict[str, Session] = {}
+        self.waiters: dict[str, asyncio.Future] = {}
+        self.sandbox = os.environ.get("LUMA_SANDBOX", "1") != "0"  # srt on by default
+        self.started = now()
+
+    def load(self) -> None:
+        SESSIONS.mkdir(parents=True, exist_ok=True)
+        for mp in sorted(SESSIONS.glob("*/meta.json")):
+            meta = json.loads(mp.read_text())
+            s = Session(self, meta)
+            self.sessions[s.id] = s
+            if meta.get("status") == "active" and meta.get("acp_sessions"):
+                old = meta["acp_sessions"][-1]
+                if not old.get("ended"):
+                    old["ended"] = now()
+                    old["end_reason"] = "daemon restart"
+                    meta["restarts"] = meta.get("restarts", 0) + 1
+                    meta["resumed_note"] = ("[resumed] The harness restarted; memory above is current. "
+                                            f"Last request: {meta.get('last_request', '')[:150]}")
+                    s.save()
+                    with open(s.events, "a") as f:
+                        f.write(json.dumps({"ts": now(), "type": "acp_ended", "acp_session": old["id"],
+                                            "reason": "daemon restart; a fresh ACP session starts on next prompt"}) + "\n")
+        # parked approvals whose waiter died with the old daemon
+        for aid, a in approvals_state().items():
+            if a.get("status") == "pending":
+                approvals_append({"id": aid, "status": "expired", "resolved": now(), "by": "daemon restart"})
+
+    def create(self, d: str, title: str = "", kind: str = "build", picked: dict | None = None) -> Session:
+        kind = mcp_http.kind_of(kind)
+        d = os.path.realpath(os.path.expanduser(d))
+        os.makedirs(d, exist_ok=True)
+        memory.ensure_project(d, title)
+        sid = time.strftime("%m%d") + "-" + uuid.uuid4().hex[:6]
+        meta = {"id": sid, "dir": d, "title": title, "created": now(), "status": "idle", "turns": 0, "kind": kind}
+        (SESSIONS / sid).mkdir(parents=True)
+        s = Session(self, meta)
+        s.save()
+        self.sessions[sid] = s
+        ev = {"ts": now(), "type": "kind", "kind": kind, "source": "picker" if picked else "explicit"}
+        if picked:
+            ev.update({k: picked[k] for k in ("probs", "seconds", "error") if k in picked})
+        with open(s.events, "a") as f:
+            f.write(json.dumps(ev) + "\n")
+        return s
+
+    async def gateway(self, s: Session, params: dict) -> dict:
+        tc = params.get("toolCall") or {}
+        opts = params.get("options") or []
+
+        def pick(kind: str) -> dict:
+            o = next((o for o in opts if o.get("kind") == kind), None) or \
+                next((o for o in opts if o.get("kind", "").startswith(kind.split("_")[0])), None)
+            return {"outcome": {"outcome": "selected", "optionId": o["optionId"]}} if o else \
+                {"outcome": {"outcome": "cancelled"}}
+
+        try:
+            d: Decision = decide_tool(s.ctx, tc)
+        except Exception as e:
+            d = Decision("gray", f"policy error: {e}", json.dumps(tc.get("rawInput"))[:300])
+        rec = {"session": s.id, "tool": (tc.get("_meta") or {}).get("toolName"), "action": d.action,
+               "policy": d.verdict, "reason": d.reason}
+        final, judged = d.verdict, None
+        if d.verdict == "gray":
+            judged = await judge(d.action, s.last_request, s.meta["dir"], self.policy["judge"])
+            rec["judge"] = judged
+            final = "allow" if judged["verdict"] == "allow" else "park"
+        if final == "park":
+            aid = uuid.uuid4().hex[:8]
+            approvals_append({"id": aid, "status": "pending", "session": s.id, "created": now(),
+                              "action": d.action, "reason": d.reason, "judge": judged})
+            notify("Approval needed", f"{s.id}: {d.action[:120]}")
+            await s.emit("parked", {"approval": aid, "action": d.action, "reason": d.reason, "judge": judged})
+            fut = asyncio.get_running_loop().create_future()
+            self.waiters[aid] = fut
+            audit({**rec, "final": "park", "approval": aid})
+            decision = await fut
+            final = "allow" if decision == "approve" else "deny"
+            rec["approval"] = aid
+            rec["by"] = "user"
+        audit({**rec, "final": final})
+        await s.emit("permission", {"action": d.action, "policy": d.verdict, "reason": d.reason,
+                                    "judge": judged, "final": final})
+        memory.log(s.meta["dir"], f"[{s.id}] permission {final}: {d.action[:160]} ({d.reason[:80]})")
+        return pick("allow_once") if final == "allow" else pick("reject_once")
+
+    def resolve_approval(self, aid: str, decision: str) -> dict:
+        st = approvals_state().get(aid)
+        if not st:
+            raise web.HTTPNotFound(text=f"no approval {aid}")
+        if st.get("status") != "pending":
+            raise web.HTTPConflict(text=f"approval {aid} is {st.get('status')}")
+        status = "approved" if decision == "approve" else "denied"
+        approvals_append({"id": aid, "status": status, "resolved": now(), "by": "user"})
+        fut = self.waiters.pop(aid, None)
+        if fut and not fut.done():
+            fut.set_result(decision)
+        return {"id": aid, "status": status}
+
+    # ---- HTTP ----------------------------------------------------------------
+    def app(self) -> web.Application:
+        r = web.RouteTableDef()
+
+        def sess(req) -> Session:
+            s = self.sessions.get(req.match_info["sid"])
+            if not s:
+                raise web.HTTPNotFound(text="no such session")
+            return s
+
+        def summary(s: Session) -> dict:
+            m = s.meta
+            return {"id": s.id, "dir": m["dir"], "title": m.get("title", ""), "created": m["created"],
+                    "status": ("busy" if s.busy else ("active" if s.acp and s.acp.alive else
+                                                       ("ended" if m.get("status") == "ended" else "idle"))),
+                    "turns": m.get("turns", 0), "restarts": m.get("restarts", 0),
+                    "acp_sessions": len(m.get("acp_sessions", []))}
+
+        @r.get("/status")
+        async def status(req):
+            return web.json_response({"ok": True, "pid": os.getpid(), "started": self.started,
+                                      "sessions": len(self.sessions), "sandbox": self.sandbox and SRT.exists()})
+
+        @r.get("/sessions")
+        async def list_s(req):
+            return web.json_response([summary(s) for s in self.sessions.values()])
+
+        @r.post("/sessions")
+        async def new_s(req):
+            b = await req.json()
+            picked = None
+            if not b.get("kind") and (b.get("request") or b.get("title")):
+                picked = await kinds.pick(b.get("request") or b.get("title"), self.policy["judge"])
+            try:
+                s = self.create(b["dir"], b.get("title", ""), b.get("kind") or (picked or {}).get("kind") or "build", picked)
+            except ValueError as e:
+                return web.json_response({"error": str(e)}, status=400)
+            return web.json_response(summary(s), status=201)
+
+        @r.get("/sessions/{sid}")
+        async def get_s(req):
+            return web.json_response(summary(sess(req)))
+
+        @r.post("/sessions/{sid}/prompt")
+        async def prompt(req):
+            s = sess(req)
+            b = await req.json()
+            q = await s.submit(b["text"])
+            return web.json_response({"queued": q}, status=202)
+
+        @r.get("/sessions/{sid}/events")
+        async def events(req):
+            s = sess(req)
+            since = int(req.query.get("since", 0))
+            lines = s.events.read_text().splitlines() if s.events.exists() else []
+            return web.json_response({"next": len(lines), "events": [json.loads(l) for l in lines[since:]]})
+
+        @r.get("/sessions/{sid}/stream")
+        async def stream(req):
+            s = sess(req)
+            ws = web.WebSocketResponse(heartbeat=30)
+            await ws.prepare(req)
+            since = int(req.query.get("since", 0))
+            if s.events.exists():
+                for l in s.events.read_text().splitlines()[since:]:
+                    await ws.send_str(l)
+            s.subscribers.add(ws)
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT:
+                    try:
+                        b = json.loads(msg.data)
+                    except json.JSONDecodeError:
+                        continue
+                    if b.get("type") == "prompt":
+                        await s.submit(b["text"])
+                    elif b.get("type") in ("approve", "deny"):
+                        self.resolve_approval(b["id"], b["type"])
+            s.subscribers.discard(ws)
+            return ws
+
+        @r.get("/approvals")
+        async def approvals(req):
+            st = req.query.get("status")
+            items = [a for a in approvals_state().values() if not st or a.get("status") == st]
+            return web.json_response(items)
+
+        @r.post("/approvals/{aid}")
+        async def decide(req):
+            b = await req.json()
+            if b.get("decision") not in ("approve", "deny"):
+                raise web.HTTPBadRequest(text="decision must be approve or deny")
+            return web.json_response(self.resolve_approval(req.match_info["aid"], b["decision"]))
+
+        @r.post("/sessions/{sid}/end")
+        async def end(req):
+            s = sess(req)
+            await s.end_acp("ended by user")
+            s.meta["status"] = "ended"
+            s.save()
+            return web.json_response(summary(s))
+
+        @r.post("/shutdown")
+        async def shutdown(req):
+            asyncio.get_running_loop().call_later(0.2, lambda: os.kill(os.getpid(), signal.SIGTERM))
+            return web.json_response({"ok": True})
+
+        @r.get("/health")
+        async def health(req):
+            return web.json_response({"ok": True})
+
+        token = self.token or ensure_token()
+
+        @web.middleware
+        async def guard(req, handler):
+            if req.host not in ALLOWED_HOSTS:
+                return web.json_response({"error": "bad host"}, status=403)
+            origin = req.headers.get("Origin")
+            if origin is not None and origin not in {"http://" + h for h in ALLOWED_HOSTS}:
+                return web.json_response({"error": "bad origin"}, status=403)
+            if req.method == "GET" and req.path == "/health":
+                return await handler(req)
+            got = req.headers.get("X-Luma-Token")
+            if got is None and req.headers.get("Upgrade", "").lower() == "websocket":
+                got = req.query.get("token")
+            if not got or not secrets.compare_digest(got, token):
+                return web.json_response({"error": "unauthorized"}, status=401)
+            return await handler(req)
+
+        app = web.Application(middlewares=[guard])
+        app.add_routes(r)
+        app.on_shutdown.append(self._on_shutdown)
+        return app
+
+    def with_gateway(self, app: web.Application) -> web.Application:
+        """Run the model gateway (7789) alongside the control app."""
+        self.gw = Gateway(self)
+
+        async def gw_start(_):
+            await self.gw.start()
+
+        async def gw_stop(_):
+            await self.gw.stop()
+        app.on_startup.append(gw_start)
+        app.on_cleanup.append(gw_stop)
+        return app
+
+    async def _on_shutdown(self, app) -> None:
+        workers = [s.worker for s in self.sessions.values() if getattr(s, "worker", None) and not s.worker.done()]
+        for w in workers:
+            w.cancel()
+        if workers:
+            await asyncio.gather(*workers, return_exceptions=True)
+        for s in self.sessions.values():
+            if s.acp:
+                await s.acp.close()  # keep status active so the next start re-injects and resumes
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    DATA.mkdir(parents=True, exist_ok=True)
+    from .config import ensure_profile
+    ensure_profile()
+    d = Daemon()
+    d.load()
+    (DATA / "lumad.pid").write_text(str(os.getpid()))
+    web.run_app(d.with_gateway(d.app()), host=HOST, port=PORT, print=lambda *_: log.info("lumad listening on %s:%s", HOST, PORT))
+
+
+if __name__ == "__main__":
+    main()

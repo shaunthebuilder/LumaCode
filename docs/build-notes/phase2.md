@@ -1,0 +1,22 @@
+> Written before the rename to LumaCode: `lh` is now `luma`, `lhd` is `lumad`, the old `harness/` folder is the repo root, and runtime data moved to the data home.
+
+# Phase 2 notes
+
+## 2c steps 1-2
+- Qwen Code 0.29.7 default base prompt: ~2,580 tokens (10,319 chars), dumped to prompts/reference/qwen-default.md.
+- Separate startup context: yes. getEnvironmentContext builds a system-reminder with date, OS, cwd and the working-directory folder tree, plus deferred-tool and available-skills reminders. Size not measured; tree-dependent. Setting `skipStartupContext` disables it.
+- Core (11): edit, enter_plan_mode, exit_plan_mode, glob, grep_search, read_file, run_shell_command, skill, tool_call, tool_search, write_file.
+- Deferred (19): agent, cron_create/delete/list, enter/exit_worktree, get_goal, update_goal, list_agents, loop_wakeup, monitor, notebook_edit, read_mcp_resource, record_artifact, report_findings, send_message, task_stop, web_fetch, zoom_image.
+
+## 2c steps 3 + 3b (2026-12-09)
+- New `lh/mcp_http.py`: per-kind allow-lists, `{{TOOLS}}` rendering into per-session `qwen-home/system.md` (QWEN_SYSTEM_MD), startup line (date, macOS, folder, 30 entries), JSON-RPC MCP (initialize, tools/list, tools/call: update_plan, remember). Gateway serves `POST :7789/s/{sid}/mcp`. Settings: tools.core + explicit tools.exclude, model.skipStartupContext, contextWindowSize 72000, mcpServers.lh {httpUrl, trust, alwaysLoadTools}. Kind from API `kind` / `lh new --kind` (default build). stdio lh-memory deleted.
+- Tests: 101 pass (new tests/test_mcp_http.py).
+- Live build: app.py printed 4, 26.6 s.
+- Live write: model listed "edit, glob, read_file, run_shell_command, skill, write_file". No tool_search, no plan mode. First prompt_tokens 6,924 (2a: ~10.2K).
+- Open: update_plan/remember NOT exposed to the model, although Qwen hit /mcp 12 times. Probably tools.core filters MCP tools by a name form other than mcp__lh__X. Chat-compression threshold key not found/set. Restored a lost parametrize on test_focus_card_length (equivalent cases).
+
+## 2c-iii (partial, 2026-12-09)
+- Bug 1: not settled. Bundle check: `alwaysLoadTools` is a real per-server key (chunk-FNM3M6B6 passes it into DiscoveredMCPTool); the tools.core allow-list only filters built-ins, and `mcp__*` names are exempt from the eager allow-list (isExemptFromEagerAllowList). So neither core nor deferral hides them. qwen.stderr.log is empty. Prime suspect is now MCP discovery or registration failing. To capture the evidence, model_call events now carry `tools` (the tool names the model was sent).
+- Context: contextWindowSize 131072, model.chatCompression.contextPercentageThreshold 0.85 and context.autoCompactThreshold 0.85 (a real 0.29.7 key, chunk-5SVIGVPR) (daemon.py).
+- Picker: lh/kinds.py uses judge.py's /v1/judgments shape. POST /sessions takes `request` (falls back to `title`). An explicit kind wins. A `kind` event is written at create. Unit test added. 105 pytest pass.
+- Unfinished (out of budget): no live runs. Still to do: tool-list check, plan event, live check of the settings, 9-sample picker accuracy, first-request tokens per kind. The CLI must be run through the README's command, not `lh` on PATH.

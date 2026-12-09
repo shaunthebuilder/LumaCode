@@ -1,0 +1,155 @@
+# LumaCode: design v2 (2026-12-09)
+
+LumaCode is a local-first agent harness and native Mac app, built around Qwen4-35B-A3B on Splash, for emails, Word, PowerPoint, study pages, small Mac and web apps, and long unattended loops. It was designed for one person's daily work and is published as is; where this document says "you", it means that owner. The evidence behind it comes from the author's research notes, which aren't published. The build plan is [PLAN.md](PLAN.md).
+
+## What changed in v2
+
+Written after Phase 0 and most of Phase 1 were built and tested.
+
+- **A model gateway now sits between Qwen Code and Splash.** Over ACP the daemon only touches the start of each user turn, so v1's per-turn focus card and stream guard had nowhere to run during a 40-call autonomous turn. The gateway sees every model request. It adds the focus card, stops runaway thinking, retries broken replies, waits out a Splash restart, puts your interactive work ahead of background runs, and records tokens and speed for the app.
+- **Each session gets our own short prompt and tool list.** Qwen Code's built-in prompt and tools cost 13,952 tokens before any of your memory loads (measured in Phase 1). That is about 17 s of prefill on a cold start and a fifth of the 72K working budget, spent on a coding-agent brief that doesn't fit emails or decks. Qwen Code accepts a replacement prompt (`QWEN_SYSTEM_MD`) and a tool allow-list, so each session gets a lean prompt for one kind of work: Write, Build or Research. The daemon picks the kind from your first message, and you can override it.
+- **The app is a native shell around a web UI** (your decision). SwiftUI does the Mac parts; the transcript, previews and dashboards are HTML served by the daemon.
+- **Web search and fetch are ours.** Qwen Code's fetch spends an extra model call on every page. Ours extracts the text and returns the parts that match the question without one.
+- **Two security gaps from Phase 1 get fixed first.** A delete that climbs above the project (`cd .. && rm -rf *`, or `rm -rf ../../..` from a project inside a temp folder) passed the rules. And the daemon's local API had no token or host check, so a malicious web page in your browser could have reached it.
+- **The engine stays Qwen Code.** With the prompt override and the gateway, its remaining costs are small, and Phase 1 already runs on it.
+
+## The idea in one paragraph
+
+On Qwen4 the agent loop is a commodity: 16 of 20 harnesses tie on the leaderboard, and a one-tool agent ties the leaders. Quality comes from what no off-the-shelf harness does for this user and this model. That means deterministic builders for decks and docs that Qwen fills with specs, a supervisor that runs work in short, verified, fresh-context steps, memory the harness writes, a sandbox that makes most approvals unnecessary, and a native app. So we adopt a proven loop and own everything around it.
+
+## Downsides first
+
+- **Upstream churn.** Qwen Code 1.0 will merge in Qoder's harness. We pin a version and talk to it only over ACP (Agent Client Protocol), so OpenHands can replace it without touching the app.
+- **The permission judge is weak evidence.** No published false-allow rate exists for a small model judging shell actions. The sandbox and hard rules are the boundary; the judge only reduces prompts. We measure it on our own replay set before trusting it overnight.
+- **Qwen4's long-context curve is only lightly tested.** Phase 0 found no loss at 33K, 69K or 101K tokens, but on one simple retrieval run each, not a long agentic session. Compaction stays at 72K until the battery says otherwise.
+- **Vision passed a basic slide test, not a fine one.** It read titles and chart values and caught overflow and overlap, at 994 tokens and 3 to 5 s a slide. It wasn't tested on alignment, contrast or small fonts, so those checks stay structural (validator, render, diff).
+- **The browser can't run inside the sandbox** (nested Seatbelt fails), so browsing runs as a separate, read-only service with its own rules.
+- **The prompt override depends on Qwen Code internals.** `QWEN_SYSTEM_MD` and the tool allow-list exist in 0.29.7; a later version could rename them, which is one more reason to stay pinned.
+- **A web UI can feel less native than SwiftUI.** The shell covers what makes an app feel like a Mac app (Dock, menu bar, notifications, hotkey, drag-and-drop, Quick Look), but scrolling and text selection follow WebKit, not AppKit.
+- **The second-opinion model costs time.** Splash holds one model, so an Inkling attempt means a swap of a minute or two each way.
+
+## Architecture
+
+```
+Mac app: SwiftUI shell (menu bar, notifications, hotkey, drag-and-drop, Quick Look)
+  '-- WKWebView: web UI --HTTP + WebSocket :7788, token + host check--> lumad, the supervisor daemon (Python, LaunchAgent)
+     |-- ACP client --> Qwen Code 0.29.7 (pinned, one per session, inside srt)
+     |                    |-- prompt per work kind (QWEN_SYSTEM_MD), trimmed tool list
+     |                    |-- MCP: luma (plan, memory, deck, doc, email, web, render, check)
+     |                    '-- every model call --> gateway :7789/s/<session>/v1
+     |-- model gateway --> Splash :8002 (Qwen4): focus card, stream guard, retries, priority, telemetry
+     |-- permission gateway (rules, judge via /v1/judgments, park queue)
+     |-- loop engine (iterations, verify, keep/revert, stuck ladder)
+     |-- memory writer + SQLite FTS5 index
+     |-- model manager (Inkling swap, claude -p advisor)
+     '-- notifier, audit log, event log (JSONL)
+```
+
+The daemon owns every session, so closing the app never stops a run. The app is a view onto the daemon's event log. The sandboxed Qwen Code can reach only the gateway port, never the control port.
+
+## 1. Driving Qwen4 (the model contract)
+
+- **Work kinds.** Write (email, Word, PowerPoint), Build (web and Mac apps, artifacts, study pages) and Research (web). A 0.3 s logits call on your first message picks one, and a pill in the composer overrides it. Each kind has its own prompt of about 2K tokens and its own tool list, so the model sees only the tools that fit the job.
+- **Stable prefix, frozen per session.** In order: the work-kind prompt, global profile, project card, then task state. The tool list and effort never change mid-conversation. Prefill runs at 700 to 900 tok/s cold, so every cache miss on a 64K prefix costs over a minute.
+- **Steering at the end of every model call.** Qwen4 drops system-prompt rules deep in a session, so the gateway appends a short focus card as the last message of every request: the goal, the current step, the two or three rules that matter now, and the budget left. It is never stored in the history, so only the card itself (about 120 tokens) misses the cache.
+- **The gateway's other jobs.** Repeated text or a very low compression ratio in the thinking stream aborts the reply and retries it with a one-line nudge, inside the same response, so Qwen Code never sees the failure. A refused or dropped connection to Splash waits and retries for up to 10 minutes. One request runs at a time, and your interactive sessions go ahead of background runs. Every call logs prompt, cached and output tokens, time to first token and tok/s, which feed the app's context gauge and model status.
+- **Sampling.** Use the official values. No lower temperature (it makes thinking run away) and no repetition penalty. Effort is medium by day and high overnight, where time is cheap and quality scales with reasoning.
+- **Tool calls.** Set `parallel_tool_calls: false` for grammar-exact calls. Validate every argument in code. Text that looks like a tool call, or an empty `stop` reply, gets an automatic retry with a one-line correction.
+- **Constraints in code.** Counts, lengths, "no em dashes" and formats are checked by scripts, never trusted to the model.
+- **Compaction.** At 72K the gateway masks old tool outputs in one batch, so the cache breaks once, not every turn. Qwen Code's own compaction threshold is set above that, so its Qwen-written summary never runs (one failed 12 of 26 times). Long work uses fresh-context iterations instead of one long chat. Masking is built only if the battery shows sessions reaching 72K.
+- **Splash settings (done in Phase 0).** Pinned at 1.7.8 (1.8.0 would switch Qwen to a 41 GB n-gram table), `--strict-thinking` on (20 of 20 clean replies against 11 of 20), vision on, idle release at 5 minutes. Use the `:IQ3_XXS-ngram-Q8_0` spec if we ever upgrade.
+
+## 2. Tools for the work
+
+Qwen fills small JSON specs; scripts do the building and refuse bad input with named errors. All work tools live in one MCP server, `luma`, which the daemon serves; the work kind decides which of them Qwen sees. The tools run inside the daemon, outside the sandbox, and Qwen Code reaches them over HTTP MCP on the gateway port (`:7789/s/<session>/mcp`). They have to: the sandbox can't reach arbitrary websites or run local servers, and web research and app checks need both. So every tool checks its own inputs. Paths must sit inside the project, and fetches may not reach loopback, private or link-local addresses. LumaCode ships generic python-pptx and python-docx builders. Your own builders plug in by path through a local config file that stays out of the repo.
+
+| Work | Tool | Verification |
+|---|---|---|
+| PowerPoint, new and edit | `deck_build(spec)`, `deck_edit(ops)` on the deck builder (python-pptx) | Anthropic `validate.py` (Apache 2.0), LibreOffice render to PNG (1.9 s for 5 slides), untouched slides rendering the same as before, a vision pass for overflow and overlap |
+| Word, new and edit | `doc_build(spec)`, `doc_edit(ops)` on the doc builder (python-docx), with tracked changes | validator, render, a check that each edit lands and nothing else moved |
+| Email | `email_draft` gives copy-ready rich text, with no mail integration | voice rules as a skill plus code checks (no em dashes, length) |
+| Web | `web_search`: Tavily, then DuckDuckGo. `fetch_page`: trafilatura text, capped at about 3K tokens; a longer page returns the passages that best match the question, with no model call. Qwen Code's own web tools are switched off | every cited link is re-fetched and checked against its claim |
+| Study page | the learning-material pipeline: local OCR, outline, sections sized to a 25-minute read, quiz | source coverage check, timing by word count, quiz answers hidden |
+| Mac app | `swift build` (10.6 s), ad-hoc signing, `screencapture -l` | builds, launches, screenshot |
+| Web app | local server, Playwright screenshots, console errors | no console errors, screenshot |
+
+**Skills.** Opus writes them and Qwen runs them: curated skills add about 16 points, self-written ones add nothing. Keep them few and explicit, with scripts doing the deterministic steps and no nested reference files. First ports: my-voice, learning-material, weekly-update, and the deck route.
+
+**Your Claude Code skills work here too** (added 2026-12-09). The harness finds every skill in `~/.claude/skills`, your plugins and the project's `.claude/skills`. Installing one copies it into the harness's own folder, with its paths rewritten; the harness never writes into `~/.claude`, and the model can't read it. You enable each installed skill per work kind, and each new session loads the ones enabled for its kind. An adapter maps the Claude Code tools a skill uses to the harness's own, one for one: Read becomes read_file, Bash becomes run_shell_command, TodoWrite becomes update_plan, and WebSearch becomes web_search once the web tools exist. The skill's wording stays exactly as written; a short header at the top tells Qwen the new names. A skill that needs a tool with no equivalent here (artifacts, subagents, browser control, MCP connectors) is marked incompatible, with the missing tools listed, until Claude Code adapts it. The Skills page in Settings shows each skill's status. An adapted version written by Opus replaces the original when one exists. Every enabled skill costs its description's tokens in each session, which is why enabling is per kind.
+
+## 3. Memory
+
+- **Layers:**
+  - global profile, about 1.5K tokens, always loaded
+  - project card, about 2K tokens, always loaded: goal, conventions, key files, decisions
+  - task state in your state.md format
+  - append-only episodic log, never loaded
+  - SQLite FTS5 search over logs, threads and project files
+  - Embeddings (EmbeddingGemma 2) only if a 40-query test shows FTS5 misses.
+- **The harness writes memory, not the model.** It records facts it can see (files changed, commands run, test results, your decisions) itself. Qwen proposes one-line entries through a validated `remember` tool. Decisions, Rejected items and profile lines need your approval or your own words.
+- Memory is frozen into the prefix per session, and changes apply at the next session. Overnight runs propose memory but never promote it without review.
+
+## 4. Permissions
+
+1. **Sandbox.** srt (Seatbelt, Apache 2.0) wraps Qwen Code and so every shell command and file write it makes. Writes are allowed only in the project and temp folders. Network goes through an allow-list proxy covering package registries and the gateway port. Local binding is off, because with it on, sandboxed commands could reach every local port, the control API included (found in Phase 2a). So the model can't start servers itself; previews go through the `app_check` tool.
+2. **Hard denies.** Commands are parsed and judged on resolved paths. Denied:
+   - deleting outside the project (the harness moves files to Trash instead), or deleting the project folder, any folder above it, or a temp folder itself; `cd` inside a command is tracked, so `cd .. && rm -rf *` counts as outside
+   - credential paths
+   - LaunchAgents, shell rc files and git hooks (persistence)
+   - sudo, Privileges and admin, with an admin-group check during unattended runs
+   - launchctl and system settings
+   - force-push
+   - any upload or publish
+
+   No send tool exists at all.
+3. **Taint.** A session that has read web content can't take an outbound action without you.
+4. **Judge** for the gray zone. Qwen4 itself through Splash's `/v1/judgments` gives zero-decode logits in 0.3 s with no extra RAM. It sees the canonicalised action and your original request, never tool output. AgentDoG-Qwen3-4B (2.5 GB) is the fallback if our replay set shows Qwen4 judging badly.
+5. **Decisions go to you.** The dependent task parks, everything else keeps running, and a native notification offers Approve and Deny. Away from the Mac, ntfy can carry the same buttons with a signed one-time token; Work projects can be set to send status only. When Qwen needs your input it ends its turn with the question (Qwen Code's ask-user tool is off); in an unattended run the loop answers from `program.md` or parks the item.
+6. **Undo.** A git checkpoint at every step (a shadow repo if the project has none), `cp -c` clones for documents, and an append-only audit log (`chflags uappnd`).
+7. **The daemon's own API is locked.** It listens only on 127.0.0.1, rejects any request whose Host isn't its own (which stops DNS rebinding), and needs a token from a file the sandbox can't read. The sandbox's network allow-list includes the gateway port and never the control port, so the model can't approve its own actions.
+
+## 5. Loop engine (long and overnight work)
+
+**Are Karpathy-style loops useful here?** Yes. autoresearch's skeleton is the right core: you write the program (goal, rubric, limits), each experiment gets a fixed time budget, there is one metric, a run is kept if it beats the best and reverted with git otherwise, and every run is logged. What doesn't transfer is the metric. "Make the game better" has none, so the harness builds one: an initializer turns the goal into a checklist of testable criteria, and each candidate is judged pairwise against the current best, which is more reliable than absolute scores.
+
+**One iteration:** fresh context, then load `program.md` and `state.json` (best score, backlog, tried list), pick one backlog item, work within its budget (about 40 tool calls or 20 minutes), verify, judge against the best, keep (commit) or revert (reset and add it to the tried list), write a journal line, and start the next iteration.
+
+**Stuck ladder** (starting thresholds, to be tuned):
+1. Stream guard: repeated text or a high compression ratio in thinking aborts the reply and retries it.
+2. Turn guard: the same call and result 3 times, the same error 3 times, 8 calls with no file change, or talk with no tools triggers a nudge. The nudge is the focus card plus "list approaches not yet tried and pick one".
+3. A fresh-context restart of the iteration.
+4. After 3 failed iterations on one item, split it or skip and park it.
+5. Inkling attempts it on the same harness.
+6. Claude advisor: the official `claude -p` on your login, with tools off, at most 5 a night, with the reply treated as untrusted. Runs Claude touched never become training data.
+7. Park and notify.
+
+**Watchdog.** No event for 5 minutes kills and resumes the iteration from state. launchd keeps the daemon alive, the power guard and caffeinate cover sleep, and you get a morning report with a score chart, kept and reverted changes, parked decisions and screenshots.
+
+## 6. The app (native shell around a web UI)
+
+**The web UI** is served by the daemon: plain HTML and JavaScript with three vendored libraries (marked, highlight.js, DOMPurify) and no build step.
+- A sidebar of projects and sessions with live status.
+- A transcript with streamed thinking, collapsible tool cards, inline approvals and a pinned task list from Qwen Code's plan updates.
+- A preview pane: HTML live, decks and docs as rendered pages that refresh after every build, images, and a diff view.
+- An approvals inbox for parked actions.
+- A run dashboard: iterations, the score chart, the current item, the budget and the morning report.
+- A composer with the work-kind pill, a Loop toggle that opens goal, hours and rubric, attachments, and a Stop button.
+- Model status from the gateway: the loaded model, tok/s and a context gauge.
+- An email card with a Copy button that puts both rich text and plain text on the clipboard.
+
+**The SwiftUI shell** does only what a web page can't: the window and Dock icon, a menu-bar item with runs in progress and pending approvals, native notifications with Approve and Deny, a Dock badge, a global hotkey that opens the composer, drag-and-drop that passes real file paths, Quick Look for docx, pptx and pdf, and starting the daemon if it isn't running.
+
+## 7. Yardstick
+
+Battery tasks 1 to 7 (task 8 is provisioned but not benchmarked). Each gets hard checks plus a blind Opus grade at milestones only, to save Claude usage.
+
+## 8. Build phases
+
+0. **Model groundwork.** Done 2026-12-09 (`eval/phase0-2026-12-09.md`).
+1. **Daemon and CLI.** Mostly done 2026-12-09: 70 of 73 policy tests pass; end to end, a build-and-run task worked, `rm -rf ~/Documents/x` was denied, the judge cleared `curl` and `python3` in 0.46 s, sessions survived a daemon restart, and the sandbox blocked a write to `~/Desktop` even after approval. Left: the two security gaps, ask-user routing, a shutdown error, the LaunchAgent plist, README.
+2. **Gateway and work kinds.** The model gateway, the three prompts and tool lists, the kind picker. Done when the first request of a Write session costs under 6K tokens (from 13,952) and the Phase 1 end-to-end tests still pass.
+3. **App.** The web UI, then the SwiftUI shell. It comes before the work tools so you can start using the harness for emails, research and small builds sooner.
+4. **Work tools.** Deck and doc first, then email, web, study page, app checks and the skill ports. Run battery 1 to 7 and fix what fails.
+5. **Loop engine.** Watchdog, notifications, morning report, then a one-hour dry run.
+
+Workers on Opus Low build each phase from [PLAN.md](PLAN.md), one at a time, each brief capped at 40 tool calls.

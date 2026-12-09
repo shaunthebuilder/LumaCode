@@ -1,0 +1,221 @@
+"""luma: command line client for lumad."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from . import memory
+from .config import TOKEN_FILE, DATA, HARNESS, HOST, PORT, PYTHON, SESSIONS
+
+BASE = f"http://{HOST}:{PORT}"
+
+
+def _token() -> str:
+    try:
+        return TOKEN_FILE.read_text().strip()
+    except OSError:
+        return ""
+
+
+def call(method: str, path: str, body: dict | None = None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"content-type": "application/json", "X-Luma-Token": _token()})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        sys.exit(f"error {e.code}: {e.read().decode()[:300]}")
+    except urllib.error.URLError:
+        sys.exit("lumad is not running (luma daemon start)")
+
+
+def up() -> bool:
+    try:
+        urllib.request.urlopen(BASE + "/health", timeout=2)
+        return True
+    except Exception:
+        return False
+
+
+def launchd(action: str) -> None:
+    from .config import LAUNCHD_LABEL, LAUNCHD_TEMPLATE
+    from xml.sax.saxutils import escape
+    plist = Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
+    target = f"gui/{os.getuid()}"
+    if action == "install":
+        DATA.mkdir(parents=True, exist_ok=True)
+        text = LAUNCHD_TEMPLATE.read_text()
+        for k, v in {"{{PYTHON}}": PYTHON, "{{REPO}}": HARNESS, "{{DATA}}": DATA}.items():
+            text = text.replace(k, escape(str(v)))
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["launchctl", "bootout", f"{target}/{LAUNCHD_LABEL}"], capture_output=True)
+        plist.write_text(text)
+        subprocess.run(["launchctl", "bootstrap", target, str(plist)], check=True)
+        print(f"installed {plist}")
+    else:
+        subprocess.run(["launchctl", "bootout", f"{target}/{LAUNCHD_LABEL}"], capture_output=True)
+        plist.unlink(missing_ok=True)
+        print("uninstalled")
+
+
+def daemon(action: str) -> None:
+    if action in ("install", "uninstall"):
+        return launchd(action)
+    if action == "status":
+        print(json.dumps(call("GET", "/status"), indent=1) if up() else "stopped")
+    elif action == "start":
+        if up():
+            return print("already running")
+        DATA.mkdir(parents=True, exist_ok=True)
+        logf = open(DATA / "lumad.log", "ab")
+        subprocess.Popen([str(PYTHON), "-m", "lumacode.daemon"], cwd=str(HARNESS), stdout=logf, stderr=logf,
+                         start_new_session=True, env=dict(os.environ, PYTHONPATH=str(HARNESS)))
+        for _ in range(50):
+            if up():
+                return print(f"started on {BASE}")
+            time.sleep(0.2)
+        sys.exit(f"did not start; see {DATA / 'lumad.log'}")
+    elif action == "stop":
+        if not up():
+            return print("not running")
+        call("POST", "/shutdown", {})
+        for _ in range(50):
+            if not up():
+                return print("stopped")
+            time.sleep(0.2)
+        pid = int((DATA / "lumad.pid").read_text())
+        os.kill(pid, signal.SIGKILL)
+        print("killed")
+
+
+def fmt(ev: dict) -> str | None:
+    t = ev["type"]
+    if t == "update":
+        u = ev["update"]
+        k = u.get("sessionUpdate")
+        if k == "agent_message_chunk":
+            return "\x00" + (u.get("content") or {}).get("text", "")
+        if k == "tool_call":
+            return f"\n[tool] {u.get('title')}"
+        if k == "tool_call_update" and u.get("status") in ("completed", "failed"):
+            return f"[tool {u['status']}]"
+        return None
+    if t == "user":
+        return f"\n> {ev['text']}"
+    if t == "permission":
+        j = ev.get("judge") or {}
+        return f"\n[perm {ev['final']}] {ev['action'][:120]} ({ev['policy']}: {ev['reason'][:80]}" + \
+            (f"; judge p_allow={j.get('p_allow')}" if j else "") + ")"
+    if t == "parked":
+        return f"\n[PARKED {ev['approval']}] {ev['action'][:120]}  -> luma approve|deny {ev['approval']}"
+    if t == "turn_end":
+        return f"\n[turn end: {ev['stopReason']} in {ev['seconds']}s]"
+    return f"\n[{t}] " + json.dumps({k: v for k, v in ev.items() if k not in ("ts", "type")})[:200]
+
+
+def tail(sid: str, follow: bool) -> None:
+    since = 0
+    while True:
+        r = call("GET", f"/sessions/{sid}/events?since={since}")
+        for ev in r["events"]:
+            s = fmt(ev)
+            if s is None:
+                continue
+            sys.stdout.write(s[1:] if s.startswith("\x00") else s + "\n")
+        sys.stdout.flush()
+        since = r["next"]
+        if not follow:
+            return
+        time.sleep(0.5)
+
+
+def session_dir(sid: str) -> str:
+    return json.loads((SESSIONS / sid / "meta.json").read_text())["dir"]
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="luma")
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    sp.add_parser("daemon").add_argument("action", choices=["start", "stop", "status", "install", "uninstall"])
+    n = sp.add_parser("new")
+    n.add_argument("dir")
+    n.add_argument("--title", default="")
+    n.add_argument("--kind", default=None, choices=["write", "build", "research"])
+    n.add_argument("--request", default="", help="first request; picks the kind when --kind is absent")
+    s = sp.add_parser("send")
+    s.add_argument("session")
+    s.add_argument("msg")
+    s.add_argument("--wait", action="store_true", help="tail until the turn ends")
+    t = sp.add_parser("tail")
+    t.add_argument("session")
+    t.add_argument("-f", "--follow", action="store_true")
+    sp.add_parser("ls")
+    a = sp.add_parser("approvals")
+    a.add_argument("--all", action="store_true")
+    for c in ("approve", "deny"):
+        sp.add_parser(c).add_argument("id")
+    m = sp.add_parser("memory")
+    m.add_argument("action", choices=["proposals", "accept", "reject"])
+    m.add_argument("id", nargs="?")
+    m.add_argument("--project", help="project dir (default: cwd, or the session's dir with --session)")
+    m.add_argument("--session")
+    args = ap.parse_args()
+
+    if args.cmd == "daemon":
+        daemon(args.action)
+    elif args.cmd == "new":
+        r = call("POST", "/sessions", {"dir": os.path.abspath(args.dir), "title": args.title, "kind": args.kind, "request": args.request})
+        print(r["id"])
+    elif args.cmd == "send":
+        since = call("GET", f"/sessions/{args.session}/events?since=0")["next"]
+        r = call("POST", f"/sessions/{args.session}/prompt", {"text": args.msg})
+        print(f"queued ({r['queued']})")
+        while args.wait:
+            r = call("GET", f"/sessions/{args.session}/events?since={since}")
+            for ev in r["events"]:
+                out = fmt(ev)
+                if out:
+                    sys.stdout.write(out[1:] if out.startswith("\x00") else out + "\n")
+                if ev["type"] in ("turn_end", "error"):
+                    sys.stdout.flush()
+                    return
+            sys.stdout.flush()
+            since = r["next"]
+            time.sleep(0.5)
+    elif args.cmd == "tail":
+        tail(args.session, args.follow)
+    elif args.cmd == "ls":
+        for x in call("GET", "/sessions"):
+            print(f"{x['id']}  {x['status']:6}  turns={x['turns']:<3} restarts={x['restarts']}  {x['title'][:30]:30}  {x['dir']}")
+    elif args.cmd == "approvals":
+        for x in call("GET", "/approvals" + ("" if args.all else "?status=pending")):
+            print(f"{x['id']}  {x['status']:8}  {x.get('session', '')}  {x.get('action', '')[:100]}")
+    elif args.cmd in ("approve", "deny"):
+        print(call("POST", f"/approvals/{args.id}", {"decision": args.cmd}))
+    elif args.cmd == "memory":
+        proj = args.project or (session_dir(args.session) if args.session else os.getcwd())
+        if args.action == "proposals":
+            for p in memory.read_proposals(proj):
+                if p["status"] in ("pending", "needs-approval"):
+                    print(f"{p['id']}  {p['status']:14}  ({p['section']}) {p['line']}")
+        else:
+            if not args.id:
+                sys.exit("give a proposal id")
+            try:
+                print(memory.resolve(proj, args.id, args.action == "accept"))
+            except memory.MemoryError_ as e:
+                sys.exit(str(e))
+
+
+if __name__ == "__main__":
+    main()

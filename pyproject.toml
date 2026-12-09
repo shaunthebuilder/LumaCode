@@ -1,0 +1,22 @@
+[project]
+name = "lumacode"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["aiohttp>=3.9"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+luma = "lumacode.cli:main"
+lumad = "lumacode.daemon:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["lumacode"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

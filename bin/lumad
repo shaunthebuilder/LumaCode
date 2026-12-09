@@ -1,0 +1,3 @@
+#!/bin/zsh
+H="${0:A:h:h}"
+PYTHONPATH="$H" exec "$H/.venv/bin/python" -m lumacode.daemon "$@"

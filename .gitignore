@@ -1,0 +1,24 @@
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+
+# Node dependencies (pinned in vendor/package.json and package-lock.json)
+vendor/node_modules/
+
+# Runtime data and personal files. LumaCode keeps these in
+# ~/Library/Application Support/LumaCode (or $LUMACODE_HOME), never in the repo.
+data/
+qwen-home/
+memory/profile.md
+skills/
+skills-adapted/
+local.toml
+*.local.toml
+
+# Local backups and regenerable dumps
+.snapshots/
+prompts/reference/
+
+.DS_Store
