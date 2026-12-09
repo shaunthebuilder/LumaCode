@@ -508,7 +508,7 @@ def run_task(t: dict, date: str, timeout: int) -> dict:
                 except Exception:
                     pass
                 parked_at[aid] = 0
-        end = next((e for e in new if e.get("type") in ("turn_end", "error")), None)
+        end = next((e for e in new if e.get("type") in ("turn_end", "error", "acp_ended")), None)
         if end:
             status = end["type"]
             break

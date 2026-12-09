@@ -162,3 +162,45 @@ def test_numbered_lists_restart_and_styling(tmp_path):
     foot = d.sections[0].footer.paragraphs[0]._p
     assert all(r.xpath("string(./w:rPr/w:sz/@w:val)") == "18" for r in foot.xpath("./w:r"))
     assert any(t._tbl.tblPr.xpath("string(./w:tblBorders/w:insideH/@w:sz)") == "4" for t in d.tables)
+
+
+def _tspec(hl):
+    return {"title": "t", "blocks": [
+        {"type": "heading", "text": "Options"},
+        {"type": "para", "text": "Intro."},
+        {"type": "table", "columns": ["Option", "Description", "Cost"],
+         "rows": [["A: hold", "Keep the current setup running with no changes at all for now", "10"],
+                  ["B: extend", "Extend the pilot to two more regions over the next quarter", "25"]],
+         "highlight_row": hl}]}
+
+
+def _hot(tmp_path, hl):
+    (tmp_path / "t.json").write_text(json.dumps(_tspec(hl)))
+    doc.build("t.json", "t.docx", tmp_path)
+    tb = Document(str(tmp_path / "t.docx")).tables[0]
+    return [i for i, r in enumerate(tb.rows[1:], 1) if r.cells[0].paragraphs[0].runs[0].bold], tb
+
+
+def test_table_highlight_one_based_and_text(tmp_path):
+    assert _hot(tmp_path, 2)[0] == [2]
+    assert _hot(tmp_path, 1)[0] == [1]
+    assert _hot(tmp_path, "b: EXT")[0] == [2]
+    for bad in (0, 3, "zzz"):
+        (tmp_path / "t.json").write_text(json.dumps(_tspec(bad)))
+        with pytest.raises(ValueError, match="highlight_row"):
+            doc.build("t.json", "t.docx", tmp_path)
+
+
+def test_table_rows_keep_together_and_widths(tmp_path):
+    _, tb = _hot(tmp_path, 1)
+    trs = [r._tr.trPr for r in tb.rows]
+    assert all(t.find(qn("w:cantSplit")) is not None for t in trs)
+    assert trs[0].find(qn("w:tblHeader")) is not None and trs[1].find(qn("w:tblHeader")) is None
+    grid = [int(g.get(qn("w:w"))) for g in tb._tbl.tblGrid.findall(qn("w:gridCol"))]
+    tot = sum(grid)
+    assert grid[1] > 2 * grid[0] and grid[0] >= grid[2] and grid[2] >= 0.12 * tot - 2
+    assert [c.width for c in tb.rows[1].cells][1] > tb.rows[1].cells[2].width
+    paras = Document(str(tmp_path / "t.docx")).paragraphs
+    h = [p for p in paras if p.style.name.startswith("Heading")]
+    assert h and all(p.paragraph_format.keep_with_next for p in h)
+    assert [p for p in paras if p.text == "Intro."][0].paragraph_format.keep_with_next

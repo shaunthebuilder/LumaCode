@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import subprocess
 import zipfile
@@ -62,6 +63,47 @@ def _need(cond, where, msg):
         raise ValueError(f"{where}: {msg}")
 
 
+def pick_row(hl, names, where="spec", key="highlight_row"):
+    """1-based int or leading text (case-insensitive) -> 0-based index, or None. Raises ValueError."""
+    if hl is None:
+        return None
+    if isinstance(hl, str):
+        t = hl.strip().lower()
+        for i, n in enumerate(names):
+            if t and str(n).strip().lower().startswith(t):
+                return i
+        _need(False, where, f"{key} '{hl}' matches no row or option")
+    _need(isinstance(hl, int) and not isinstance(hl, bool) and 1 <= hl <= len(names), where,
+          f"{key} out of range: count from 1 to {len(names)}")
+    return hl - 1
+
+
+_NUM = re.compile(r"^[\s$€£₹%+\-.,:/0-9xX()kKmMbB]*$")
+
+
+def col_shares(cols, rows, floor=0.12, chars=80):
+    """Column width shares proportional to the longest text; numeric-looking columns kept narrow.
+    Each column also gets room for its longest word (about `chars` characters span the table)."""
+    out, fls = [], []
+    for k in range(len(cols)):
+        vals = [str(r[k]) for r in rows]
+        L = max([len(str(cols[k]))] + [len(v) for v in vals] + [4])
+        if all(_NUM.match(v) for v in vals):
+            L = min(L, max(len(str(cols[k])), 6), 10)
+        out.append(L)
+        word = max(len(w) for v in [str(cols[k])] + vals for w in (v.split() or [""]))
+        fls.append(max(floor, (word + 3) / chars))
+    sh = [l / sum(out) for l in out]
+    if sum(fls) > 1:
+        fls = [f / sum(fls) for f in fls]
+    for _ in range(6):
+        low = [x <= f for x, f in zip(sh, fls)]
+        free = 1 - sum(f for f, lo in zip(fls, low) if lo)
+        rest = sum(x for x, lo in zip(sh, low) if not lo) or 1
+        sh = [f if lo else x * free / rest for x, f, lo in zip(sh, fls, low)]
+    return sh
+
+
 def _items(v, where, key="items", most=None, dicts_ok=True):
     _need(isinstance(v, list) and v, where, f"'{key}' must be a non-empty list")
     if most:
@@ -103,6 +145,7 @@ def validate(spec: dict) -> None:
             for j, op in enumerate(o):
                 _need(isinstance(op, dict) and isinstance(op.get("name"), str), where, f"option {j + 1} needs a 'name'")
                 _items(op.get("points"), where, f"options[{j + 1}].points", most=5, dicts_ok=False)
+            pick_row(s.get("highlight"), [op["name"] for op in o], where, "highlight")
         elif lay == "kpis":
             it = s.get("items")
             _need(isinstance(it, list) and 2 <= len(it) <= 4, where, "'items' needs 2-4 {value, label}")
@@ -130,6 +173,7 @@ def validate(spec: dict) -> None:
             for j, r in enumerate(rows, 1):
                 _need(isinstance(r, list) and len(r) == len(cols), where,
                       f"row {j} has {len(r) if isinstance(r, list) else '?'} cells for {len(cols)} columns")
+            pick_row(s.get("highlight_row"), [r[0] for r in rows], where)
         elif lay == "image":
             txt("path")
         elif lay == "timeline":
@@ -400,8 +444,8 @@ def _l_two_col(c, sl, s):
 
 
 def _l_compare(c, sl, s):
-    hl = s.get("highlight")
     ops = s["options"]
+    hl = pick_row(s.get("highlight"), [op["name"] for op in ops], key="highlight")
     cols = _cols(len(ops))
     w = cols[0][1]
     size = min(_fit([(p[0], p[1]) for p in _bul(op["points"])], w - 0.4, BODY_H - 2.0, 14, 20)[0] for op in ops)
@@ -523,7 +567,9 @@ def _l_table(c, sl, s):
     y = _vc(rh * n)
     gf = sl.shapes.add_table(n, len(cols), Inches(M), Inches(y), Inches(W - 2 * M), Inches(rh * n))
     tb = gf.table
-    hl = s.get("highlight_row")
+    hl = pick_row(s.get("highlight_row"), [r[0] for r in rows])
+    for k, sh in enumerate(col_shares(cols, rows)):
+        tb.columns[k].width = Inches((W - 2 * M) * sh)
     for r in range(n):
         tb.rows[r].height = Inches(rh)
         for k in range(len(cols)):

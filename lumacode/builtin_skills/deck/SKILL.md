@@ -84,9 +84,9 @@ When the owner hands you their own .pptx, their template is part of the deck. Ke
     {"layout": "statement", "title": "Shorter onboarding pays for itself within two quarters", "support": "Approve 1.2M for Q2 and Q3"},
     {"layout": "kpis", "title": "Slow onboarding is costing us customers", "items": [{"value": "38%", "label": "drop off before first report", "delta": "+6 pts YoY"}, {"value": "11 days", "label": "median time to first value"}]},
     {"layout": "chart", "title": "Churn rises with every extra onboarding day", "type": "line", "categories": ["Q1", "Q2", "Q3", "Q4"], "series": [{"name": "Churn %", "values": [7.1, 7.8, 8.4, 9.2]}], "takeaway": "+2.1 pts in a year", "number_format": "0.0", "source": "CRM, 2026"},
-    {"layout": "compare", "title": "Option B gets the most for the least risk", "options": [{"name": "A: Patch", "points": ["Low cost", "Little gain"]}, {"name": "B: Redesign", "points": ["Halves time to value", "Two quarters"], "verdict": "Recommended"}], "highlight": 1},
+    {"layout": "compare", "title": "Option B gets the most for the least risk", "options": [{"name": "A: Patch", "points": ["Low cost", "Little gain"]}, {"name": "B: Redesign", "points": ["Halves time to value", "Two quarters"], "verdict": "Recommended"}], "highlight": 2},
     {"layout": "timeline", "title": "We can ship in three steps by September", "steps": [{"label": "April", "text": "Research"}, {"label": "June", "text": "Pilot"}, {"label": "Sept", "text": "Roll out"}]},
-    {"layout": "table", "title": "B wins on four of five criteria", "columns": ["Criterion", "A", "B"], "rows": [["Cost", "Low", "Medium"], ["Impact", "Low", "High"]], "highlight_row": 1},
+    {"layout": "table", "title": "B wins on four of five criteria", "columns": ["Criterion", "A", "B"], "rows": [["Cost", "Low", "Medium"], ["Impact", "Low", "High"]], "highlight_row": 2},
     {"layout": "two_col", "title": "...", "left": {"heading": "Today", "items": ["..."]}, "right": {"heading": "After", "items": ["..."]}},
     {"layout": "bullets", "title": "...", "items": ["...", {"text": "...", "sub": "..."}]},
     {"layout": "image", "title": "...", "path": "chart.png", "caption": "...", "items": ["..."]},
@@ -99,7 +99,7 @@ When the owner hands you their own .pptx, their template is part of the deck. Ke
 
 Themes: `warm` (cream, terracotta, olive, steel; the default), `cool` (white and navy), `mono` (black and white with one red), `ink` (dark). Any slide can take `notes` and `source`.
 
-`summary` takes 2 to 4 reasons, shown as numbered cards under the ask. `scorecard` takes 2 or 3 value columns; each row is `[metric, values..., change?, "good"|"bad"?]`, the change shows in olive (good, the default) or red (bad), and `highlight_col` (1-based value column) marks the winner. Charts get data labels by default (`"labels": false` turns them off); a bar chart lists the first category on top, so sort largest first. `deck_check` flags a chart whose categories mix units or whose values span more than 50x.
+A table's `highlight_row` and a compare's `highlight` pick the row or option to stress, counting from 1, or the first words of the row (or option name). `summary` takes 2 to 4 reasons, shown as numbered cards under the ask. `scorecard` takes 2 or 3 value columns; each row is `[metric, values..., change?, "good"|"bad"?]`, the change shows in olive (good, the default) or red (bad), and `highlight_col` (1-based value column) marks the winner. Charts get data labels by default (`"labels": false` turns them off); a bar chart lists the first category on top, so sort largest first. `deck_check` flags a chart whose categories mix units or whose values span more than 50x.
 
 ## Before you say it's done
 

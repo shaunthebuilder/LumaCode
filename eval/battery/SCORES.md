@@ -9,3 +9,4 @@ One line per graded run, newest last. Grades are 1 to 5 per rubric dimension (se
 | 2026-12-10 | deck-proposal | 2 (fixture re-render) | aesthetics 3 -> 4 by eye: exec summary, scorecard, centred layouts, labelled bars | n/a (same spec) | deck visual pass (12d62fd) |
 | 2026-12-10 | email-reply | 2 (runner) | checks 5/5 | 56 s, 5 calls, 16.6K | policy fix, runner |
 | 2026-12-10 | deck-iterate | 1 | framing 4, visual 3, aesthetics 3, faithfulness 2 | 73 s, 8 calls | baseline: import + rebuild loses the owner's template |
+| 2026-12-10 | doc-memo | 1 | structure 5, clarity 4, finish 3, voice 4 | turn cut by daemon restart after build | baseline |

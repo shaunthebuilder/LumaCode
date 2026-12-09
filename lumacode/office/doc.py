@@ -23,7 +23,7 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
-from .deck import EM, THEMES as _DECK_THEMES, render as _render, safe
+from .deck import EM, col_shares, pick_row, THEMES as _DECK_THEMES, render as _render, safe
 
 HEAD, BODY = "Georgia", "Calibri"
 THEMES = {k: _DECK_THEMES[k] for k in ("warm", "cool", "mono")}
@@ -75,8 +75,7 @@ def validate(spec: dict) -> None:
             for j, r in enumerate(rows, 1):
                 _need(isinstance(r, list) and len(r) == len(cols), where,
                       f"row {j} has {len(r) if isinstance(r, list) else '?'} cells for {len(cols)} columns")
-            hl = b.get("highlight_row")
-            _need(hl is None or (isinstance(hl, int) and 0 <= hl < len(rows)), where, "highlight_row out of range")
+            pick_row(b.get("highlight_row"), [r[0] for r in rows], where)
         elif t == "image":
             txt("path")
 
@@ -186,6 +185,7 @@ def _setup(doc, c, spec):
     sec.left_margin = sec.right_margin = sec.top_margin = sec.bottom_margin = MARGIN
     st = doc.styles
     _font(st["Normal"], BODY, 11, c.c("ink"))
+    st["Normal"].paragraph_format.widow_control = True
     _font(st["Title"], HEAD, 26, c.c("ink"))
     _font(st["Subtitle"], BODY, 13, c.c("muted"), italic=False)
     for lvl, size, col in ((1, 16, _rgb(c.acc(0))), (2, 13, c.c("ink")), (3, 11.5, c.c("muted"))):
@@ -278,16 +278,21 @@ def _table(doc, c, b, usable):
     tb.style = doc.styles["Table Grid"]
     tb.autofit = False
     _table_look(tb, c.t["line"])
-    lens = [max(len(str(cols[k])), *(len(str(r[k])) for r in rows), 6) for k in range(len(cols))]
-    tot = sum(lens)
-    shares = [max(l / tot, 0.5 / len(cols)) for l in lens]
-    shares = [s / sum(shares) for s in shares]
-    hl = b.get("highlight_row")
+    shares = col_shares(cols, rows)
+    ws = [int(usable * s) for s in shares]
+    ws[-1] = int(usable) - sum(ws[:-1])
+    for k, col in enumerate(tb.columns):
+        col.width = ws[k]
+    for k, gc in enumerate(tb._tbl.tblGrid.findall(qn("w:gridCol"))):
+        gc.set(qn("w:w"), str(int(ws[k] / 635)))
+    hl = pick_row(b.get("highlight_row"), [r[0] for r in rows])
     for ri, row in enumerate(tb.rows):
+        trPr = row._tr.get_or_add_trPr()
+        trPr.append(OxmlElement("w:cantSplit"))
         if ri == 0:
-            trPr = row._tr.get_or_add_trPr(); h = OxmlElement("w:tblHeader"); trPr.append(h)
+            trPr.append(OxmlElement("w:tblHeader"))
         for k, cell in enumerate(row.cells):
-            cell.width = int(usable * shares[k])
+            cell.width = ws[k]
             p = cell.paragraphs[0]
             if ri == 0:
                 _shade(cell, c.acc(0))
@@ -346,7 +351,7 @@ def build(spec_path, out_path, root=None) -> dict:
     for i, b in enumerate(spec["blocks"], 1):
         t = b["type"]
         if t == "heading":
-            doc.add_paragraph(b["text"], style=f"Heading {b.get('level', 1)}")
+            doc.add_paragraph(b["text"], style=f"Heading {b.get('level', 1)}").paragraph_format.keep_with_next = True
         elif t == "para":
             _inline(doc.add_paragraph(), b["text"])
         elif t in ("bullets", "numbered"):
@@ -357,6 +362,8 @@ def build(spec_path, out_path, root=None) -> dict:
                     _set_num(p, num_id)
                 _inline(p, it)
         elif t == "table":
+            if doc.paragraphs:
+                doc.paragraphs[-1].paragraph_format.keep_with_next = True
             _table(doc, c, b, usable)
         elif t == "callout":
             _callout(doc, c, b, usable)

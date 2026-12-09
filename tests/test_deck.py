@@ -183,3 +183,30 @@ def test_onboarding_fixture_builds_clean(tmp_path):
     assert not r["warnings"], r["warnings"]
     kinds = {i["kind"] for i in deck.check("o.pptx", root=tmp_path)["issues"]}
     assert not kinds & {"mixed_units", "overflow", "font_size", "em_dash"}, kinds
+
+
+def _tbl(prs):
+    return [sh for sh in prs.slides[0].shapes if sh.has_table][0].table
+
+
+def test_table_highlight_one_based_text_and_widths(tmp_path):
+    rows = [["A: hold", "Keep the current setup running with no changes at all", "10"],
+            ["B: extend", "Extend the pilot to two more regions next quarter", "25"]]
+    for hl, want in ((2, 2), (1, 1), ("b: ex", 2)):
+        tb = _tbl(_one(tmp_path, {"layout": "table", "title": "B wins on cost and reach", "columns": ["Option", "Description", "Cost"],
+                                  "rows": rows, "highlight_row": hl}))
+        hot = [r for r in (1, 2) if tb.cell(r, 0).text_frame.paragraphs[0].runs[0].font.bold]
+        assert hot == [want]
+    w = [c.width for c in tb.columns]
+    assert w[1] > w[0] > w[2] and w[2] >= 0.11 * sum(w)
+    with pytest.raises(ValueError, match="highlight_row"):
+        _one(tmp_path, {"layout": "table", "title": "B wins on cost and reach", "columns": ["a", "b"],
+                        "rows": [["x", "1"]], "highlight_row": 2})
+
+
+def test_compare_highlight_one_based_and_text(tmp_path):
+    ops = [{"name": "A: Patch", "points": ["Low cost"]}, {"name": "B: Redesign", "points": ["Halves time"]}]
+    for hl in (2, "b: re"):
+        _one(tmp_path, {"layout": "compare", "title": "Option B gets the most", "options": ops, "highlight": hl})
+    with pytest.raises(ValueError, match="highlight"):
+        _one(tmp_path, {"layout": "compare", "title": "Option B gets the most", "options": ops, "highlight": 0})

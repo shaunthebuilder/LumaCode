@@ -50,7 +50,7 @@ To edit a document you built, change `doc.json` and rebuild. To edit a `.docx` s
     {"type": "callout", "tone": "info", "title": "Decision needed", "text": "Approve by 20 March to start in April."},
     {"type": "bullets", "items": ["First point", "Second point"]},
     {"type": "numbered", "items": ["Step one", "Step two"]},
-    {"type": "table", "columns": ["Option", "Cost", "Impact"], "rows": [["A", "Low", "Low"], ["B", "Medium", "High"]], "highlight_row": 1},
+    {"type": "table", "columns": ["Option", "Cost", "Impact"], "rows": [["A", "Low", "Low"], ["B", "Medium", "High"]], "highlight_row": 2},
     {"type": "quote", "text": "...", "by": "..."},
     {"type": "image", "path": "chart.png", "caption": "Churn by quarter", "width_in": 6},
     {"type": "pagebreak"},
@@ -59,7 +59,7 @@ To edit a document you built, change `doc.json` and rebuild. To edit a `.docx` s
 }
 ```
 
-Inline `**bold**` and `*italic*` work in `para`, list items and table cells. `page` is `A4` or `Letter`. Themes: `warm`, `cool`, `mono`.
+Inline `**bold**` and `*italic*` work in `para`, list items and table cells. A table's `highlight_row` picks the row to stress, counting from 1, or the first words of the row. `page` is `A4` or `Letter`. Themes: `warm`, `cool`, `mono`.
 
 ## Before you say it's done
 
