@@ -114,6 +114,7 @@ class Session:
         self.busy = False
         self.mcp_ready = asyncio.Event()  # set when Qwen Code's tools/list reaches our /mcp
         self.mcp_waited = False
+        self.listeners: list = []  # loop engine hooks: fn(kind, data) on every event
 
     @property
     def id(self) -> str:
@@ -141,6 +142,11 @@ class Session:
         ev = {"ts": now(), "type": kind, **data}
         with open(self.events, "a") as f:
             f.write(json.dumps(ev) + "\n")
+        for cb in list(self.listeners):
+            try:
+                cb(kind, data)
+            except Exception:
+                log.exception("listener failed")
         dead = []
         for ws in self.subscribers:
             try:
@@ -471,6 +477,10 @@ class Daemon:
         self.sandbox = os.environ.get("LUMA_SANDBOX", "1") != "0"  # srt on by default
         self.started = now()
         self.tools = skills.available_tools()  # verdicts are recomputed against these at start
+        self.loops: dict = {}  # id -> loop.Loop
+        self.loop_tasks: dict = {}
+        self.loop_runner = None  # tests inject a fake; default is loop.SessionRunner(self)
+        self.loop_opts: dict = {}  # extra Loop kwargs (tests)
 
     def load(self) -> None:
         SESSIONS.mkdir(parents=True, exist_ok=True)
@@ -567,6 +577,54 @@ class Daemon:
         return {"id": aid, "status": status}
 
     # ---- HTTP ----------------------------------------------------------------
+    # -- loops
+    def loop_index_path(self) -> Path:
+        return DATA / "loops.json"
+
+    def _loop_index(self) -> dict:
+        p = self.loop_index_path()
+        return json.loads(p.read_text()) if p.exists() else {}
+
+    def start_loop(self, lp) -> None:
+        from . import loop as loopmod  # noqa: F401
+        self.loops[lp.id] = lp
+        idx = self._loop_index()
+        idx[lp.id] = lp.root
+        try:
+            self.loop_index_path().parent.mkdir(parents=True, exist_ok=True)
+            self.loop_index_path().write_text(json.dumps(idx, indent=1))
+        except OSError:
+            log.exception("loop index write failed")
+        self.loop_tasks[lp.id] = asyncio.create_task(lp.run())
+
+    def make_loop(self, d: str, **kw):
+        from .loop import Loop, SessionRunner, splash_judge
+        jcfg = self.policy.get("judge", {})
+
+        async def judge(state):
+            return await splash_judge(jcfg["url"], jcfg.get("model", "qwen4-35b-a3b"), state)
+        opts = {"judge": judge if jcfg.get("url") else None, **self.loop_opts, **kw}
+        return Loop(d, self.loop_runner or SessionRunner(self), **opts)
+
+    async def resume_loops(self) -> None:
+        for lid, d in self._loop_index().items():
+            sp = Path(d) / ".luma" / "loops" / lid / "state.json"
+            try:
+                st = json.loads(sp.read_text())
+            except (OSError, ValueError):
+                continue
+            if st.get("status") not in ("running", "paused", "setup"):
+                continue
+            lp = self.make_loop(d, id=lid)
+            if time.time() >= st.get("deadline", 0):
+                lp.state["status"] = "stopped"
+                lp.state["error"] = "past deadline at daemon restart"
+                lp.save()
+                lp.report()
+                self.loops[lid] = lp
+            else:
+                self.start_loop(lp)
+
     def app(self) -> web.Application:
         r = web.RouteTableDef()
 
@@ -835,6 +893,46 @@ class Daemon:
             crafts.save_settings(cur)
             return web.json_response({"voice_skill": cur.get("voice_skill")})
 
+        @r.post("/loops")
+        async def loop_new(req):
+            b = await req.json()
+            try:
+                hours = float(b.get("hours", 1))
+                if not b.get("dir") or not b.get("goal") or not (0.1 <= hours <= 12):
+                    raise ValueError("need dir, goal and hours in 0.1-12")
+                d = os.path.realpath(os.path.expanduser(b["dir"]))
+                if not os.path.isdir(d):
+                    raise ValueError("dir does not exist")
+            except (ValueError, TypeError) as e:
+                return web.json_response({"error": str(e)}, status=400)
+            busy = [l for l in self.loops.values() if l.root == d and l.state["status"] in ("setup", "running", "paused")]
+            if busy:
+                return web.json_response({"error": f"loop {busy[0].id} already active here"}, status=409)
+            lp = self.make_loop(d, goal=b["goal"], hours=hours, kind=mcp_http.kind_of(b.get("kind") or "build"),
+                                check=b.get("check"), main=b.get("main"))
+            self.start_loop(lp)
+            return web.json_response({"id": lp.id}, status=201)
+
+        @r.get("/loops")
+        async def loop_list(req):
+            return web.json_response([l.summary() for l in self.loops.values()])
+
+        def the_loop(req):
+            lp = self.loops.get(req.match_info["lid"])
+            if not lp:
+                raise web.HTTPNotFound(text="no such loop")
+            return lp
+
+        @r.get("/loops/{lid}")
+        async def loop_get(req):
+            return web.json_response(the_loop(req).detail())
+
+        @r.post("/loops/{lid}/stop")
+        async def loop_stop(req):
+            lp = the_loop(req)
+            lp.stop()
+            return web.json_response({"stopping": True, "status": lp.state["status"]})
+
         @r.get("/health")
         async def health(req):
             return web.json_response({"ok": True})
@@ -869,6 +967,10 @@ class Daemon:
 
         async def gw_start(_):
             await self.gw.start()
+            try:
+                await self.resume_loops()
+            except Exception:
+                log.exception("loop resume failed")
 
         async def gw_stop(_):
             await self.gw.stop()
