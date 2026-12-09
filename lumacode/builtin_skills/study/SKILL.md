@@ -13,7 +13,8 @@ You write the content as a JSON spec and `study_build` turns it into one HTML fi
 2. **List what must be learned**: the key ideas, terms and skills the syllabus expects at this level, and the common mistakes. If sources or photos of a textbook were given, cover everything in them and nothing beyond the level.
 3. **Write `study.json`** (spec below), then run `study_build`.
 4. **Run `app_check`** on the page if it's available: no console errors, the quiz scores correctly.
-5. **Reply** with the path, the topics covered, and the reading and quiz times.
+5. **Run `visual_review`** on the file and fix every high-severity issue, then build and review once more. Stop after two review rounds.
+6. **Reply** with the path, the topics covered, and the reading and quiz times.
 
 ## Teaching rules
 

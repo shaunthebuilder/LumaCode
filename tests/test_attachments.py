@@ -140,5 +140,5 @@ def test_model_text_gets_block_user_event_does_not(tmp_path):
     assert user["text"] == "summarise this" and user["attachments"] == ["attachments/report.pdf", "attachments/chart.png"]
     text = prompts[0]
     assert "[Attached files]" in text
-    assert "- attachments/report.pdf (PDF, 2 pages; text in attachments/report.pdf.txt)" in text
-    assert "attachments/chart.png (image; you can't see images" in text
+    assert "- attachments/report.pdf (PDF, 2 pages; text in attachments/report.pdf.txt; read_file shows the pages)" in text
+    assert "attachments/chart.png (image; look at it with read_file" in text

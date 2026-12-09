@@ -12,7 +12,8 @@ description: Build or improve a small web app, page, game or interactive artifac
 3. **Build the flow end to end** before any polish.
 4. **Run `app_check`** on the page: it loads it in a real browser, reports console errors and a screenshot, and can run a short click-through. Fix every error.
 5. **Polish** (below), then run `app_check` again.
-6. **Reply** with the path, how to use it in two lines, and anything left out.
+6. **Run `visual_review`** on the page and fix every high-severity issue, then build and review once more. Stop after two review rounds.
+7. **Reply** with the path, how to use it in two lines, and anything left out.
 
 ## Make it work
 

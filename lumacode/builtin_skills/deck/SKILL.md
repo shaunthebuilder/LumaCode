@@ -20,7 +20,8 @@ You build decks from a JSON spec with `deck_build`, check them with `deck_check`
 4. **Write `deck.json`**, then run `deck_build`.
 5. **Run `deck_check`** and fix every issue in the spec. Rebuild until it's clean.
 6. **Run `deck_render`** so the owner can see the pages.
-7. **Reply** with the file path, the governing thought, and the titles as a numbered list. Say what you assumed.
+7. **Run `visual_review`** on the file and fix every high-severity issue, then build and review once more. Stop after two review rounds.
+8. **Reply** with the file path, the governing thought, and the titles as a numbered list. Say what you assumed.
 
 To change a deck later, edit `deck.json` and rebuild. To change a `.pptx` you didn't build, run `deck_import` first, which writes a spec you can edit.
 

@@ -301,6 +301,7 @@ class Session:
             item = await self.queue.get()
             text, atts = item if isinstance(item, tuple) else (item, [])
             self.busy = True
+            self.turn_t0 = time.monotonic()
             try:
                 await (self._run_prompt(text, atts) if atts else self._run_prompt(text))
             except Exception as e:
@@ -454,7 +455,7 @@ def describe_attachment(rel: str, root: Path) -> str:
     p = root / rel
     kind = attach_type(p.name)
     if kind == "image":
-        return f"- {rel} (image; you can't see images, but you can place this file in decks and documents)"
+        return f"- {rel} (image; look at it with read_file)"
     bits = [kind]
     for side in (p.name + ".txt", p.name + ".csv", p.stem + ".deck.json"):
         q = p.with_name(side)
@@ -463,7 +464,8 @@ def describe_attachment(rel: str, root: Path) -> str:
                 n = q.read_text(errors="replace").count("\f")
                 if n:
                     bits.append(f"{n} page{'s' if n != 1 else ''}")
-            return f"- {rel} ({', '.join(bits)}; text in {Path(rel).parent / side})"
+            tail = "; read_file shows the pages" if p.suffix.lower() == ".pdf" else ""
+            return f"- {rel} ({', '.join(bits)}; text in {Path(rel).parent / side}{tail})"
     return f"- {rel} ({', '.join(bits)})"
 
 
@@ -1006,6 +1008,15 @@ class Daemon:
                                  return_exceptions=True)
 
     async def _on_shutdown(self, app) -> None:
+        for s in list(self.sessions.values()):
+            if getattr(s, "busy", False):
+                try:
+                    secs = round(time.monotonic() - (getattr(s, "turn_t0", None) or time.monotonic()), 1)
+                    s.meta["error"] = "interrupted by daemon restart"
+                    s.save()
+                    await s.emit("turn_end", {"stopReason": "interrupted", "seconds": secs})
+                except Exception:
+                    log.exception("interrupt notice failed")
         await self.close_streams()
         workers = [s.worker for s in self.sessions.values() if getattr(s, "worker", None) and not s.worker.done()]
         for w in workers:

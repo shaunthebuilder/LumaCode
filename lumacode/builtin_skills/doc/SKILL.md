@@ -14,7 +14,8 @@ You build documents from a JSON spec with `doc_build`, check them with `doc_chec
 3. **Write `doc.json`**, then run `doc_build`.
 4. **Run `doc_check`** and fix every issue in the spec. Rebuild until it's clean.
 5. **Run `doc_render`** so the owner can see the pages and the page count.
-6. **Reply** with the path, the bottom line, the page count and any assumptions.
+6. **Run `visual_review`** on the file and fix every high-severity issue, then build and review once more. Stop after two review rounds.
+7. **Reply** with the path, the bottom line, the page count and any assumptions.
 
 To edit a document you built, change `doc.json` and rebuild. To edit a `.docx` someone else wrote, run `doc_import` to read it as a spec, then use `doc_revise` with exact find and replace pairs, so every change shows as a tracked change. Keep each `find` short and unique.
 
