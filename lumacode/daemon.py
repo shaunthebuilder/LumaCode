@@ -33,7 +33,7 @@ from .gateway import GW_HOST, GW_PORT, Gateway, build_card
 from .judge import judge
 from .policy import Ctx, Decision, decide_tool, load_policy
 
-STANDBY_AFTER = 60  # seconds of quiet after the last turn before the model is released
+STANDBY_AFTER = 10  # seconds of quiet after a finished turn before the model is released (a stopped turn: at once)
 log = logging.getLogger("lumad")
 MAX_TURNS = 50
 
@@ -305,6 +305,7 @@ class Session:
             item = await self.queue.get()
             text, atts = item if isinstance(item, tuple) else (item, [])
             self.busy = True
+            self.last_stop = None
             self.turn_t0 = time.monotonic()
             try:
                 await (self._run_prompt(text, atts) if atts else self._run_prompt(text))
@@ -315,7 +316,8 @@ class Session:
                 await self.emit("error", {"message": str(e)[:500]})
             finally:
                 self.busy = False
-        self.d.schedule_standby()
+        # Stopped by the user: hand the model's memory back now, not after the usual short wait.
+        self.d.schedule_standby(0 if getattr(self, "last_stop", None) == "cancelled" else None)
 
     async def wait_mcp(self, timeout: float = 10.0) -> None:
         """Hold the first prompt until Qwen Code has listed our MCP tools (else model call 1 lacks them)."""
@@ -362,7 +364,7 @@ class Session:
         t0 = time.monotonic()
         res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
                                                         "prompt": [{"type": "text", "text": guide + model_text + card}]})
-        stop = await self._follow_up(text, res.get("stopReason"))
+        stop = self.last_stop = await self._follow_up(text, res.get("stopReason"))
         secs = round(time.monotonic() - t0, 1)
         memory.log(self.meta["dir"], f"[{self.id}] turn ended: {stop} in {secs}s")
         await self.emit("turn_end", {"stopReason": stop, "seconds": secs})
@@ -1063,17 +1065,25 @@ class Daemon:
             return False
         return not any(l.state.get("status") in ("setup", "running") for l in getattr(self, "loops", {}).values())
 
-    async def _standby_after(self, delay: float) -> None:
+    async def _standby_after(self, delay: float, tries: int = 15) -> None:
         await asyncio.sleep(delay)
         gw = getattr(self, "gw", None)
-        if not self._all_idle() or not (gw and gw.upstream):
+        if not (gw and gw.upstream):
             return
-        try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as c:
-                async with c.post(gw.upstream + "/memory/release") as r:
-                    log.info("standby: model memory release -> %s", r.status)
-        except Exception as e:
-            log.info("standby: release failed: %s", e)
+        # Splash answers 409 while a cancelled request is still winding down, so try again each second.
+        for _ in range(tries):
+            if not self._all_idle():
+                return
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as c:
+                    async with c.post(gw.upstream + "/memory/release") as r:
+                        log.info("standby: model memory release -> %s", r.status)
+                        if r.status != 409:
+                            return
+            except Exception as e:
+                log.info("standby: release failed: %s", e)
+                return
+            await asyncio.sleep(1)
 
     async def model_status(self) -> dict:
         """Upstream model server: reachable, models served, and whether a call is backing off now."""
