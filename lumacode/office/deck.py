@@ -742,6 +742,137 @@ def build(spec_path, out_path, root=None) -> dict:
     return {"path": str(out), "slides": len(spec["slides"]), "warnings": c.warnings}
 
 
+# ---------- effective font sizes (placeholder inheritance) ----------
+
+_TITLE_TYPES = ("TITLE", "CENTER_TITLE")
+
+
+def _lvl_sz(el, level):
+    """Size in pt from an lstStyle-like element at a 0-based level, or None."""
+    if el is None:
+        return None
+    from pptx.oxml.ns import qn
+    lp = el.find(qn(f"a:lvl{level + 1}pPr"))
+    d = lp.find(qn("a:defRPr")) if lp is not None else None
+    if d is not None and d.get("sz"):
+        return int(d.get("sz")) / 100
+    return None
+
+
+def _ph_type(sh):
+    try:
+        return sh.placeholder_format.type.name if sh.is_placeholder else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _shape_lst(sh):
+    from pptx.oxml.ns import qn
+    tb = sh._element.find(".//" + qn("p:txBody"))
+    return tb.find(qn("a:lstStyle")) if tb is not None else None
+
+
+def _match_ph(container, idx, typ):
+    phs = list(container.placeholders)
+    for ph in phs:
+        if idx is not None and ph.placeholder_format.idx == idx:
+            return ph
+    want = ("TITLE",) if typ in _TITLE_TYPES else (typ,)
+    for ph in phs:
+        if _ph_type(ph) in want or (typ in _TITLE_TYPES and _ph_type(ph) in _TITLE_TYPES):
+            return ph
+    if typ == "OBJECT" or typ == "BODY":
+        for ph in phs:
+            if _ph_type(ph) in ("BODY", "OBJECT"):
+                return ph
+    return None
+
+
+def effective_font_size(shape, paragraph, run=None, cache=None) -> float:
+    """The font size (pt) PowerPoint actually uses for a run, following placeholder inheritance."""
+    from pptx.oxml.ns import qn
+    if run is not None and run.font.size is not None:
+        return run.font.size.pt
+    pPr = paragraph._p.find(qn("a:pPr"))
+    d = pPr.find(qn("a:defRPr")) if pPr is not None else None
+    if d is not None and d.get("sz"):
+        return int(d.get("sz")) / 100
+    end = paragraph._p.find(qn("a:endParaRPr"))
+    if run is None and not paragraph.runs and end is not None and end.get("sz"):
+        return int(end.get("sz")) / 100
+    lvl = paragraph.level or 0
+    v = _lvl_sz(_shape_lst(shape), lvl)
+    if v is not None:
+        return v
+    cache = {} if cache is None else cache
+    typ = _ph_type(shape)
+    idx = shape.placeholder_format.idx if typ else None
+    slide = shape.part.slide if hasattr(shape.part, "slide") else None
+    key = (id(shape.part), idx, typ, lvl)
+    if key in cache:
+        return cache[key]
+    out = None
+    layout = getattr(slide, "slide_layout", None) if slide is not None else None
+    master = layout.slide_master if layout is not None else None
+    if typ and layout is not None:
+        for cont in (layout, master):
+            ph = _match_ph(cont, idx if cont is layout else None, typ)
+            out = _lvl_sz(_shape_lst(ph), lvl) if ph is not None else None
+            if out is not None:
+                break
+    if out is None and master is not None:
+        tx = master._element.find(qn("p:txStyles"))
+        if tx is not None:
+            nm = "p:titleStyle" if typ in _TITLE_TYPES else "p:bodyStyle" if typ else "p:otherStyle"
+            out = _lvl_sz(tx.find(qn(nm)), lvl)
+    cache[key] = out if out is not None else 18.0
+    return cache[key]
+
+
+def _frame_items(sh, cache):
+    """[(text, size_pt)] per paragraph at the effective size of its first run."""
+    return [(pa.text, effective_font_size(sh, pa, pa.runs[0] if pa.runs else None, cache))
+            for pa in sh.text_frame.paragraphs]
+
+
+def _need_in(items, w_in):
+    pt = sum(max(1, math.ceil(len(t) / max(1, int((w_in - 0.2) * 72 / (s * 0.52))))) * s * 1.2 for t, s in items)
+    return pt / 72 + 0.1
+
+
+def _fit_shape(sh, cache, out, n):
+    """Shrink a text frame's runs in 2pt steps until the estimate fits; record it in out."""
+    from pptx.oxml.ns import qn
+    from pptx.util import Pt
+    if sh is None or not sh.has_text_frame or not sh.text_frame.text.strip() or not sh.width or not sh.height:
+        return
+    floor = 24 if _ph_type(sh) in _TITLE_TYPES else 14
+    items = _frame_items(sh, cache)
+    w, h = Emu(sh.width).inches, Emu(sh.height).inches
+    top = max(s for _, s in items)
+    if _need_in(items, w) <= h:
+        return
+    to = top
+    while to > floor:
+        to = max(floor, to - 2)
+        if _need_in([(t, min(s, to)) for t, s in items], w) <= h:
+            break
+    for pa in sh.text_frame.paragraphs:
+        for r in pa.runs:
+            r.font.size = Pt(min(effective_font_size(sh, pa, r, cache), to))
+    bp = sh.text_frame._txBody.find(qn("a:bodyPr"))
+    if bp is not None:
+        for tag in ("a:spAutoFit", "a:noAutofit", "a:normAutofit"):
+            for e in bp.findall(qn(tag)):
+                bp.remove(e)
+        from lxml import etree
+        el = etree.SubElement(bp, qn("a:normAutofit"))
+        bp.remove(el)
+        warp = bp.find(qn("a:prstTxWarp"))
+        (warp.addnext(el) if warp is not None else bp.insert(0, el))
+    out.append({"slide": n, "shape": sh.name, "from": top, "to": to})
+
+
 def check(path, root=None) -> dict:
     p = safe(path, root)
     issues: list[dict] = []
@@ -762,6 +893,7 @@ def check(path, root=None) -> dict:
     ours = (prs.core_properties.comments or "").strip() == "lumacode"
     for n, sl in enumerate(prs.slides, 1):
         layout, title, words, visual = None, None, 0, False
+        cache: dict = {}
         for sh in sl.shapes:
             if sh.shape_type in (MSO_SHAPE_TYPE.PICTURE, MSO_SHAPE_TYPE.CHART, MSO_SHAPE_TYPE.TABLE) \
                     or sh.has_chart or (sh.name in ("card", "marker") and not sh.text_frame.text.strip()
@@ -791,12 +923,19 @@ def check(path, root=None) -> dict:
                 title = tf.text.strip()
             elif nm not in ("footer", "number", "marker"):
                 words += len(tf.text.split())
-            sizes = [r.font.size.pt for pa in tf.paragraphs for r in pa.runs if r.font.size is not None]
-            size = sizes[0] if sizes else 18
-            paras = [(pa.text, ((pa.runs[0].font.size.pt if pa.runs and pa.runs[0].font.size else size) / size))
-                     for pa in tf.paragraphs]
-            if not fits(paras, size, Emu(sh.width).inches, Emu(sh.height).inches):
+            items = _frame_items(sh, cache)
+            size = max(sz for _, sz in items)
+            w_in, h_in = Emu(sh.width or 0).inches, Emu(sh.height or 0).inches
+            need = _need_in(items, w_in)
+            if w_in and need > h_in:
                 add(n, "overflow", f"text '{tf.text[:40]}' likely overflows its box at {size:g}pt")
+                bottom = (sh.top or 0) + Emu(int((need - 0.1) * 914400))
+                for o in sl.shapes:
+                    if o is sh or not o.has_text_frame or not o.text_frame.text.strip() or o.top is None:
+                        continue
+                    if o.top > (sh.top or 0) and bottom > o.top and (sh.top or 0) + (sh.height or 0) <= o.top + Emu(45720) \
+                            and o.left < (sh.left or 0) + (sh.width or 0) and (sh.left or 0) < o.left + o.width:
+                        add(n, "collision", f"text '{tf.text[:40]}' runs into '{o.text_frame.text[:30]}' below it")
         if sl.has_notes_slide and EM in sl.notes_slide.notes_text_frame.text:
             add(n, "em_dash", "em dash in speaker notes")
         for sh in sl.shapes:
@@ -1165,7 +1304,7 @@ def _pick_layout(prs, name, fallback):
     return fallback
 
 
-def deck_edit(path, ops, out_path=None, root=None) -> dict:
+def deck_edit(path, ops, out_path=None, root=None, fit=True) -> dict:
     """Change an existing .pptx in place: its masters, layouts, fonts and untouched slides stay as they are."""
     import datetime
     from pptx.oxml.ns import qn
@@ -1182,6 +1321,7 @@ def deck_edit(path, ops, out_path=None, root=None) -> dict:
     sid_of = {id(sl): el for sl, el in zip(orig, list(sldlst))}
     fallback = orig[1].slide_layout if len(orig) > 1 else prs.slide_layouts[1 if len(prs.slide_layouts) > 1 else 0]
     applied, not_found, deleted = [], [], set()
+    touched: list = []
     for i, o in enumerate(ops, 1):
         k = o["op"]
         n = o.get("slide")
@@ -1194,6 +1334,7 @@ def deck_edit(path, ops, out_path=None, root=None) -> dict:
                 not_found.append({"op": i, "slide": n, "what": "title placeholder"})
                 continue
             _set_tf(t.text_frame, [o["text"].strip()])
+            touched.append((sl, t))
         elif k == "replace_text":
             targets = [s for j, s in enumerate(orig, 1) if j not in deleted] if n == "all" else [sl]
             hits = 0
@@ -1208,10 +1349,12 @@ def deck_edit(path, ops, out_path=None, root=None) -> dict:
                         if one:
                             for r in one:
                                 hits += r.text.count(o["find"])
+                                touched.append((s_, sh))
                                 r.text = r.text.replace(o["find"], o["replace"])
                         else:
                             full = para.text
                             hits += full.count(o["find"])
+                            touched.append((s_, sh))
                             runs = para.runs
                             runs[0].text = full.replace(o["find"], o["replace"])
                             for r in runs[1:]:
@@ -1225,6 +1368,7 @@ def deck_edit(path, ops, out_path=None, root=None) -> dict:
                 not_found.append({"op": i, "slide": n, "what": "body placeholder"})
                 continue
             _set_tf(b.text_frame, [x.strip() for x in o["items"]])
+            touched.append((sl, b))
         elif k == "chart":
             _edit_chart(prs, sl, o)
         elif k == "notes":
@@ -1234,10 +1378,12 @@ def deck_edit(path, ops, out_path=None, root=None) -> dict:
             new = prs.slides.add_slide(lay)
             if new.shapes.title is not None:
                 new.shapes.title.text_frame.text = o["title"].strip()
+                touched.append((new, new.shapes.title))
             if o.get("items"):
                 b = _body_ph(new)
                 if b is not None:
                     _set_tf(b.text_frame, [x.strip() for x in o["items"]])
+                    touched.append((new, b))
             el = sldlst[-1]
             after = o["after"]
             if after >= 1:
@@ -1254,6 +1400,14 @@ def deck_edit(path, ops, out_path=None, root=None) -> dict:
             sldlst.remove(el)
             sldlst.insert(min(o["to"], len(sldlst) + 1) - 1, el)
         applied.append(i)
+    fitted: list = []
+    if fit:
+        order = {id(sl_): j for j, sl_ in enumerate(prs.slides, 1)}
+        seen = set()
+        for sl_, sh in touched:
+            if id(sl_) in order and (id(sl_), sh.shape_id) not in seen:
+                seen.add((id(sl_), sh.shape_id))
+                _fit_shape(sh, {}, fitted, order[id(sl_)])
     backup = None
     if out == p:
         base = Path(root).resolve() if root is not None else p.parent
@@ -1264,4 +1418,4 @@ def deck_edit(path, ops, out_path=None, root=None) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     prs.save(out)
     return {"path": str(out), "backup": str(backup) if backup else None, "applied": applied,
-            "not_found": not_found, "slides": len(prs.slides)}
+            "not_found": not_found, "slides": len(prs.slides), "fitted": fitted}

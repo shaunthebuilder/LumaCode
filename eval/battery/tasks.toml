@@ -19,7 +19,8 @@ kind = "write"
 fixtures = "deck-iterate"
 prompt = """In quarterly.pptx, turn slide 3 into a chart, rewrite every title as a one-sentence takeaway,
 and add a closing slide with three next steps. Keep everything else as it is."""
-checks = ["file:quarterly.pptx", "pptx_opens", "deck_check_clean", "no_em_dash", "slide_has_chart:3", "slides_between:7:8"]
+# The owner said "keep everything else as it is", so their own bullet slides are not a defect here.
+checks = ["file:quarterly.pptx", "pptx_opens", "deck_check_clean:wall_of_bullets", "no_em_dash", "slide_has_chart:3", "slides_between:7:8"]
 rubric = ["framing", "visual_richness", "aesthetics", "faithfulness"]
 
 [[task]]

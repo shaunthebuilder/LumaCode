@@ -53,9 +53,28 @@ def test_search_uses_ddgs_without_key(monkeypatch):
     monkeypatch.setattr(web, "_KEY", [None])
     class Fake:
         def __init__(self, timeout=None): pass
-        def text(self, q, max_results=6):
-            return [{"title": "T", "href": "https://x.test", "body": "snip"}] * 10
+        def text(self, q, max_results=6, backend=None):
+            return [{"title": "T", "href": f"https://x.test/{i}", "body": "snip"} for i in range(10)]
     import ddgs
     monkeypatch.setattr(ddgs, "DDGS", Fake)
     r = web.search("q", 3)
-    assert len(r) == 3 and r[0] == {"title": "T", "url": "https://x.test", "snippet": "snip"}
+    assert len(r) == 3 and r[0] == {"title": "T", "url": "https://x.test/0", "snippet": "snip"}
+
+
+def test_search_skips_engines_with_relative_links(monkeypatch):
+    monkeypatch.setattr(web, "_KEY", [None])
+    calls = []
+    class Fake:
+        def __init__(self, timeout=None): pass
+        def text(self, q, max_results=6, backend=None):
+            calls.append(backend)
+            if backend == "yahoo":
+                raise RuntimeError("No results found.")
+            if backend == "yandex":
+                return [{"title": "R", "href": "/go/v1/abc", "body": ""}]
+            return [{"title": "A", "href": "https://a.test/" + backend, "body": "s"}]
+    import ddgs
+    monkeypatch.setattr(ddgs, "DDGS", Fake)
+    r = web.search("q", 2)
+    assert [x["url"] for x in r] == ["https://a.test/startpage", "https://a.test/mojeek"]
+    assert calls[:4] == ["yahoo", "yandex", "startpage", "mojeek"]

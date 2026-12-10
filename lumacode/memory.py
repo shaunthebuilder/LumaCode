@@ -17,6 +17,9 @@ from .config import APPROVAL_SECTIONS, PROFILE, STATE_SECTIONS
 
 MAX_LINE = 300
 VALID_SECTIONS = set(STATE_SECTIONS) | {"profile"}
+# Names the model reaches for that mean an existing section.
+SECTION_ALIASES = {"facts": "Gotchas", "notes": "Gotchas", "learnings": "Gotchas", "todo": "Next",
+                   "tasks": "Next", "status": "Now", "plan": "Next", "preferences": "profile"}
 
 
 def now() -> str:
@@ -54,6 +57,9 @@ def normalise_section(section: str) -> str:
     for v in VALID_SECTIONS:
         if v.lower() == s.lower():
             return v
+    alias = SECTION_ALIASES.get(s.lower())
+    if alias:
+        return alias
     raise MemoryError_(f"unknown section {section!r}; use one of {sorted(VALID_SECTIONS)}")
 
 

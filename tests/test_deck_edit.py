@@ -63,3 +63,27 @@ def test_import_no_title_dupes(proj):
     assert r["template"] == "own" and "deck_edit" in r["summary"] and r["slide_sizes"]["width_in"] > 0
     for s in json.loads(Path(r["path"]).read_text())["slides"]:
         assert all(deck._norm(x) != deck._norm(s["title"]) for x in s.get("items", []))
+
+
+LONG = "Quarterly revenue grew fourteen percent as enterprise renewals offset slower new logo growth"
+
+
+def test_effective_size_title():
+    prs = Presentation(str(FIX))
+    t = prs.slides[1].shapes.title
+    assert deck.effective_font_size(t, t.text_frame.paragraphs[0], None) == 44
+
+
+def test_long_title_fitted(proj):
+    assert len(LONG.split()) == 13
+    r = deck.deck_edit("q.pptx", [{"op": "set_title", "slide": 2, "text": LONG}], root=proj)
+    assert r["fitted"] and r["fitted"][0]["slide"] == 2
+    t = Presentation(str(proj / "q.pptx")).slides[1].shapes.title
+    assert all(x.font.size is not None and x.font.size.pt <= 32 for p in t.text_frame.paragraphs for x in p.runs)
+    assert not [i for i in deck.check("q.pptx", proj)["issues"] if i["slide"] == 2 and i["kind"] in ("overflow", "collision")]
+
+
+def test_long_title_unfitted_flagged(proj):
+    r = deck.deck_edit("q.pptx", [{"op": "set_title", "slide": 2, "text": LONG}], root=proj, fit=False)
+    assert r["fitted"] == []
+    assert [i for i in deck.check("q.pptx", proj)["issues"] if i["slide"] == 2 and i["kind"] == "overflow"]

@@ -10,3 +10,11 @@ One line per graded run, newest last. Grades are 1 to 5 per rubric dimension (se
 | 2026-12-10 | email-reply | 2 (runner) | checks 5/5 | 56 s, 5 calls, 16.6K | policy fix, runner |
 | 2026-12-10 | deck-iterate | 1 | framing 4, visual 3, aesthetics 3, faithfulness 2 | 73 s, 8 calls | baseline: import + rebuild loses the owner's template |
 | 2026-12-10 | doc-memo | 1 | structure 5, clarity 4, finish 3, voice 4 | turn cut by daemon restart after build | baseline |
+| 2026-12-10 | deck-proposal | 3 (live) | storytelling 5, framing 5, visual 5, aesthetics 4, voice 4 | 195 s, 14 calls, 25.7K | visual_review rounds, summary and scorecard layouts |
+| 2026-12-10 | deck-iterate | 2 | framing 4, visual 3, aesthetics 3, faithfulness 5 | 62 s, 7 calls, 16.5K | deck_edit in place |
+| 2026-12-10 | doc-memo | 2 (runner) | checks 6/6, 2 pages; rubric not graded yet | 182 s, 18 calls, 22.4K | table rows never split, headings keep with next (66ce33f) |
+| 2026-12-10 | doc-revise | 1 (runner) | checks 4/4, 4 insertions and 5 deletions tracked | 71 s, 7 calls, 17.5K | baseline |
+| 2026-12-10 | study-page | 1 (runner) | checks 5/5: offline, quiz scores, prints A4 | 296 s, 10 calls, 28.3K | baseline |
+| 2026-12-10 | web-app | 1 (runner) | checks 4/4: add, tick, reload keeps data | 101 s, 9 calls, 14.0K | baseline |
+| 2026-12-10 | research-brief | 1 (runner) | checks 0/3: no brief.md, answer only in the reply | 127 s, 11 calls, 18.4K | baseline; found web_search returned nothing on every query (network rewrites bing, brave and google links), fixed by walking engines that give real URLs |
+| 2026-12-10 | mac-app | 1 (runner) | checks 2/2: swift build, app launches | 171 s, 8 calls, 24.6K | baseline |

@@ -172,13 +172,15 @@ def c_pptx_opens(ctx):
 
 
 @check("deck_check_clean")
-def c_deck_clean(ctx):
+def c_deck_clean(ctx, *ignore):
+    """deck_check_clean[:kind:kind] passes when every issue left is of an ignored kind."""
     from lumacode.office import deck
     p = one(ctx, ".pptx")
     if not p:
         return False, "no deck"
     r = deck.check(str(p), ctx.work)
-    return bool(r.get("ok")), json.dumps(r.get("issues", []))[:300]
+    issues = [i for i in r.get("issues", []) if i.get("kind") not in ignore]
+    return not issues, json.dumps(issues)[:300]
 
 
 @check("no_em_dash")

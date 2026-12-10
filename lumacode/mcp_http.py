@@ -327,6 +327,9 @@ async def _web(sess, name: str, args: dict) -> str:
             raise
         except Exception as e:
             raise ValueError(f"search failed: {e}")
+        if not r:
+            return ("No results. Try a shorter query with different words, or fetch_page a page you already "
+                    "know (the maker's site, docs, release notes). Say in your answer what you could not find.")
         return json.dumps(r, separators=(",", ":"), ensure_ascii=False)
     q = args.get("query") if isinstance(args.get("query"), str) and args["query"].strip() else None
     try:

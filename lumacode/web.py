@@ -52,9 +52,7 @@ def search(query: str, max_results: int = 6) -> list[dict]:
         rows = [{"title": x.get("title", ""), "url": x.get("url", ""), "snippet": x.get("content", ""),
                  "date": x.get("published_date")} for x in data.get("results", [])]
     else:
-        from ddgs import DDGS
-        rows = [{"title": x.get("title", ""), "url": x.get("href", ""), "snippet": x.get("body", ""),
-                 "date": x.get("date")} for x in DDGS(timeout=TIMEOUT).text(query, max_results=n * 2) or []]
+        rows = _ddgs_rows(query, n)
     out = []
     for r in [r for r in rows if str(r.get("url")).startswith(("http://", "https://"))][:n]:  # drop relative /go/ links
         r["snippet"] = (r["snippet"] or "")[:400]
@@ -62,6 +60,33 @@ def search(query: str, max_results: int = 6) -> list[dict]:
             r.pop("date", None)
         out.append(r)
     return out
+
+
+# Engines in the order tried. Some networks rewrite bing, brave and google result links into relative
+# /go/v1/ redirects, which are useless, so engines that return real URLs come first.
+ENGINES = ("yahoo", "yandex", "startpage", "mojeek", "duckduckgo", "brave", "bing", "google")
+
+
+def _ddgs_rows(query: str, n: int, budget: float = 16.0) -> list[dict]:
+    """Walk ENGINES until n absolute-URL results are in hand or the time budget runs out."""
+    import time
+    from ddgs import DDGS
+    rows, seen, end = [], set(), time.monotonic() + budget
+    for engine in ENGINES:
+        left = end - time.monotonic()
+        if left < 2 or len(rows) >= n:
+            break
+        try:
+            got = DDGS(timeout=min(6, int(left))).text(query, max_results=n * 2, backend=engine) or []
+        except Exception:
+            continue
+        for x in got:
+            url = x.get("href", "")
+            if url.startswith(("http://", "https://")) and url not in seen:
+                seen.add(url)
+                rows.append({"title": x.get("title", ""), "url": url, "snippet": x.get("body", ""),
+                             "date": x.get("date")})
+    return rows
 
 
 def check_url(url: str) -> str:

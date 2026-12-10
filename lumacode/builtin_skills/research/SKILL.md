@@ -17,6 +17,7 @@ description: Answer a question that needs current or outside facts, with every c
 
 ## Rules
 
+- Always write the file the user asked for, even when the evidence is thin: say what you couldn't find in the uncertain section rather than moving the answer into your reply.
 - Never cite a page you didn't fetch. Never invent a number, date, name or quote.
 - When sources disagree, say so and say which you trust more and why.
 - Give dates as dates ("March 2027"), not "recently".
