@@ -35,12 +35,21 @@ def detect(text: str, attachments=()) -> list[str]:
     return [k for k in ORDER if k in hits]
 
 
-def body(name: str, home: Path | None = None) -> str:
+def body(name: str, home: Path | None = None, project: str | None = None) -> str:
     src = skills.BUILTIN / name / "SKILL.md"
     if not src.is_file():
         src = (home or config.DATA) / "skills" / name / "SKILL.md"
     _, b = skills.parse_frontmatter(src.read_text())
-    return b.strip()
+    b = b.strip()
+    hv = skills.home_vars(src.parent) if project else {}
+    if hv:
+        copied = skills.seed_home(hv.values(), project)
+        b = skills.rewrite_home(b, hv.values(), project)
+        names = ", ".join(f"${v}" for v in hv)
+        b = (f"[Harness] In LumaCode this skill keeps its files in the project folder {project} ({names} is set to it)"
+             + (f"; your settings files were copied there ({', '.join(copied)})" if copied else "")
+             + ". Write nothing outside the project folder.\n\n" + b)
+    return b
 
 
 def load_settings(home: Path | None = None) -> dict:
@@ -73,15 +82,18 @@ def named_skills(text: str, home: Path | None = None) -> list[str]:
     return out
 
 
-def preamble(text: str, kind: str, done: list[str], home: Path | None = None, attachments=()) -> tuple[str, list[str]]:
+def preamble(text: str, kind: str, done: list[str], home: Path | None = None, attachments=(),
+             project: str | None = None) -> tuple[str, list[str]]:
     """Return (prefix, newly injected crafts). done is the session's already-injected list."""
     named = [c for c in named_skills(text, home) if c not in done]
     auto = [c for c in detect(text, attachments) if c not in done and c not in named and skills.enabled(c, kind, home)]
     picked = (named + auto)[:MAX_PER_PROMPT]
     if not picked:
         return "", []
-    out = "".join(f"[Harness] Craft guide for this task, from the {c} skill. Follow it.\n{body(c, home)}\n"
-                  f"[End of guide]\n\n" for c in picked)
+    out = "".join((f"[Harness] The user picked the {c} skill. Its full instructions are below, so don't load it or any "
+                   f"other skill with the skill tool unless these instructions say to. Follow them.\n"
+                   if c in named else f"[Harness] Craft guide for this task, from the {c} skill. Follow it.\n")
+                  + f"{body(c, home, project)}\n[End of guide]\n\n" for c in picked)
     voice = load_settings(home).get("voice_skill")
     if isinstance(voice, str) and voice and VOICE_CRAFTS & set(picked) and skills.enabled(voice, kind, home):
         out += f"[Harness] Write all text in the owner's voice: call the skill tool with name {voice} before writing.\n\n"

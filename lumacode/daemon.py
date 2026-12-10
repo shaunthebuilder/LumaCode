@@ -186,10 +186,13 @@ class Session:
         s["mcpServers"] = {mcp_http.MCP_NAME: {"httpUrl": f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/mcp",
                                                "trust": True, "alwaysLoadTools": True, "timeout": 30000}}
         (qh / "system.md").write_text(mcp_http.render_prompt(kind))
-        skills.place(qh, kind)
+        skills.place(qh, kind, project=self.meta["dir"], named=self.meta.get("named", []))
         # only skills LumaCode placed (user level); skip Qwen Code's bundled, project and extension skills
         s["skills"] = {"disabledLevels": ["project", "extension", "bundled"]}
         s["memory"] = {"enableManagedAutoMemory": False, "enableManagedAutoDream": False, "enableAutoSkill": False}
+        # Qwen Code's "suggested next prompt" re-reads the whole conversation after every turn (67 s on a 57K-token
+        # news run), keeping the model busy so it can't go to standby; LumaCode's UI never shows the suggestion.
+        s.setdefault("ui", {})["enableFollowupSuggestions"] = False
         (qh / "settings.json").write_text(json.dumps(s, indent=1))
         # frozen per session: profile, then project card, then task state
         (qh / CONTEXT_FILE).write_text(mcp_http.startup_line(self.meta["dir"]) + memory.build_context(self.meta["dir"]))
@@ -208,7 +211,10 @@ class Session:
         pol = self.d.policy
         cfg = {
             # allowLocalBinding off: no direct localhost; srt's allow-list proxy admits only 7789 of our ports.
-            "network": {"allowedDomains": [f"{GW_HOST}:{GW_PORT}"] + [d for d in pol["network"]["allowed_domains"] if not d.endswith(":7788")],
+            # An enabled skill may also reach the hosts its own scripts and config name (the news skill: its feeds).
+            "network": {"allowedDomains": [f"{GW_HOST}:{GW_PORT}"] + [d for d in pol["network"]["allowed_domains"] if not d.endswith(":7788")]
+                        + [h for h in skills.project_hosts(self.meta.get("kind", "build"), named=self.meta.get("named", []))
+                           if h not in ("127.0.0.1", "localhost")],
                         "deniedDomains": ["169.254.169.254", "127.0.0.1:7788", "localhost:7788"],
                         "allowLocalBinding": False},
             "filesystem": {
@@ -230,7 +236,8 @@ class Session:
             return
         promoted = memory.promote_auto(self.meta["dir"])
         qh = self._qwen_home()
-        env = dict(os.environ, QWEN_HOME=str(qh), LUMA_PROJECT=self.meta["dir"], QWEN_SYSTEM_MD=str(qh / "system.md"))
+        env = dict(os.environ, QWEN_HOME=str(qh), LUMA_PROJECT=self.meta["dir"], QWEN_SYSTEM_MD=str(qh / "system.md"),
+                   **skills.project_env(self.meta["dir"], self.meta.get("kind", "build"), named=self.meta.get("named", [])))
         self.acp = AcpClient(self.on_request, self.on_notify)
         await self.acp.start(self._argv(), self.meta["dir"], env, str(self.dir / "qwen.stderr.log"))
         init = await self.acp.request("initialize", {"protocolVersion": 1, "clientCapabilities": {
@@ -341,8 +348,14 @@ class Session:
         self.last_deny = None
         self.meta["turns"] = self.meta.get("turns", 0) + 1
         try:
+            # Skills the user names (/news) get their folders and sites in the sandbox before Qwen Code starts.
+            # min: a skill first named after the session's Qwen Code process started gets its guide but not its
+            # sandbox sites until that process restarts; restart it when such a skill shows up if this bites.
+            for n in crafts.named_skills(text):
+                if n not in self.meta.setdefault("named", []):
+                    self.meta["named"].append(n)
             guide, picked = crafts.preamble(text, self.meta.get("kind", "build"), self.meta.get("crafts", []),
-                                          attachments=attachments)
+                                          attachments=attachments, project=self.meta["dir"])
         except OSError:
             guide, picked = "", []
         if picked:
@@ -1065,12 +1078,13 @@ class Daemon:
             return False
         return not any(l.state.get("status") in ("setup", "running") for l in getattr(self, "loops", {}).values())
 
-    async def _standby_after(self, delay: float, tries: int = 15) -> None:
+    async def _standby_after(self, delay: float, tries: int = 180) -> None:
         await asyncio.sleep(delay)
         gw = getattr(self, "gw", None)
         if not (gw and gw.upstream):
             return
-        # Splash answers 409 while a cancelled request is still winding down, so try again each second.
+        # Splash answers 409 while any request is still running (a cancelled one winding down, a background call),
+        # so try again each second for up to 3 minutes, unless a task starts meanwhile.
         for _ in range(tries):
             if not self._all_idle():
                 return

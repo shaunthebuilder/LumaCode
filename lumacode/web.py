@@ -34,7 +34,9 @@ def tavily_key() -> str | None:
                 k = r.stdout.strip() if r.returncode == 0 else None
             except Exception:
                 k = None
-        _KEY.append(k or None)
+        if not k:
+            return None  # not cached, so a key added to Keychain later works without restarting LumaCode
+        _KEY.append(k)
     return _KEY[0]
 
 

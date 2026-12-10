@@ -115,7 +115,7 @@ def test_named_skill_injected_first_any_kind(home):
     asyncio.run(s._run_prompt("Ada wants /research and @nosuch on the slide deck"))
     asyncio.run(s._run_prompt("again @research"))
     first, second = s.acp.sent
-    assert first.startswith("[Harness] Craft guide for this task, from the research skill.")
+    assert first.startswith("[Harness] The user picked the research skill.")
     assert "from the deck skill" not in first  # deck not enabled for build
     assert second == "again @research"
     assert crafts.named_skills("path/research x@deck", home) == []

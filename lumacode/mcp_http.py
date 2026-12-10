@@ -15,12 +15,14 @@ from pathlib import Path
 from . import memory
 
 KINDS = ("write", "build", "research")
-_WRITE = ["read_file", "write_file", "edit", "glob", "run_shell_command", "skill"]
+# Read-only tools stay on in every kind: Qwen Code turns an excluded tool into a shell deny rule too,
+# so excluding list_directory blocked plain `ls` (and grep_search blocked `grep`).
+_WRITE = ["read_file", "write_file", "edit", "glob", "grep_search", "list_directory", "run_shell_command", "skill"]
 ALLOW = {
     "write": _WRITE,
-    "build": _WRITE + ["grep_search"],
+    "build": _WRITE,
     # Qwen Code drops write_file when edit is excluded, so research keeps edit to be able to save its brief
-    "research": ["read_file", "write_file", "edit", "glob", "grep_search", "skill"],
+    "research": ["read_file", "write_file", "edit", "glob", "grep_search", "list_directory", "skill"],
 }
 MCP_NAME = "luma"
 # 0.29.7 built-ins (core + deferred seen live); everything outside a kind's allow-list is excluded
@@ -63,6 +65,7 @@ HINTS = {
     "edit": "replace an exact old_string with new_string in a file; copy old_string exactly.",
     "glob": "find files by name pattern.",
     "grep_search": "search file contents by regex.",
+    "list_directory": "list the entries of a folder.",
     "run_shell_command": "run a non-interactive shell command in the project folder.",
     "skill": "load a named skill's instructions.",
     "update_plan": "record your step list for multi-step work; mark one step in_progress, update as you go.",

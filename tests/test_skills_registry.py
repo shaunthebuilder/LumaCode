@@ -40,8 +40,8 @@ def test_enable_refusals(home):
         sk.set_kinds("nope", ["write"], home)
     with pytest.raises(ValueError, match="unknown kind"):
         sk.set_kinds("plain", ["bogus"], home)
-    assert "lacks grep_search" in sk.kind_refusal(["Grep"], "write")
-    assert sk.kind_refusal(["Grep"], "build") is None
+    assert "lacks run_shell_command" in sk.kind_refusal(["Bash"], "research")
+    assert sk.kind_refusal(["Grep"], "write") is None
     assert "incompatible" in sk.kind_refusal(["Task"], "build")
 
 

@@ -442,8 +442,9 @@ def set_kinds(name: str, kinds: list[str], home: Path | None = None, available=N
     return reg[name]["kinds"]
 
 
-def place(qwen_home: Path, kind: str, home: Path | None = None) -> list[str]:
-    """Symlink the skills enabled for kind into <qwen_home>/skills (Qwen Code 0.29.7 follows symlinks)."""
+def place(qwen_home: Path, kind: str, home: Path | None = None, project: str | None = None, named=()) -> list[str]:
+    """Symlink the skills enabled for kind into <qwen_home>/skills (Qwen Code 0.29.7 follows symlinks).
+    A skill with a home folder gets a real folder instead: links to its files plus a SKILL.md that names the project."""
     home = home or config.DATA
     dest = Path(qwen_home) / "skills"
     if dest.is_symlink() or dest.is_file():
@@ -454,7 +455,115 @@ def place(qwen_home: Path, kind: str, home: Path | None = None) -> list[str]:
     names = []
     for name, entry in sorted(load_registry(home).items()):
         src = home / "skills" / name
-        if kind in entry.get("kinds", []) and (src / "SKILL.md").is_file():
-            (dest / name).symlink_to(src.resolve(), target_is_directory=True)
+        if (kind in entry.get("kinds", []) or name in named) and (src / "SKILL.md").is_file():
+            defaults = list(home_vars(src).values()) if project else []
+            if defaults:
+                (dest / name).mkdir()
+                for child in src.iterdir():
+                    if child.name != "SKILL.md":
+                        (dest / name / child.name).symlink_to(child.resolve(), target_is_directory=child.is_dir())
+                (dest / name / "SKILL.md").write_text(rewrite_home((src / "SKILL.md").read_text(), defaults, project))
+            else:
+                (dest / name).symlink_to(src.resolve(), target_is_directory=True)
             names.append(name)
     return names
+
+
+# ---- skill home folders follow the project ----------------------------------
+# Claude Code skills often keep their files in a fixed home folder (the news skill: NEWS_HOME, default ~/News).
+# LumaCode's sandbox only lets a task write inside its project folder, so a session points each such variable
+# at the project, rewrites the folder in the skill's instructions, and copies the small settings files over.
+_HOME_VAR = [
+    re.compile(r"""os\.(?:environ\.get|getenv)\(\s*["']([A-Z][A-Z0-9_]*(?:HOME|DIR|ROOT))["']\s*,\s*["'](~/[^"']+)["']"""),
+    re.compile(r"""\$\{([A-Z][A-Z0-9_]*(?:HOME|DIR|ROOT)):-((?:~|\$HOME)/[^}]+)\}"""),
+    re.compile(r"""process\.env\.([A-Z][A-Z0-9_]*(?:HOME|DIR|ROOT))\s*\|\|\s*["'](~/[^"']+)["']"""),
+]
+_SCRIPT_EXT = {".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".ts"}
+SEED_EXT = {".md", ".json", ".toml", ".yaml", ".yml", ".txt"}
+_SECRET = re.compile(r"token|secret|key|cred|passw|telegram|\.env", re.I)  # never copied: credentials stay where they are
+_HOST = re.compile(r"https?://([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(?=[:/\"'\s]|$)")
+_NO_HOST = re.compile(r"^(?:localhost|.*\.local|example\.(?:com|org)|.*\.example)$", re.I)
+
+
+def home_vars(skill_dir: Path) -> dict[str, str]:
+    """Env vars a skill's scripts read for their home folder, with the default, e.g. {"NEWS_HOME": "~/News"}."""
+    out: dict[str, str] = {}
+    seen = 0
+    for p in sorted(Path(skill_dir).rglob("*")):
+        if p.suffix not in _SCRIPT_EXT or not p.is_file() or "node_modules" in p.parts or "tests" in p.parts:
+            continue
+        seen += 1
+        if seen > 60:
+            break
+        try:
+            text = p.read_text(errors="ignore")[:500_000]
+        except OSError:
+            continue
+        for rx in _HOME_VAR:
+            for m in rx.finditer(text):
+                out.setdefault(m.group(1), m.group(2).replace("$HOME/", "~/").rstrip("/"))
+    return out
+
+
+def project_env(project: str, kind: str, home: Path | None = None, named=()) -> dict[str, str]:
+    """Home-folder variables of the skills enabled for kind (or named by the user), all pointed at the project folder."""
+    home = home or config.DATA
+    env: dict[str, str] = {}
+    for name, entry in load_registry(home).items():
+        if kind in entry.get("kinds", []) or name in named:
+            for var in home_vars(home / "skills" / name):
+                env[var] = project
+    return env
+
+
+def rewrite_home(text: str, defaults, project: str) -> str:
+    """Point a skill's instructions at the project folder instead of its default home folder."""
+    for d in defaults:
+        rel = d[2:] if d.startswith("~/") else d
+        for form in (f"~/{rel}", f"$HOME/{rel}", str(Path.home() / rel)):
+            text = re.sub(re.escape(form) + r"(?![\w-])", project.replace("\\", "\\\\"), text)
+    return text
+
+
+def seed_home(defaults, project: str) -> list[str]:
+    """Copy small top-level settings files (reader.md and the like) from a skill's default home into the project."""
+    copied = []
+    for d in defaults:
+        src = Path(d).expanduser()
+        if not src.is_dir() or src.resolve() == Path(project).resolve():
+            continue
+        for f in sorted(src.iterdir()):
+            dest = Path(project) / f.name
+            if (f.is_file() and f.suffix.lower() in SEED_EXT and f.stat().st_size <= 1_000_000 and not dest.exists()
+                    and not _SECRET.search(f.name)):
+                shutil.copy2(f, dest)
+                copied.append(f.name)
+    return copied
+
+
+def skill_hosts(skill_dir: Path) -> set[str]:
+    """Hosts a skill's own scripts and config files fetch from (its feeds, its APIs), so the sandbox can let them through."""
+    out: set[str] = set()
+    for p in sorted(Path(skill_dir).rglob("*")):
+        if p.suffix not in _SCRIPT_EXT | {".json", ".toml", ".yaml", ".yml"} or not p.is_file():
+            continue
+        if {"node_modules", "tests", "references", "docs"} & set(p.parts):
+            continue
+        try:
+            text = p.read_text(errors="ignore")[:2_000_000]
+        except OSError:
+            continue
+        out |= {h.lower() for h in _HOST.findall(text) if not _NO_HOST.match(h)}
+        if len(out) > 300:
+            break
+    return out
+
+
+def project_hosts(kind: str, home: Path | None = None, named=()) -> list[str]:
+    """Hosts the skills enabled for kind (or named by the user) need, for the sandbox's network allow-list."""
+    home = home or config.DATA
+    hosts: set[str] = set()
+    for name, entry in load_registry(home).items():
+        if (kind in entry.get("kinds", []) or name in named) and (home / "skills" / name / "SKILL.md").is_file():
+            hosts |= skill_hosts(home / "skills" / name)
+    return sorted(hosts)

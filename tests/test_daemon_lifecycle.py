@@ -10,7 +10,7 @@ from lumacode import cli, daemon as dm
 
 
 def test_settings_disable_non_user_skill_levels(tmp_path, monkeypatch):
-    monkeypatch.setattr(dm.skills, "place", lambda qh, kind: None)
+    monkeypatch.setattr(dm.skills, "place", lambda qh, kind, **k: None)
     monkeypatch.setattr(dm.memory, "build_context", lambda d: "")
     monkeypatch.setattr(dm.mcp_http, "startup_line", lambda d: "")
     s = dm.Session.__new__(dm.Session)
@@ -18,6 +18,7 @@ def test_settings_disable_non_user_skill_levels(tmp_path, monkeypatch):
     qh = s._qwen_home()
     cfg = json.loads((qh / "settings.json").read_text())
     assert cfg["skills"]["disabledLevels"] == ["project", "extension", "bundled"]
+    assert cfg["ui"]["enableFollowupSuggestions"] is False
 
 
 def test_stop_pid_waits_kills_and_removes_pidfile(tmp_path):
