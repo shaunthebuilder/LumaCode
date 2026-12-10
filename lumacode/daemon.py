@@ -267,6 +267,10 @@ class Session:
             return  # large and static; not useful in the event log
         if k == "tool_call" or (k == "agent_message_chunk" and (u.get("content") or {}).get("text", "").strip()):
             self.last_deny = None  # the model moved on after a refusal, so the turn didn't end on it
+        if k == "tool_call":
+            self.reply = ""  # keep only the text after the last tool call: the turn's answer
+        elif k == "agent_message_chunk":
+            self.reply = getattr(self, "reply", "") + ((u.get("content") or {}).get("text") or "")
         tid = u.get("toolCallId")
         if tid:
             t = self.tools.setdefault(tid, {})
@@ -278,6 +282,10 @@ class Session:
                 what = raw.get("command") or ", ".join(l.get("path", "") for l in t.get("locations") or []) \
                     or t.get("title", "")
                 memory.log(self.meta["dir"], f"[{self.id}] {t.get('kind', 'tool')} {u['status']}: {what[:200]}")
+                if u["status"] == "completed" and t.get("kind") == "edit":
+                    paths = [l.get("path") for l in t.get("locations") or [] if l.get("path")]
+                    paths = paths or [raw.get(k) for k in ("file_path", "absolute_path", "path") if raw.get(k)][:1]
+                    self.turn_files = getattr(self, "turn_files", []) + paths
         await self.emit("update", {"update": u})
 
     async def on_request(self, method: str, params: dict) -> dict:
@@ -374,12 +382,18 @@ class Session:
         if self.meta.get("resumed_note"):
             card = "\n\n" + self.meta.pop("resumed_note")
         memory.log(self.meta["dir"], f"[{self.id}] prompt: {text[:200]}")
+        self.reply, self.turn_files, wall0 = "", [], time.time() - 1
         t0 = time.monotonic()
         res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
                                                         "prompt": [{"type": "text", "text": guide + model_text + card}]})
         stop = self.last_stop = await self._follow_up(text, res.get("stopReason"))
         secs = round(time.monotonic() - t0, 1)
         memory.log(self.meta["dir"], f"[{self.id}] turn ended: {stop} in {secs}s")
+        try:
+            memory.write_turn_state(self.meta["dir"], self.meta.get("goal", text), stop, self.reply,
+                                    self.turn_files, getattr(self, "plan", []), since=wall0)
+        except OSError as e:
+            log.info("state: could not write: %s", e)
         await self.emit("turn_end", {"stopReason": stop, "seconds": secs})
 
     async def _follow_up(self, text: str, stop):

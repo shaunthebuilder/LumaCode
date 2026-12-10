@@ -192,3 +192,88 @@ def section_first(project: str | Path, section: str) -> str:
         if l.strip().startswith("-"):
             return l.strip().lstrip("- ").strip()
     return ""
+
+
+# ---- harness-written task state ---------------------------------------------
+# The model almost never calls `remember` (2 of 57 sessions did), so LumaCode itself keeps Goal, Now and Next
+# current at the end of every turn. Lines the model proposed in other sections are left alone.
+OUTCOME = {"end_turn": "Finished", "cancelled": "Stopped by the user", "max_turn_requests": "Hit the step limit",
+           "max_tokens": "Ran out of room in one reply", "refusal": "Refused"}
+PLAN_TAG = "plan: "
+
+
+def _one_line(text: str, limit: int) -> str:
+    text = re.sub(r"\s+", " ", text or "").strip()
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _first_sentence(text: str) -> str:
+    text = re.sub(r"[`*_#>\[\]]|\(\S+\)", "", text or "")  # drop markdown and link targets
+    m = re.search(r"(.+?[.!?])(\s|$)", re.sub(r"\s+", " ", text).strip())
+    return m.group(1) if m else text
+
+
+def _set_section(project: str | Path, section: str, lines: list[str], keep=lambda l: False) -> None:
+    st = hdir(project) / "state.md"
+    old = st.read_text().splitlines()
+    try:
+        i = old.index(f"## {section}")
+    except ValueError:
+        old.append(f"## {section}")
+        i = len(old) - 1
+    j = i + 1
+    while j < len(old) and not old[j].startswith("## "):
+        j += 1
+    kept = [l for l in old[i + 1:j] if l.strip() and keep(l)]
+    st.write_text("\n".join(old[:i + 1] + kept + [f"- {l}" for l in lines] + old[j:]) + "\n")
+
+
+SKIP_DIRS = {"node_modules", ".build", "build", "dist", "venv", ".venv", "__pycache__", "DerivedData"}
+
+
+def changed_since(project: str | Path, since: float, limit: int = 5000) -> list[str]:
+    """Files in the project modified since the turn began, newest first (scripts make files the tools never see)."""
+    import os
+    hits, seen = [], 0
+    for root, dirs, names in os.walk(project):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS]
+        for n in names:
+            seen += 1
+            if seen > limit:
+                break
+            if n.startswith("."):
+                continue
+            p = os.path.join(root, n)
+            try:
+                m = os.stat(p).st_mtime
+            except OSError:
+                continue
+            if m >= since:
+                hits.append((m, p))
+    return [p for _, p in sorted(hits, reverse=True)]
+
+
+def write_turn_state(project: str | Path, goal: str, stop, reply: str = "", files=(), plan=(),
+                     since: float | None = None) -> None:
+    """End of a turn: set Goal if empty, overwrite Now with what happened, refresh Next from the unfinished plan."""
+    if not section_first(project, "Goal") and goal:
+        _set_section(project, "Goal", [_one_line(goal, 280)])
+    root = Path(project).resolve()
+    rel = []
+    for f in (changed_since(project, since) if since else []) + list(files):
+        try:
+            p = Path(f).resolve().relative_to(root)
+        except ValueError:
+            p = Path(f)
+        if str(p) not in rel and not str(p).startswith(".luma"):
+            rel.append(str(p))
+    now_line = f"{now()[:16].replace('T', ' ')} {OUTCOME.get(stop, f'Ended ({stop})')}."
+    if rel:
+        now_line += f" Files: {', '.join(rel[:4])}" + (f" and {len(rel) - 4} more" if len(rel) > 4 else "") + "."
+    said = _first_sentence(reply)
+    if said:
+        now_line += f" Said: {said}"
+    _set_section(project, "Now", [_one_line(now_line, MAX_LINE - 1)])
+    todo = [_one_line(PLAN_TAG + e.get("content", ""), MAX_LINE - 1) for e in plan
+            if e.get("status") != "completed" and e.get("content")][:5]
+    _set_section(project, "Next", todo, keep=lambda l: not l.strip().lstrip("- ").startswith(PLAN_TAG))
