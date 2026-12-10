@@ -99,7 +99,9 @@ final class MainWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func reload() {
-        if web.url == nil || !overlay.isHidden { Task { await boot() } } else { load() }
+        // load() only changes the #token fragment, which WebKit treats as a jump within the page, not a reload;
+        // the page keeps its token in sessionStorage, so a real reload stays signed in and picks up new UI files.
+        if web.url == nil || !overlay.isHidden { Task { await boot() } } else { web.reloadFromOrigin() }
     }
 
     func newSession() {

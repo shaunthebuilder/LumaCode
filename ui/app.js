@@ -137,6 +137,12 @@ function sessionRow(s) {
   return b;
 }
 
+// min: test runs are temp folders or the battery runner's "battery " sessions; an archive action is the general fix
+function isTestDir(dir, sessions) {
+  if (/^\/(private\/)?(tmp|var\/folders)\//.test(dir)) return true;
+  const ss = sessions || state.sessions.filter((s) => s.dir === dir);
+  return ss.length > 0 && ss.every((s) => (s.title || "").startsWith("battery ") || s.title === "loop");
+}
 const PROJECT_SHOW = 5;
 const sideState = JSON.parse(localStorage.getItem("luma-side") || '{"closed":{},"more":{}}');
 const saveSide = () => localStorage.setItem("luma-side", JSON.stringify(sideState));
@@ -161,9 +167,7 @@ function renderSidebar() {
   const all = [...projects.values()].sort((a, b) => b.last.localeCompare(a.last));
   const names = projectNames(all.map((p) => p.dir));
   const monthAgo = new Date(Date.now() - 30 * 86400e3).toISOString();
-  // min: battery runs are recognised by the runner's "battery " titles; an archive action would be the general fix
-  const isTest = (p) => /^\/(private\/)?(tmp|var\/folders)\//.test(p.dir) ||
-    (p.sessions.length && p.sessions.every((s) => (s.title || "").startsWith("battery ")));
+  const isTest = (p) => isTestDir(p.dir, p.sessions);
   const tests = all.filter(isTest);
   const recent = all.filter((p) => !isTest(p) && (p.last >= monthAgo || p.sessions.some((s) => sessionStatus(s) === "running")));
   const older = all.filter((p) => !isTest(p) && !recent.includes(p));
@@ -280,6 +284,9 @@ function kindMenu(open) {
   }));
   popOpen(m, b);
 }
+// True when the click started inside an element with this class. Uses the path at dispatch time, because a
+// menu item can replace itself (New project turns into a name field) before the document sees the click.
+const inside = (e, cls) => e.composedPath().some((n) => n.classList?.contains(cls));
 function popOpen(m, b) {
   m.hidden = false; b.setAttribute("aria-expanded", "true");
   (m.querySelector('[aria-checked="true"]') || m.querySelector(".pop-item"))?.focus();
@@ -337,7 +344,7 @@ function bootHome() {
   $("home-form").addEventListener("submit", (e) => { e.preventDefault(); startFromHome(); });
   $("home-approvals").addEventListener("click", () => showPanel("inbox"));
   document.addEventListener("click", (e) => {
-    if (!$("h-kind-menu").hidden && !e.target.closest(".h-kind")) kindMenu(false);
+    if (!$("h-kind-menu").hidden && !inside(e, "h-kind")) kindMenu(false);
   });
   skillMenu($("h-input"));
   bootFolder();
@@ -422,7 +429,7 @@ function pickNative() {
 function folderMenu(open) {
   const m = $("h-dir-menu"), b = $("h-dir-btn");
   if (!open) { m.hidden = true; b.setAttribute("aria-expanded", "false"); return; }
-  const dirs = [...new Set([...state.sessions].sort(byNewest).map((s) => s.dir))].slice(0, 6);
+  const dirs = [...new Set([...state.sessions].sort(byNewest).map((s) => s.dir))].filter((d) => !isTestDir(d)).slice(0, 5);
   const names = projectNames(dirs);
   const item = (icon, label, sub, fn, cls = "") => {
     const x = el("button", "pop-item " + cls); x.type = "button"; x.setAttribute("role", "menuitem"); x.tabIndex = -1;
@@ -433,18 +440,20 @@ function folderMenu(open) {
     return x;
   };
   const cur = $("h-dir").value.trim();
-  const kids = [];
-  if (dirs.length) kids.push(el("div", "pop-h", "Recent projects"));
+  const kids = [
+    item('<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+      "New project…", "Name it; LumaCode makes the folder in ~/LumaCode", newProjectForm),
+    item(FOLDER_ICON, "Choose a folder…", "Any folder on this Mac, or make one", () => { if (!pickNative()) editFolder(); }),
+  ];
+  if (!window.webkit?.messageHandlers?.luma) kids.pop(), kids.push(item(FOLDER_ICON, "Type a folder path…", "", editFolder));
+  if (dirs.length) kids.push(el("div", "pop-sep"), el("div", "pop-h", "Recent"));
   for (const d of dirs) {
-    const it = item(FOLDER_ICON, names.get(d), midTrunc(tildify(d.replace(/\/+[^/]+\/*$/, "")), 44), () => { setDir(d); b.focus(); });
+    const it = item(FOLDER_ICON, names.get(d), midTrunc(tildify(d.replace(/\/+[^/]+\/*$/, "")), 40), () => { setDir(d); b.focus(); });
+    it.title = tildify(d);
     if (d === cur) it.setAttribute("aria-current", "true");
     kids.push(it);
   }
-  kids.push(el("div", "pop-sep"),
-    item('<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
-      "New project", "Makes a folder in ~/LumaCode", newProjectForm),
-    item(FOLDER_ICON, "Choose a folder…", "Any folder on this Mac", () => { if (!pickNative()) editFolder(); }));
-  if (window.webkit?.messageHandlers?.luma) kids.push(item('<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M4 11.5l7-7M8.5 4.5H11v2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>', "Type a path…", "", editFolder, "quiet"));
+  if (cur && !dirs.includes(cur)) kids.push(item("", "Use a new project instead", "", () => { $("h-dir").value = ""; home.dirChosen = true; syncDirLabel(); }, "quiet"));
   m.replaceChildren(...kids);
   popOpen(m, b);
 }
@@ -457,7 +466,7 @@ function newProjectForm() {
   const msg = el("p", "error-text"); msg.hidden = true;
   f.append(lab, i, go, msg);
   f.addEventListener("submit", async (e) => {
-    e.preventDefault();
+    e.preventDefault(); e.stopPropagation();  // this form sits inside the home form; don't start a task
     if (!i.value.trim()) { i.focus(); return; }
     go.disabled = true;
     try { setDir(await newProject(i.value.trim())); folderMenu(false); $("h-input").focus(); toast("Project folder created"); }
@@ -482,7 +491,7 @@ function bootFolder() {
   const b = $("h-dir-btn"), m = $("h-dir-menu"), i = $("h-dir");
   b.addEventListener("click", () => folderMenu(m.hidden));
   popKeys(m, b, () => folderMenu(false));
-  document.addEventListener("click", (e) => { if (!m.hidden && !e.target.closest(".h-folder")) folderMenu(false); });
+  document.addEventListener("click", (e) => { if (!m.hidden && !inside(e, "h-folder")) folderMenu(false); });
   i.addEventListener("focus", () => { i.dataset.prev = i.value; });
   i.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); doneFolder(true); $("h-dir-btn").focus(); }

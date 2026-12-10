@@ -22,7 +22,7 @@ struct LumaCodeApp: App {
         .menuBarExtraStyle(.menu)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Session") { MainWindow.shared.newSession() }
+                Button("New Task") { MainWindow.shared.newSession() }
                     .keyboardShortcut("n")
             }
             CommandGroup(after: .toolbar) {
