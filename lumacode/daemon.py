@@ -26,7 +26,7 @@ from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
 from .focus import focus_card
-from . import kinds, mcp_http
+from . import kinds, mcp_http, webproxy
 CONTEXT_WINDOW = 131072  # the model's real limit
 COMPACT_AT = 0.85
 from .gateway import GW_HOST, GW_PORT, Gateway, build_card
@@ -209,12 +209,12 @@ class Session:
     def _srt_settings(self) -> Path:
         p = self.dir / "srt.json"
         pol = self.d.policy
+        web_hosts = skills.project_hosts(self.meta.get("kind", "build"), named=self.meta.get("named", []))
         cfg = {
             # allowLocalBinding off: no direct localhost; srt's allow-list proxy admits only 7789 of our ports.
             # An enabled skill may also reach the hosts its own scripts and config name (the news skill: its feeds).
             "network": {"allowedDomains": [f"{GW_HOST}:{GW_PORT}"] + [d for d in pol["network"]["allowed_domains"] if not d.endswith(":7788")]
-                        + [h for h in skills.project_hosts(self.meta.get("kind", "build"), named=self.meta.get("named", []))
-                           if h not in ("127.0.0.1", "localhost")],
+                        + [h for h in web_hosts if h not in ("127.0.0.1", "localhost")],
                         "deniedDomains": ["169.254.169.254", "127.0.0.1:7788", "localhost:7788"],
                         "allowLocalBinding": False},
             "filesystem": {
@@ -228,6 +228,10 @@ class Session:
                               os.path.expanduser("~/Library/LaunchAgents")],
             },
         }
+        # A skill that reads the web (its scripts fetch feeds, then whatever articles and pictures those link to)
+        # gets the open web through LumaCode's proxy: public sites on 80/443 only, nothing on this Mac or the LAN.
+        if web_hosts and getattr(self.d, "webproxy", None):
+            cfg["network"]["httpProxyPort"] = webproxy.WEB_PROXY_PORT
         p.write_text(json.dumps(cfg, indent=1))
         return p
 
@@ -1070,12 +1074,19 @@ class Daemon:
         async def gw_start(_):
             await self.gw.start()
             try:
+                self.webproxy = await webproxy.start()
+            except OSError as e:
+                self.webproxy = None
+                log.warning("web proxy not started: %s", e)
+            try:
                 await self.resume_loops()
             except Exception:
                 log.exception("loop resume failed")
 
         async def gw_stop(_):
             await self.gw.stop()
+            if getattr(self, "webproxy", None):
+                self.webproxy.close()
         app.on_startup.append(gw_start)
         app.on_cleanup.append(gw_stop)
         return app
