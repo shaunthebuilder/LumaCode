@@ -138,3 +138,14 @@ def test_luma_tools_allowed_without_judge(ctx):
     for name in ("mcp__luma__email_draft", "mcp__luma__deck_build", "doc_build"):
         d = decide_tool(ctx, {"title": name, "kind": "other", "rawInput": {"body": "hi"}, "_name": name})
         assert d.verdict == "allow", (name, d)
+
+
+def test_search_stays_in_project(ctx):
+    def grep(path, kind="search", name="grep_search"):
+        return {"kind": kind, "_meta": {"toolName": name}, "rawInput": {"path": path}}
+    assert decide_tool(ctx, grep(os.path.join(ctx.project, "src"))).verdict == "allow"
+    assert decide_tool(ctx, {"kind": "search", "_meta": {"toolName": "glob"}, "rawInput": {}}).verdict == "allow"
+    assert decide_tool(ctx, grep(HOME + "/Library/Application Support")).verdict == "deny"
+    assert decide_tool(ctx, grep(HOME + "/Development", kind="read", name="glob")).verdict == "deny"
+    read = {"kind": "read", "_meta": {"toolName": "read_file"}, "rawInput": {"absolute_path": HOME + "/notes.txt"}}
+    assert decide_tool(ctx, read).verdict == "allow"

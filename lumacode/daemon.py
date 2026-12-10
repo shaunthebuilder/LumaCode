@@ -20,7 +20,7 @@ from pathlib import Path
 import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import crafts, memory, skills
+from . import crafts, memory, outputs, skills
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
@@ -256,6 +256,8 @@ class Session:
             pass  # the plan comes from the luma update_plan MCP tool
         if k == "available_commands_update":
             return  # large and static; not useful in the event log
+        if k == "tool_call" or (k == "agent_message_chunk" and (u.get("content") or {}).get("text", "").strip()):
+            self.last_deny = None  # the model moved on after a refusal, so the turn didn't end on it
         tid = u.get("toolCallId")
         if tid:
             t = self.tools.setdefault(tid, {})
@@ -331,6 +333,7 @@ class Session:
         self.meta.pop("error", None)
         self.meta.setdefault("goal", text)
         self.calls_this_turn = 0
+        self.last_deny = None
         self.meta["turns"] = self.meta.get("turns", 0) + 1
         try:
             guide, picked = crafts.preamble(text, self.meta.get("kind", "build"), self.meta.get("crafts", []),
@@ -356,10 +359,34 @@ class Session:
         t0 = time.monotonic()
         res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
                                                         "prompt": [{"type": "text", "text": guide + model_text + card}]})
+        stop = await self._follow_up(text, res.get("stopReason"))
         secs = round(time.monotonic() - t0, 1)
-        stop = res.get("stopReason")
         memory.log(self.meta["dir"], f"[{self.id}] turn ended: {stop} in {secs}s")
         await self.emit("turn_end", {"stopReason": stop, "seconds": secs})
+
+    async def _follow_up(self, text: str, stop):
+        """Keep a turn going when it ended on a refused tool call (Qwen Code ends the turn on any refusal),
+        and remind the model once about files the user asked for that it didn't write."""
+        reminded = False
+        for _ in range(3):
+            if stop != "end_turn":
+                return stop
+            deny, self.last_deny = getattr(self, "last_deny", None), None
+            if deny:
+                note = outputs.blocked_note(*deny)
+                await self.emit("notice", {"text": "Told the model why a step was blocked so it can carry on"})
+            else:
+                missing = [] if reminded else outputs.missing_outputs(text, Path(self.meta["dir"]))
+                if not missing:
+                    return stop
+                reminded, names = True, ", ".join(missing)
+                note = outputs.reminder(missing)
+                await self.emit("notice", {"text": f"Asked the model to save {names}"})
+            memory.log(self.meta["dir"], f"[{self.id}] follow-up: {note[:160]}")
+            res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
+                                                            "prompt": [{"type": "text", "text": note}]})
+            stop = res.get("stopReason")
+        return stop
 
     async def end_acp(self, reason: str) -> None:
         if self.acp:
@@ -563,6 +590,8 @@ class Daemon:
         await s.emit("permission", {"action": d.action, "policy": d.verdict, "reason": d.reason,
                                     "judge": judged, "final": final})
         memory.log(s.meta["dir"], f"[{s.id}] permission {final}: {d.action[:160]} ({d.reason[:80]})")
+        if final == "deny":
+            s.last_deny = (d.action, "you declined it" if rec.get("by") == "user" else d.reason)
         return pick("allow_once") if final == "allow" else pick("reject_once")
 
     def resolve_approval(self, aid: str, decision: str) -> dict:

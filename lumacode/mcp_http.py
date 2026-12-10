@@ -19,7 +19,8 @@ _WRITE = ["read_file", "write_file", "edit", "glob", "run_shell_command", "skill
 ALLOW = {
     "write": _WRITE,
     "build": _WRITE + ["grep_search"],
-    "research": ["read_file", "write_file", "glob", "grep_search", "skill"],
+    # Qwen Code drops write_file when edit is excluded, so research keeps edit to be able to save its brief
+    "research": ["read_file", "write_file", "edit", "glob", "grep_search", "skill"],
 }
 MCP_NAME = "luma"
 # 0.29.7 built-ins (core + deferred seen live); everything outside a kind's allow-list is excluded

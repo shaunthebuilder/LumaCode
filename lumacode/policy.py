@@ -270,6 +270,20 @@ def check_read(ctx: Ctx, p: str, cwd: str) -> Decision:
     return Decision("allow", "read", "")
 
 
+SEARCH_TOOLS = {"glob", "grep_search", "search_file_content", "list_directory"}
+
+
+def check_search(ctx: Ctx, p: str, cwd: str) -> Decision:
+    """Searches stay in the project: wandering the home folder costs calls and finds nothing useful."""
+    r = ctx.resolve(p, cwd)
+    if ctx.is_cred(r):
+        return Decision("deny", f"search of credential path {r}", "")
+    if ctx.inside(r) or ctx.is_temp(r) or ctx.is_skill(r):
+        return Decision("allow", "search inside project", "")
+    return Decision("deny", "search outside the project folder; search inside the project, "
+                            "or use web_search for outside facts", "")
+
+
 def analyse_simple(ctx: Ctx, argv: list[str], cwd: str, depth: int) -> list[Decision]:
     argv = unwrap(argv)
     if not argv:
@@ -517,7 +531,8 @@ def decide_tool(ctx: Ctx, tool_call: dict) -> Decision:
         for k in ("file_path", "path", "absolute_path"):
             if raw.get(k):
                 paths.append(raw[k])
-        ds = [check_read(ctx, p, ctx.project) for p in paths] or [Decision("allow", "read", "")]
+        check = check_search if kind == "search" or name in SEARCH_TOOLS else check_read
+        ds = [check(ctx, p, ctx.project) for p in paths] or [Decision("allow", "read", "")]
         return _worst(ds, f"{name} {', '.join(paths)}")
     if name == "ask_user_question":
         return Decision("deny", "unattended harness: state your assumption and continue, or stop and report",

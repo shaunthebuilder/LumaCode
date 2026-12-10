@@ -135,6 +135,7 @@ def test_model_text_gets_block_user_event_does_not(tmp_path):
         pass
     s = SimpleNamespace(id="s1", meta={"dir": str(root), "kind": "build"}, emit=emit, ensure_acp=noop, wait_mcp=noop,
                         save=lambda: None, acp=Acp(), acp_sid="a1")
+    s._follow_up = lambda text, stop: Session._follow_up(s, text, stop)
     asyncio.run(Session._run_prompt(s, "summarise this", ["attachments/report.pdf", "attachments/chart.png"]))
     user = [d for t, d in events if t == "user"][0]
     assert user["text"] == "summarise this" and user["attachments"] == ["attachments/report.pdf", "attachments/chart.png"]
