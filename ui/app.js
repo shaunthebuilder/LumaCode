@@ -123,53 +123,90 @@ const byNewest = (a, b) => (b.created || "").localeCompare(a.created || "");
 function sessionRow(s) {
   const b = el("button", "session-row");
   b.type = "button";
-  b.title = displayTitle(s) + " (" + tildify(s.dir) + ")";
+  b.title = `${displayTitle(s)}\n${KIND_INFO[s.kind || ""]?.[0] || ""} · ${tildify(s.dir)}`;
   if (state.current && state.current.id === s.id) b.setAttribute("aria-current", "true");
   const st = sessionStatus(s);
-  const dot = el("span", "dot " + st);
-  dot.setAttribute("role", "img");
-  dot.setAttribute("aria-label", STATUS_LABEL[st]);
-  dot.title = STATUS_LABEL[st];
-  b.append(dot, el("span", "t", displayTitle(s)), kindIcon(s.kind), el("span", "when", rel(s.created)));
+  b.append(el("span", "t", displayTitle(s)));
+  if (st === "running" || st === "approval" || st === "error") {
+    const dot = el("span", "dot " + st);
+    dot.setAttribute("role", "img"); dot.setAttribute("aria-label", STATUS_LABEL[st]); dot.title = STATUS_LABEL[st];
+    b.append(dot);
+  } else b.append(el("span", "when", rel(s.created)));
+  if (st === "ended") b.classList.add("ended");
   b.addEventListener("click", () => { openSession(s.id); $("sidebar").classList.remove("open"); });
   return b;
 }
 
+const PROJECT_SHOW = 5;
+const sideState = JSON.parse(localStorage.getItem("luma-side") || '{"closed":{},"more":{}}');
+const saveSide = () => localStorage.setItem("luma-side", JSON.stringify(sideState));
+// Loop iterations run as their own sessions titled "loop"; the loop itself stands for them in the list.
+const isLoopRun = (s) => s.title === "loop";
+
 function renderSidebar() {
   const list = $("session-list");
   list.replaceChildren();
-  const q = ($("search").value || "").trim().toLowerCase();
-  const match = (s) => !q || (displayTitle(s) + " " + s.dir).toLowerCase().includes(q);
-  const groups = new Map(), ended = [], earlier = [];
-  const weekAgo = Date.now() - 7 * 86400e3;
-  for (const s of [...state.sessions].sort(byNewest)) {
-    if (!match(s)) continue;
-    if (s.status === "ended") { ended.push(s); continue; }
-    if (sessionStatus(s) !== "running" && Date.parse(s.created) < weekAgo) { earlier.push(s); continue; }
-    if (!groups.has(s.dir)) groups.set(s.dir, []);
-    groups.get(s.dir).push(s);
-  }
-  if (!groups.size && !earlier.length && !ended.length) {
-    list.append(el("p", "side-empty", q ? `Nothing matches "${q}".` : "No sessions yet. Start one from the home screen, it only takes a sentence."));
+  const projects = new Map();
+  const touch = (dir, t) => {
+    if (!projects.has(dir)) projects.set(dir, { dir, last: "", sessions: [], loops: [] });
+    const p = projects.get(dir); if ((t || "") > p.last) p.last = t || "";
+    return p;
+  };
+  for (const s of state.sessions) { if (!isLoopRun(s)) touch(s.dir, s.created).sessions.push(s); }
+  for (const l of state.loops || []) touch(l.dir, l.started ? new Date(l.started * 1000).toISOString() : "").loops.push(l);
+  if (!projects.size) {
+    list.append(el("p", "side-empty", "No projects yet. Describe a task on the home screen to start one."));
     return;
   }
-  for (const [dir, items] of groups) {
-    const g = el("div", "group");
-    const name = el("div", "group-name", basename(dir));
-    name.title = tildify(dir);
-    g.append(name, ...items.map(sessionRow));
-    list.append(g);
-  }
+  const all = [...projects.values()].sort((a, b) => b.last.localeCompare(a.last));
+  const names = projectNames(all.map((p) => p.dir));
+  const monthAgo = new Date(Date.now() - 30 * 86400e3).toISOString();
+  // min: battery runs are recognised by the runner's "battery " titles; an archive action would be the general fix
+  const isTest = (p) => /^\/(private\/)?(tmp|var\/folders)\//.test(p.dir) ||
+    (p.sessions.length && p.sessions.every((s) => (s.title || "").startsWith("battery ")));
+  const tests = all.filter(isTest);
+  const recent = all.filter((p) => !isTest(p) && (p.last >= monthAgo || p.sessions.some((s) => sessionStatus(s) === "running")));
+  const older = all.filter((p) => !isTest(p) && !recent.includes(p));
+  const group = (p) => {
+    const g = el("section", "project");
+    const closed = !!sideState.closed[p.dir];
+    const head = el("div", "project-head");
+    const tog = el("button", "project-toggle"); tog.type = "button";
+    tog.setAttribute("aria-expanded", String(!closed)); tog.title = tildify(p.dir);
+    tog.innerHTML = '<svg class="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M4.5 3l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+    tog.append(el("span", "pn", names.get(p.dir)));
+    tog.addEventListener("click", () => { sideState.closed[p.dir] = !closed || undefined; saveSide(); renderSidebar(); });
+    const add = el("button", "project-add"); add.type = "button";
+    add.setAttribute("aria-label", `New task in ${names.get(p.dir)}`); add.title = `New task in ${names.get(p.dir)}`;
+    add.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+    add.addEventListener("click", () => goHome(p.dir));
+    head.append(tog, add); g.append(head);
+    if (closed) return g;
+    const rows = [...p.loops.map((l) => ({ t: String(l.started || ""), loop: l })),
+      ...p.sessions.map((s) => ({ t: s.created || "", s }))].sort((a, b) => {
+        const live = (x) => (x.loop ? LOOP_LIVE.has(x.loop.status) : sessionStatus(x.s) === "running") ? 1 : 0;
+        return live(b) - live(a) || (b.s?.created || "").localeCompare(a.s?.created || "");
+      });
+    const showAll = !!sideState.more[p.dir];
+    const shown = showAll ? rows : rows.slice(0, PROJECT_SHOW);
+    for (const r of shown) g.append(r.loop ? loopRow(r.loop) : sessionRow(r.s));
+    if (rows.length > PROJECT_SHOW) {
+      const more = el("button", "more-link", showAll ? "Show less" : `Show ${rows.length - PROJECT_SHOW} more`); more.type = "button";
+      more.addEventListener("click", () => { sideState.more[p.dir] = !showAll || undefined; saveSide(); renderSidebar(); });
+      g.append(more);
+    }
+    return g;
+  };
+  for (const p of recent) list.append(group(p));
   const fold = (label, items, key) => {
     if (!items.length) return;
-    const g = el("details", "group ended-group");
-    g.open = !!q || list.dataset[key] === "1";
-    g.addEventListener("toggle", () => { if (!q) list.dataset[key] = g.open ? "1" : "0"; });
-    g.append(el("summary", "", `${label} (${items.length})`), ...items.map(sessionRow));
-    list.append(g);
+    const d = el("details", "older"); d.open = list.dataset[key] === "1";
+    d.addEventListener("toggle", () => { list.dataset[key] = d.open ? "1" : "0"; });
+    d.append(el("summary", "", `${label} (${items.length})`), ...items.map(group));
+    list.append(d);
   };
-  fold("Earlier", earlier, "earlierOpen");
-  fold("Ended", ended, "endedOpen");
+  fold("Older projects", older, "olderOpen");
+  fold("Test runs", tests, "testsOpen");
 }
 
 // ---- toasts -----------------------------------------------------------------
@@ -194,32 +231,67 @@ function isDark() {
 
 // ---- home screen ------------------------------------------------------------
 const home = { kind: "" };
-const TILES = [
-  ["Deck", "write", '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M12 16v4M8 20h8"/>',
-    "Make a 10-slide deck on [topic] for [audience]. Keep one idea per slide, short headlines, and speaker notes."],
-  ["Word doc", "write", '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>',
-    "Write a Word document on [topic]: a short summary up top, clear headings, and a one-page length."],
-  ["Email reply", "write", '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M3 7l9 6 9-6"/>',
-    "Draft a reply to the email in [file]: thank them, answer [point], and keep it short and warm."],
-  ["Study page", "write", '<path d="M3 6c3-1.5 6-1.5 9 0v13c-3-1.5-6-1.5-9 0zM12 6c3-1.5 6-1.5 9 0v13c-3-1.5-6-1.5-9 0z"/>',
-    "Make a one-page study page on [topic] for an 11-year-old, with simple examples and a five-question quiz at the end."],
-  ["Web app", "build", '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 8h18M9 13l-2 2 2 2M15 13l2 2-2 2"/>',
-    "Build a small single-file web app that [does what]. Save data in the browser and keep the design calm."],
-  ["Mac app", "build", '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M9 20h6M12 16v4"/><circle cx="12" cy="10" r="2"/>',
-    "Build a small native Mac app in SwiftUI that [does what]. Include a README with how to build and run it."],
-  ["Research brief", "research", '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
-    "Research [question] and write a two-page brief: what we know, what is uncertain, and sources for each claim."],
-];
-function greeting() {
-  const h = new Date().getHours();
-  return h < 5 ? "Working late" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+const KIND_INFO = {
+  "": ["Auto", "Picks write, build or research from what you ask"],
+  write: ["Write", "Decks, documents, emails and study pages"],
+  build: ["Build", "Web apps, Mac apps, games and code"],
+  research: ["Research", "Find, read and compare sources, with citations"],
+};
+const AUTO_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 2l1.3 3.2L12.5 6.5 9.3 7.8 8 11 6.7 7.8 3.5 6.5l3.2-1.3zM12.5 10.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
+// Cheap word cues for the Auto label while typing; the daemon makes the real pick when the task starts.
+const KIND_CUES = {
+  write: /\b(deck|slides?|presentation|pptx?|keynote|doc|docx|word|memo|e-?mail|reply|letter|report|proposal|essay|notes|summar\w*|rewrite|revise|draft|worksheet|quiz|study)\b/gi,
+  build: /\b(app|apps|website|site|web ?page|game|script|code|coding|bug|fix|api|swift|swiftui|python|javascript|html|css|react|tool|extension|cli|build)\b/gi,
+  research: /\b(research|latest|what changed|compare|comparison|sources?|cite|citations?|look up|find out|news|trends?|market|brief on)\b/gi,
+};
+const SKILL_KIND = { deck: "write", doc: "write", email: "write", study: "write", webapp: "build", macapp: "build", research: "research" };
+function guessKind(text) {
+  const tok = (text.match(/(?:^|\s)[\/@]([\w-]+)/) || [])[1];
+  if (tok && SKILL_KIND[tok]) return SKILL_KIND[tok];
+  let best = "", n = 0;
+  for (const [k, rx] of Object.entries(KIND_CUES)) {
+    const c = (text.match(rx) || []).length;
+    if (c > n) { best = k; n = c; }
+  }
+  return best;
 }
+function kindGlyph(k) { return k ? KIND_ICON[k] : AUTO_ICON; }
 function setHomeKind(k) {
   home.kind = k;
-  document.querySelectorAll("#h-kinds [data-kind]").forEach((b) => {
-    const on = b.dataset.kind === k;
-    b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1;
+  syncKindLabel();
+}
+function syncKindLabel() {
+  const k = home.kind, g = k ? "" : guessKind($("h-input").value);
+  $("h-kind-ic").innerHTML = kindGlyph(k || g);
+  $("h-kind-label").textContent = k ? KIND_INFO[k][0] : g ? `Auto · ${KIND_INFO[g][0]}` : "Auto";
+  $("h-kind-btn").setAttribute("aria-label", `Kind of task: ${$("h-kind-label").textContent}. Change`);
+}
+function kindMenu(open) {
+  const m = $("h-kind-menu"), b = $("h-kind-btn");
+  if (!open) { m.hidden = true; b.setAttribute("aria-expanded", "false"); return; }
+  m.replaceChildren(...Object.entries(KIND_INFO).map(([k, [label, desc]]) => {
+    const x = el("button", "pop-item"); x.type = "button"; x.setAttribute("role", "menuitemradio");
+    x.setAttribute("aria-checked", String(k === home.kind)); x.tabIndex = -1;
+    const ic = el("span", "kind-ic"); ic.innerHTML = kindGlyph(k);
+    const txt = el("span", "pi-text"); txt.append(el("span", "pi-label", label), el("span", "pi-sub", desc));
+    x.append(ic, txt, el("span", "pi-check", k === home.kind ? "✓" : ""));
+    x.addEventListener("click", () => { setHomeKind(k); kindMenu(false); $("h-input").focus(); });
+    return x;
+  }));
+  popOpen(m, b);
+}
+function popOpen(m, b) {
+  m.hidden = false; b.setAttribute("aria-expanded", "true");
+  (m.querySelector('[aria-checked="true"]') || m.querySelector(".pop-item"))?.focus();
+}
+function popKeys(m, b, close) {
+  m.addEventListener("keydown", (e) => {
+    const items = [...m.querySelectorAll(".pop-item")], at = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); b.focus(); }
+    else if (e.key === "Tab") close();
   });
+  b.addEventListener("keydown", (e) => { if (e.key === "ArrowDown") { e.preventDefault(); b.click(); } });
 }
 function syncHome() {
   const on = !state.current && !state.panel;
@@ -227,29 +299,20 @@ function syncHome() {
   document.querySelector(".main").classList.toggle("at-home", on);
   if (on) renderHome();
 }
+function greeting() {
+  const h = new Date().getHours();
+  return h < 5 ? "Working late" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+}
 function renderHome() {
   $("greeting").textContent = greeting();
   const n = state.pending.size;
   $("home-approvals").hidden = !n;
   $("home-approvals").textContent = `${n} approval${n === 1 ? "" : "s"} waiting for you. Review`;
-  const recent = [...state.sessions].sort(byNewest);
-  const dirs = [...new Set(recent.map((s) => s.dir))].slice(0, 12);
-  $("h-dirs").replaceChildren(...dirs.map((d) => { const o = el("option"); o.value = d; o.label = tildify(d); return o; }));
-  if (!$("h-dir").value && dirs[0]) $("h-dir").value = dirs[0];
-  syncDirLabel();
-  const box = $("recent"); box.replaceChildren();
-  $("continue-h").hidden = !recent.length;
-  for (const s of recent.slice(0, 6)) {
-    const c = el("button", "recent-card"); c.type = "button";
-    const st = sessionStatus(s);
-    const top = el("div", "rc-top"); const dot = el("span", "dot " + st);
-    dot.setAttribute("aria-hidden", "true");
-    top.append(dot, el("span", "rc-st", STATUS_LABEL[st]), el("span", "rc-when", rel(s.created) + (rel(s.created) === "now" ? "" : " ago")));
-    c.append(top, el("div", "rc-title", displayTitle(s)), el("div", "rc-dir", midTrunc(tildify(s.dir), 40)));
-    c.setAttribute("aria-label", `${displayTitle(s)}, ${STATUS_LABEL[st]}, ${tildify(s.dir)}`);
-    c.addEventListener("click", () => openSession(s.id));
-    box.append(c);
+  if (!$("h-dir").value && !home.dirChosen) {
+    const last = localStorage.getItem("luma-last-dir");
+    if (last) $("h-dir").value = last;
   }
+  syncDirLabel();
 }
 function renderHomeChips() {
   const box = $("h-chips"); box.replaceChildren(); box.hidden = !att.pending.length;
@@ -262,28 +325,10 @@ function renderHomeChips() {
   }
 }
 function bootHome() {
-  const tiles = $("tiles");
-  for (const [name, kind, path, prompt] of TILES) {
-    const b = el("button", "tile"); b.type = "button";
-    b.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
-    b.append(el("span", "", name));
-    b.setAttribute("aria-label", `Start from template: ${name}`);
-    b.addEventListener("click", () => {
-      const t = $("h-input"); t.value = prompt; setHomeKind(kind); t.focus();
-      const at = prompt.indexOf("["); if (at >= 0) t.setSelectionRange(at, prompt.indexOf("]", at) + 1);
-    });
-    tiles.append(b);
-  }
-  const kinds = [...document.querySelectorAll("#h-kinds [data-kind]")];
-  kinds.forEach((b, i) => {
-    b.addEventListener("click", () => setHomeKind(b.dataset.kind));
-    b.addEventListener("keydown", (e) => {
-      const d = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
-      if (!d) return; e.preventDefault();
-      const n = kinds[(i + d + kinds.length) % kinds.length]; setHomeKind(n.dataset.kind); n.focus();
-    });
-  });
   setHomeKind("");
+  $("h-kind-btn").addEventListener("click", () => kindMenu($("h-kind-menu").hidden));
+  popKeys($("h-kind-menu"), $("h-kind-btn"), () => kindMenu(false));
+  $("h-input").addEventListener("input", () => { if (!home.kind) syncKindLabel(); });
   $("h-attach").addEventListener("click", () => $("file-input").click());
   $("h-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); startFromHome(); }
@@ -291,71 +336,135 @@ function bootHome() {
   $("h-input").addEventListener("paste", (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); addFiles(f); } });
   $("home-form").addEventListener("submit", (e) => { e.preventDefault(); startFromHome(); });
   $("home-approvals").addEventListener("click", () => showPanel("inbox"));
+  document.addEventListener("click", (e) => {
+    if (!$("h-kind-menu").hidden && !e.target.closest(".h-kind")) kindMenu(false);
+  });
+  skillMenu($("h-input"));
   bootFolder();
+}
+function titleFrom(text) {
+  const words = text.replace(/(?:^|\s)[\/@][\w-]+/g, " ").replace(/\s+/g, " ").trim().split(" ");
+  return (words.slice(0, 7).join(" ").replace(/[.,:;]$/, "") + (words.length > 7 ? "…" : "")) || "Untitled";
+}
+async function newProject(name) {
+  const r = await api("POST", "/projects", { name });
+  return r.dir;
 }
 async function startFromHome() {
   const text = $("h-input").value.trim();
   let dir = $("h-dir").value.trim();
   const err = $("h-error"); err.hidden = true;
-  if (!dir) { err.textContent = "Pick a folder to work in."; err.hidden = false; ($("h-dir").hidden ? $("h-dir-btn") : $("h-dir")).focus(); return; }
   if (!text && !att.pending.length) { err.textContent = "Say what you would like to make."; err.hidden = false; $("h-input").focus(); return; }
-  if (dir.startsWith("~") && state.home) dir = state.home.replace(/\/+$/, "") + dir.slice(1);
-  if (loopOn("h")) {
-    if (!text) { err.textContent = "Say what the loop should improve."; err.hidden = false; $("h-input").focus(); return; }
-    $("h-start").disabled = true;
-    try { await startLoop(dir, text, "h"); $("h-input").value = ""; setLoop("h", false); }
-    catch (e) { err.textContent = `Could not start the loop: ${e.message || e}`; err.hidden = false; }
-    finally { $("h-start").disabled = false; }
-    return;
-  }
-  const words = text.replace(/\s+/g, " ").split(" ");
-  const title = words.slice(0, 7).join(" ").replace(/[.,:;]$/, "") + (words.length > 7 ? "…" : "");
   $("h-start").disabled = true;
   try {
+    if (!dir) dir = await newProject(titleFrom(text));
+    if (dir.startsWith("~") && state.home) dir = state.home.replace(/\/+$/, "") + dir.slice(1);
+    localStorage.setItem("luma-last-dir", dir);
+    if (loopOn("h")) {
+      if (!text) { err.textContent = "Say what the loop should improve."; err.hidden = false; $("h-input").focus(); return; }
+      await startLoop(dir, text, "h"); $("h-input").value = ""; setLoop("h", false);
+      return;
+    }
     const kind = home.kind;
-    const s = await api("POST", "/sessions", { dir, kind: kind || undefined, title: title || "Untitled", request: kind ? undefined : text });
-    $("h-input").value = "";
+    const s = await api("POST", "/sessions", { dir, kind: kind || undefined, title: titleFrom(text), request: kind ? undefined : text });
+    $("h-input").value = ""; home.dirChosen = false; setHomeKind("");
     await refresh();
     await openSession(s.id);
     const queued = att.pending.splice(0); renderHomeChips();
     if (queued.length) await addFiles(queued);
     $("input").value = text; await send();
   } catch (e) {
-    err.textContent = `Could not start: ${e.message || e}`; err.hidden = false; toast("Could not start the session", "error");
+    err.textContent = `Could not start: ${e.message || e}`; err.hidden = false; toast("Could not start the task", "error");
   } finally { $("h-start").disabled = false; }
 }
-function goHome() {
+function goHome(dir) {
   if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
   state.current = null; state.running = false;
   pvReset(); setPreviewOpen(false, false); setPlan(null); setGauge(0);
   $("reconnect").hidden = true;
+  if (typeof dir === "string") { $("h-dir").value = dir; home.dirChosen = true; }
   showPanel(null); renderHeader(); renderSidebar();
   $("sidebar").classList.remove("open");
   $("h-input").focus();
 }
 window.lumaNewSession = goHome;
 
-// ---- home folder field ------------------------------------------------------
+// ---- home folder picker -----------------------------------------------------
+const FOLDER_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v8.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 17.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+// Folder names, with the parent added where two projects share a name.
+function projectNames(dirs) {
+  const parts = new Map(dirs.map((d) => [d, d.replace(/\/+$/, "").split("/").filter(Boolean)]));
+  const out = new Map();
+  for (const d of dirs) {
+    let n = 1, name = "";
+    for (; n <= 4; n++) {  // add parent folders until the name is unique among the projects
+      name = parts.get(d).slice(-n).join("/");
+      if (!dirs.some((o) => o !== d && parts.get(o).slice(-n).join("/") === name)) break;
+    }
+    out.set(d, name);
+  }
+  return out;
+}
 function syncDirLabel() {
   const v = $("h-dir").value.trim(), lab = $("h-dir-label"), b = $("h-dir-btn");
-  lab.textContent = v ? midTrunc(tildify(v), 48) : "Choose a folder";
-  b.title = v || "Choose a folder";
-  b.setAttribute("aria-label", v ? `Folder: ${tildify(v)}. Change folder` : "Choose a folder");
+  lab.textContent = v ? basename(v) : "New project";
+  b.title = v ? tildify(v) : "A new project folder is made from your first words";
+  b.setAttribute("aria-label", v ? `Project folder: ${tildify(v)}. Change` : "Project folder: new project. Change");
+}
+function setDir(d) { $("h-dir").value = d; home.dirChosen = true; syncDirLabel(); }
+function pickNative() {
+  const h = window.webkit?.messageHandlers?.luma;
+  if (!h) return false;
+  window.lumaFolderPicked = (p) => { if (p) setDir(p); $("h-input").focus(); };
+  h.postMessage({ type: "pickFolder" });
+  return true;
 }
 function folderMenu(open) {
   const m = $("h-dir-menu"), b = $("h-dir-btn");
   if (!open) { m.hidden = true; b.setAttribute("aria-expanded", "false"); return; }
-  const dirs = [...new Set([...state.sessions].sort(byNewest).map((s) => s.dir))].slice(0, 8);
-  const item = (label, title, fn, cls = "") => {
-    const x = el("button", "h-dir-item " + cls, label); x.type = "button"; x.setAttribute("role", "menuitem"); x.tabIndex = -1;
-    if (title) x.title = title;
+  const dirs = [...new Set([...state.sessions].sort(byNewest).map((s) => s.dir))].slice(0, 6);
+  const names = projectNames(dirs);
+  const item = (icon, label, sub, fn, cls = "") => {
+    const x = el("button", "pop-item " + cls); x.type = "button"; x.setAttribute("role", "menuitem"); x.tabIndex = -1;
+    const ic = el("span", "pi-ic"); ic.innerHTML = icon;
+    const txt = el("span", "pi-text"); txt.append(el("span", "pi-label", label)); if (sub) txt.append(el("span", "pi-sub", sub));
+    x.append(ic, txt);
     x.addEventListener("click", () => { folderMenu(false); fn(); });
     return x;
   };
-  m.replaceChildren(...dirs.map((d) => item(tildify(d), d, () => { $("h-dir").value = d; syncDirLabel(); b.focus(); })),
-    item("Type a path...", "", editFolder, "type"));
-  m.hidden = false; b.setAttribute("aria-expanded", "true");
-  m.querySelector(".h-dir-item").focus();
+  const cur = $("h-dir").value.trim();
+  const kids = [];
+  if (dirs.length) kids.push(el("div", "pop-h", "Recent projects"));
+  for (const d of dirs) {
+    const it = item(FOLDER_ICON, names.get(d), midTrunc(tildify(d.replace(/\/+[^/]+\/*$/, "")), 44), () => { setDir(d); b.focus(); });
+    if (d === cur) it.setAttribute("aria-current", "true");
+    kids.push(it);
+  }
+  kids.push(el("div", "pop-sep"),
+    item('<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+      "New project", "Makes a folder in ~/LumaCode", newProjectForm),
+    item(FOLDER_ICON, "Choose a folder…", "Any folder on this Mac", () => { if (!pickNative()) editFolder(); }));
+  if (window.webkit?.messageHandlers?.luma) kids.push(item('<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M4 11.5l7-7M8.5 4.5H11v2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>', "Type a path…", "", editFolder, "quiet"));
+  m.replaceChildren(...kids);
+  popOpen(m, b);
+}
+function newProjectForm() {
+  const m = $("h-dir-menu"), b = $("h-dir-btn");
+  const f = el("form", "pop-form");
+  const lab = el("label", "pi-label", "Project name");
+  const i = el("input"); i.id = "np-name"; i.placeholder = "e.g. Science fair deck"; i.autocomplete = "off"; lab.htmlFor = "np-name";
+  const go = el("button", "btn primary", "Create"); go.type = "submit";
+  const msg = el("p", "error-text"); msg.hidden = true;
+  f.append(lab, i, go, msg);
+  f.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!i.value.trim()) { i.focus(); return; }
+    go.disabled = true;
+    try { setDir(await newProject(i.value.trim())); folderMenu(false); $("h-input").focus(); toast("Project folder created"); }
+    catch (err) { msg.textContent = String(err.message || err); msg.hidden = false; go.disabled = false; }
+  });
+  f.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); folderMenu(false); b.focus(); } });
+  m.replaceChildren(f); m.hidden = false; b.setAttribute("aria-expanded", "true"); i.focus();
 }
 function editFolder() {
   const i = $("h-dir"); $("h-dir-btn").hidden = true; i.hidden = false;
@@ -365,19 +474,14 @@ function editFolder() {
 function doneFolder(keep) {
   const i = $("h-dir");
   if (!keep) i.value = i.dataset.prev || "";
-  if (!i.value.trim()) return;  // stay editable until there is a path
-  i.hidden = true; $("h-dir-btn").hidden = false; syncDirLabel();
+  i.hidden = true; $("h-dir-btn").hidden = false;
+  if (i.value.trim() && keep) home.dirChosen = true;
+  syncDirLabel();
 }
 function bootFolder() {
   const b = $("h-dir-btn"), m = $("h-dir-menu"), i = $("h-dir");
   b.addEventListener("click", () => folderMenu(m.hidden));
-  b.addEventListener("keydown", (e) => { if (e.key === "ArrowDown") { e.preventDefault(); folderMenu(true); } });
-  m.addEventListener("keydown", (e) => {
-    const items = [...m.querySelectorAll(".h-dir-item")], at = items.indexOf(document.activeElement);
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(at + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus(); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); folderMenu(false); b.focus(); }
-    else if (e.key === "Tab") folderMenu(false);
-  });
+  popKeys(m, b, () => folderMenu(false));
   document.addEventListener("click", (e) => { if (!m.hidden && !e.target.closest(".h-folder")) folderMenu(false); });
   i.addEventListener("focus", () => { i.dataset.prev = i.value; });
   i.addEventListener("keydown", (e) => {
@@ -385,6 +489,67 @@ function bootFolder() {
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); doneFolder(false); }
   });
   i.addEventListener("blur", () => doneFolder(true));
+}
+
+// ---- skill picker: type / or @ in a prompt box -------------------------------
+state.skills = null;
+async function loadSkills() {
+  try { state.skills = (await api("GET", "/skills")).filter((s) => s.installed); } catch { state.skills = state.skills || []; }
+}
+function skillMenu(ta) {
+  const wrap = ta.parentElement;
+  const m = el("div", "pop skill-menu"); m.setAttribute("role", "listbox"); m.hidden = true;
+  m.setAttribute("aria-label", "Skills");
+  wrap.classList.add("pop-anchor"); wrap.append(m);
+  const st = { items: [], sel: 0, at: -1 };
+  const close = () => { m.hidden = true; st.at = -1; ta.removeAttribute("aria-activedescendant"); };
+  const pick = (sk) => {
+    const end = ta.selectionStart, before = ta.value.slice(0, st.at), after = ta.value.slice(end);
+    ta.value = `${before}/${sk.name} ${after.replace(/^\s+/, "")}`;
+    const pos = before.length + sk.name.length + 2;
+    ta.setSelectionRange(pos, pos); close(); ta.focus();
+    ta.dispatchEvent(new Event("input"));
+  };
+  const draw = () => {
+    m.replaceChildren(...st.items.map((sk, i) => {
+      const x = el("div", "pop-item skill-item"); x.id = `${ta.id}-sk-${i}`; x.setAttribute("role", "option");
+      x.setAttribute("aria-selected", String(i === st.sel));
+      const txt = el("span", "pi-text");
+      txt.append(el("span", "pi-label", "/" + sk.name), el("span", "pi-sub", short(sk.description || "", 90)));
+      x.append(txt);
+      if (sk.enabled === false) x.append(el("span", "pi-tag", "off"));
+      x.addEventListener("mousedown", (e) => { e.preventDefault(); pick(sk); });
+      return x;
+    }));
+    if (!st.items.length) m.append(el("div", "pop-empty", state.skills ? "No skill matches" : "Loading skills…"));
+    ta.setAttribute("aria-activedescendant", `${ta.id}-sk-${st.sel}`);
+    m.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  };
+  const update = async () => {
+    const pre = ta.value.slice(0, ta.selectionStart);
+    const hit = pre.match(/(?:^|\s)([\/@])([\w-]*)$/);
+    if (!hit) { close(); return; }
+    st.at = pre.length - hit[2].length - 1;
+    if (!state.skills) { draw(); m.hidden = false; await loadSkills(); }
+    const q = hit[2].toLowerCase();
+    st.items = (state.skills || []).filter((s) => !q || s.name.toLowerCase().includes(q) || (s.description || "").toLowerCase().includes(q))
+      .sort((a, b) => (b.name.toLowerCase().startsWith(q) - a.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name)).slice(0, 8);
+    st.sel = Math.min(st.sel, Math.max(0, st.items.length - 1));
+    m.hidden = false; draw();
+  };
+  ta.addEventListener("input", () => { st.sel = 0; update(); });
+  ta.addEventListener("click", update);
+  ta.addEventListener("blur", () => setTimeout(close, 120));
+  // capture on the wrapper so these keys win over the box's own Enter-to-send handlers
+  wrap.addEventListener("keydown", (e) => {
+    if (e.target !== ta || m.hidden) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault(); e.stopPropagation();
+      if (st.items.length) { st.sel = (st.sel + (e.key === "ArrowDown" ? 1 : -1) + st.items.length) % st.items.length; draw(); }
+    } else if ((e.key === "Enter" || e.key === "Tab") && st.items.length && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault(); e.stopPropagation(); pick(st.items[st.sel]);
+    } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+  }, true);
 }
 
 // ---- overnight loops --------------------------------------------------------
@@ -415,20 +580,22 @@ async function refreshLoops() {
   try { state.loops = await api("GET", "/loops"); } catch { return; }
   renderLoops();
 }
+function loopRow(l) {
+  const b = el("button", "session-row loop-row"); b.type = "button";
+  if (state.panel === "loop" && state.loopId === l.id) b.setAttribute("aria-current", "true");
+  const txt = el("span", "lr-text");
+  txt.append(el("span", "t", "↻ " + short(l.goal, 60)), el("span", "lr-meta", `${loopCounts(l)} · ${fmtLeft(l)}`));
+  b.append(txt, loopDot(l.status));
+  b.title = l.goal + " (" + tildify(l.dir) + ")";
+  b.setAttribute("aria-label", `Loop: ${short(l.goal, 80)}, ${LOOP_LABEL[l.status] || l.status}, ${loopCounts(l)}, ${fmtLeft(l)}`);
+  b.addEventListener("click", () => { openLoop(l.id); $("sidebar").classList.remove("open"); });
+  return b;
+}
 function renderLoops() {
-  const nav = $("loop-list"); nav.hidden = !state.loops.length;
-  const rows = [...state.loops].sort((a, b) => (b.started || 0) - (a.started || 0)).map((l) => {
-    const b = el("button", "session-row loop-row"); b.type = "button";
-    if (state.panel === "loop" && state.loopId === l.id) b.setAttribute("aria-current", "true");
-    const txt = el("span", "lr-text");
-    txt.append(el("span", "t", short(l.goal, 60)), el("span", "lr-meta", `${loopCounts(l)} · ${fmtLeft(l)}`));
-    b.append(loopDot(l.status), txt);
-    b.title = l.goal + " (" + tildify(l.dir) + ")";
-    b.setAttribute("aria-label", `Loop: ${short(l.goal, 80)}, ${LOOP_LABEL[l.status] || l.status}, ${loopCounts(l)}, ${fmtLeft(l)}`);
-    b.addEventListener("click", () => { openLoop(l.id); $("sidebar").classList.remove("open"); });
-    return b;
-  });
-  nav.replaceChildren(el("div", "group-name", "Loops"), ...rows);
+  const live = state.loops.filter((l) => LOOP_LIVE.has(l.status)).sort((a, b) => (b.started || 0) - (a.started || 0));
+  const nav = $("loop-list"); nav.hidden = !live.length;
+  nav.replaceChildren(el("div", "side-h", "Running now"), ...live.map(loopRow));
+  renderSidebar();
 }
 async function startLoop(dir, goal, p) {
   const hours = Number($(p + "-hours").value);
@@ -638,6 +805,7 @@ async function refresh() {
     const n = state.pending.size;
     $("inbox-count").textContent = String(n);
     $("inbox-count").hidden = !n;
+    $("inbox-btn").hidden = !n && state.panel !== "inbox";
     $("inbox-btn").setAttribute("aria-label", `Approvals, ${n} pending`);
     if (state.panel === "inbox") renderInbox();
     else if (state.panel === "settings") renderModel();
@@ -1391,7 +1559,7 @@ async function renderSettings() {
   }
   p.append(th, el("h3", "", "Model"));
   const mb = el("div", "item"); mb.id = "model-box"; p.append(mb); renderModel();
-  p.append(el("h3", "", "Skills"), el("p", "muted", "Changes apply to new sessions."));
+  p.append(el("h3", "", "Skills"), el("p", "muted", "Skills that are on are used automatically when a task fits them. Type / in a prompt to pick one yourself. Changes apply to new tasks."));
   const holder = el("div"); p.append(holder);
   let list;
   try { list = await api("GET", "/skills"); }
@@ -1399,60 +1567,61 @@ async function renderSettings() {
   if (state.panel !== "settings") return;
   const bySrc = new Map();
   for (const sk of list) { const k = sk.source || "other"; if (!bySrc.has(k)) bySrc.set(k, []); bySrc.get(k).push(sk); }
-  for (const src of ["user", "plugin", "project", ...[...bySrc.keys()].filter((k) => !["user", "plugin", "project"].includes(k))]) {
+  const SRC = { builtin: "Built into LumaCode", user: "From Claude Code", plugin: "From Claude Code plugins", project: "From this project" };
+  for (const src of ["builtin", "user", "plugin", "project", ...[...bySrc.keys()].filter((k) => !(k in SRC))]) {
     const items = bySrc.get(src);
     if (!items) continue;
-    holder.append(el("h3", "", `From ${src}`));
+    holder.append(el("h4", "skill-src", SRC[src] || `From ${src}`));
     for (const sk of items) holder.append(skillCard(sk));
   }
   if (!list.length) holder.append(el("p", "muted", "No skills found."));
 }
 
 function skillCard(sk) {
-  const c = el("div", "item");
+  const c = el("div", "item skill-card");
   const head = el("div", "row");
-  const badge = el("span", "tag " + (sk.verdict || "unknown"), sk.verdict || "unknown");
-  head.append(el("span", "name", sk.name), badge);
-  if (sk.missing?.length) head.append(el("span", "muted", `missing: ${sk.missing.join(", ")}`));
-  const tok = [sk.desc_tokens != null ? `${fmtNum(sk.desc_tokens)} tokens always` : "", sk.body_tokens != null ? `${fmtNum(sk.body_tokens)} when used` : ""].filter(Boolean).join(", ");
-  if (tok) head.append(el("span", "muted", tok));
-  c.append(head);
-  if (sk.description) c.append(el("div", "", short(sk.description, 300)));
+  const name = el("span", "name", sk.name);
+  head.append(name);
+  if (sk.installed && sk.verdict && sk.verdict !== "ready") head.append(el("span", "tag " + sk.verdict, sk.verdict === "incompatible" ? "Needs adapting" : sk.verdict));
+  head.append(el("span", "spacer"));
   const msg = el("div", "error-text");
-  const kinds = el("div", "kinds");
-  for (const k of SKILL_KINDS) {
-    const lab = el("label"), cb = el("input");
-    cb.type = "checkbox";
-    cb.checked = (sk.kinds || []).includes(k);
-    cb.disabled = !sk.installed;
-    if (sk.refused?.[k]) lab.title = sk.refused[k];
-    cb.addEventListener("change", async () => {
-      const want = SKILL_KINDS.filter((x) => x === k ? cb.checked : (sk.kinds || []).includes(x));
-      msg.textContent = "";
-      try { const r = await api("POST", `/skills/${encodeURIComponent(sk.name)}/kinds`, { kinds: want }); sk.kinds = r.kinds; toast("Saved"); }
-      catch (e) { msg.textContent = String(e.message || e); }
-      cb.checked = (sk.kinds || []).includes(k);
+  if (sk.installed) {
+    const allowed = sk.allowed_kinds || SKILL_KINDS.filter((k) => !sk.refused?.[k]);
+    const on = sk.enabled ?? (sk.kinds || []).length > 0;
+    const sw = el("button", "switch"); sw.type = "button"; sw.setAttribute("role", "switch");
+    sw.setAttribute("aria-checked", String(on)); sw.setAttribute("aria-label", `${sk.name} ${on ? "on" : "off"}`);
+    sw.disabled = !allowed.length;
+    if (!allowed.length) sw.title = "LumaCode has no tools this skill needs yet";
+    sw.addEventListener("click", async () => {
+      sw.disabled = true; msg.textContent = "";
+      try {
+        const r = await api("POST", `/skills/${encodeURIComponent(sk.name)}/kinds`, { kinds: on ? [] : allowed });
+        sk.kinds = r.kinds; sk.enabled = (r.kinds || []).length > 0; c.replaceWith(skillCard(sk)); state.skills = null;
+        toast(sk.enabled ? `${sk.name} is on` : `${sk.name} is off`);
+      } catch (e) { msg.textContent = String(e.message || e); sw.disabled = false; }
     });
-    lab.append(cb, document.createTextNode(k.charAt(0).toUpperCase() + k.slice(1)));
-    kinds.append(lab);
+    head.append(sw);
   }
+  c.append(head);
+  if (sk.description) c.append(el("div", "skill-desc", short(sk.description, 220)));
+  if (sk.missing?.length) c.append(el("div", "muted small", `Needs tools LumaCode doesn't have yet: ${sk.missing.join(", ")}`));
   const row = el("div", "row");
-  row.append(kinds);
   const act = (label, action, cls = "btn") => {
     const b = el("button", cls, label); b.type = "button";
     b.addEventListener("click", async () => {
       b.disabled = true; msg.textContent = "";
-      try { await api("POST", `/skills/${encodeURIComponent(sk.name)}/${action}`); renderSettings(); }
+      try { await api("POST", `/skills/${encodeURIComponent(sk.name)}/${action}`); state.skills = null; renderSettings(); }
       catch (e) { msg.textContent = String(e.message || e); b.disabled = false; }
     });
     row.append(b);
   };
   if (!sk.installed) act("Install", "install", "btn primary");
   else {
-    if (sk.update_available) act("Update available", "update", "btn primary");
-    act("Remove", "remove", "btn danger");
+    if (sk.update_available) act("Update", "update", "btn primary");
+    if (sk.source !== "builtin") act("Remove", "remove", "btn quiet");
   }
-  c.append(row, msg);
+  if (row.children.length) c.append(row);
+  c.append(msg);
   return c;
 }
 
@@ -1468,8 +1637,8 @@ function boot() {
   applyTheme();
   $("app").hidden = false;
   bootHome(); bootPalette(); syncHome();
-  $("search").addEventListener("input", renderSidebar);
-  $("search").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); $("search").value = ""; renderSidebar(); } });
+  $("search-btn").addEventListener("click", openPalette);
+  skillMenu($("input")); loadSkills();
   $("composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
   bootAttachments();
   $("input").addEventListener("input", autosize);
@@ -1481,7 +1650,7 @@ function boot() {
     if (e.key === "Escape" && state.running && !$("new-dialog").open && !$("palette").open) { e.preventDefault(); stop(); }
   });
   bootPreview();
-  $("new-btn").addEventListener("click", goHome);
+  $("new-btn").addEventListener("click", () => goHome());
   $("inbox-btn").addEventListener("click", () => { showPanel(state.panel === "inbox" ? null : "inbox"); $("sidebar").classList.remove("open"); });
   $("settings-btn").addEventListener("click", () => { showPanel(state.panel === "settings" ? null : "settings"); $("sidebar").classList.remove("open"); });
   $("end-btn").addEventListener("click", endSession);

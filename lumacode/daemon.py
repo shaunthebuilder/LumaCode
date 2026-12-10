@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 
 import signal
 import secrets
@@ -32,6 +33,7 @@ from .gateway import GW_HOST, GW_PORT, Gateway, build_card
 from .judge import judge
 from .policy import Ctx, Decision, decide_tool, load_policy
 
+STANDBY_AFTER = 60  # seconds of quiet after the last turn before the model is released
 log = logging.getLogger("lumad")
 MAX_TURNS = 50
 
@@ -313,6 +315,7 @@ class Session:
                 await self.emit("error", {"message": str(e)[:500]})
             finally:
                 self.busy = False
+        self.d.schedule_standby()
 
     async def wait_mcp(self, timeout: float = 10.0) -> None:
         """Hold the first prompt until Qwen Code has listed our MCP tools (else model call 1 lacks them)."""
@@ -497,6 +500,27 @@ def describe_attachment(rel: str, root: Path) -> str:
 
 
 # ---- daemon -----------------------------------------------------------------
+PROJECTS_ROOT = Path.home() / "LumaCode"
+
+
+def project_slug(name: str) -> str:
+    s = re.sub(r"[^a-z0-9-]", "", re.sub(r"\s+", "-", name.strip().lower()))
+    s = re.sub(r"-{2,}", "-", s)[:48].strip("-")
+    return s or "project"
+
+
+def make_project_dir(name: str) -> Path:
+    base = project_slug(name)
+    PROJECTS_ROOT.mkdir(parents=True, exist_ok=True)
+    d, n = PROJECTS_ROOT / base, 2
+    while True:
+        try:
+            d.mkdir()
+            return d
+        except FileExistsError:
+            d, n = PROJECTS_ROOT / f"{base}-{n}", n + 1
+
+
 class Daemon:
     def __init__(self, token: str | None = None):
         self.token = token
@@ -684,6 +708,17 @@ class Daemon:
                                       "sessions": len(self.sessions), "sandbox": self.sandbox and SRT.exists(),
                                       "home": str(Path.home()), "model": await self.model_status()})
 
+        @r.post("/projects")
+        async def new_project(req):
+            try:
+                b = await req.json()
+            except ValueError:
+                b = None
+            name = str((b or {}).get("name") or "").strip() if isinstance(b, dict) else ""
+            if not name:
+                return web.json_response({"error": "name is required"}, status=400)
+            return web.json_response({"dir": str(make_project_dir(name))}, status=201)
+
         @r.get("/sessions")
         async def list_s(req):
             return web.json_response([summary(s) for s in self.sessions.values()])
@@ -692,6 +727,9 @@ class Daemon:
         async def new_s(req):
             b = await req.json()
             picked = None
+            named = [n for n in crafts.named_skills(b.get("request") or "") if skills.BUILTIN_KINDS.get(n)]
+            if not b.get("kind") and named:
+                b["kind"] = skills.BUILTIN_KINDS[named[0]][0]
             if not b.get("kind") and (b.get("request") or b.get("title")):
                 picked = await kinds.pick(b.get("request") or b.get("title"), self.policy["judge"])
             try:
@@ -869,6 +907,8 @@ class Daemon:
                             "description": s.description if s else e.get("description", ""),
                             "verdict": s.verdict if s else "unknown", "missing": s.missing if s else [],
                             "kinds": e.get("kinds", []), "installed": name in reg,
+                            "enabled": name in reg and bool(e.get("kinds")),
+                            "allowed_kinds": [k for k in mcp_http.KINDS if not skills.kind_refusal(req, k, self.tools)],
                             "update_available": bool(s and e and e.get("source_hash") != s.hash),
                             "refused": {k: skills.kind_refusal(req, k, self.tools) for k in mcp_http.KINDS
                                         if skills.kind_refusal(req, k, self.tools)},
@@ -1010,6 +1050,30 @@ class Daemon:
         app.on_startup.append(gw_start)
         app.on_cleanup.append(gw_stop)
         return app
+
+    def schedule_standby(self, after: float | None = None) -> None:
+        """Once no session is working and no loop is running, ask the model server to hand back the model's
+        memory (Splash keeps serving and reloads on the next request), so it idles at standby size."""
+        if getattr(self, "_standby", None):
+            self._standby.cancel()
+        self._standby = asyncio.get_running_loop().create_task(self._standby_after(STANDBY_AFTER if after is None else after))
+
+    def _all_idle(self) -> bool:
+        if any(getattr(s, "busy", False) for s in self.sessions.values()):
+            return False
+        return not any(l.state.get("status") in ("setup", "running") for l in getattr(self, "loops", {}).values())
+
+    async def _standby_after(self, delay: float) -> None:
+        await asyncio.sleep(delay)
+        gw = getattr(self, "gw", None)
+        if not self._all_idle() or not (gw and gw.upstream):
+            return
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as c:
+                async with c.post(gw.upstream + "/memory/release") as r:
+                    log.info("standby: model memory release -> %s", r.status)
+        except Exception as e:
+            log.info("standby: release failed: %s", e)
 
     async def model_status(self) -> dict:
         """Upstream model server: reachable, models served, and whether a call is backing off now."""

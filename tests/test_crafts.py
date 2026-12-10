@@ -107,3 +107,62 @@ def test_settings_and_remove_api(home):
         finally:
             await c.close()
     asyncio.run(go())
+
+
+def test_named_skill_injected_first_any_kind(home):
+    sk.set_kinds("research", [], home)
+    s = _session(home, "build")
+    asyncio.run(s._run_prompt("Ada wants /research and @nosuch on the slide deck"))
+    asyncio.run(s._run_prompt("again @research"))
+    first, second = s.acp.sent
+    assert first.startswith("[Harness] Craft guide for this task, from the research skill.")
+    assert "from the deck skill" not in first  # deck not enabled for build
+    assert second == "again @research"
+    assert crafts.named_skills("path/research x@deck", home) == []
+
+
+def test_named_skill_counts_toward_max(home):
+    pre, picked = crafts.preamble("@study /webapp write an email and a slide deck", "write", [], home)
+    assert picked == ["study", "webapp"]
+
+
+def test_projects_endpoint_and_named_kind(home, monkeypatch):
+    monkeypatch.setattr(daemon, "PROJECTS_ROOT", home / "LC")
+    H = {"X-Luma-Token": "t", "Host": "127.0.0.1:7788"}
+
+    async def boom(*a, **k):
+        raise AssertionError("model should not be asked")
+    monkeypatch.setattr(daemon.kinds, "pick", boom)
+
+    async def go():
+        c = TestClient(TestServer(daemon.Daemon(token="t").app()))
+        await c.start_server()
+        try:
+            r = await c.post("/projects", headers=H, json={"name": "Quarterly review deck!"})
+            assert r.status in (200, 201) and (await r.json()) == {"dir": str(home / "LC" / "quarterly-review-deck")}
+            r = await c.post("/projects", headers=H, json={"name": "Quarterly  review deck"})
+            assert (await r.json())["dir"].endswith("quarterly-review-deck-2")
+            r = await c.post("/projects", headers=H, json={"name": "!!!"})
+            assert (await r.json())["dir"].endswith("/project")
+            assert (await c.post("/projects", headers=H, json={"name": "  "})).status == 400
+            r = await c.post("/sessions", headers=H, json={"dir": str(home / "LC" / "project"), "request": "Sam needs /research on tides"})
+            assert (await r.json())["kind"] == "research"
+            ls = await (await c.get("/skills", headers=H)).json()
+            deck = next(x for x in ls if x["name"] == "deck")
+            assert deck["enabled"] is True and set(deck["allowed_kinds"]) <= {"write", "build", "research"} and deck["allowed_kinds"]
+        finally:
+            await c.close()
+    asyncio.run(go())
+
+
+def test_fresh_install_on_by_default(home, tmp_path):
+    src = tmp_path / "src" / "tidy"
+    src.mkdir(parents=True)
+    (src / "SKILL.md").write_text("---\nname: tidy\ndescription: Tidy notes for Ada\n---\nBe tidy.\n")
+    s = sk.load_skill(src, "user")
+    sk.install(s, home)
+    kinds = sk.load_registry(home)["tidy"]["kinds"]
+    assert kinds and set(kinds) <= {"write", "build", "research"}
+    sk.set_kinds("tidy", ["write"], home)
+    sk.install(s, home)
+    assert sk.load_registry(home)["tidy"]["kinds"] == ["write"]

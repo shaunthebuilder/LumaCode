@@ -10,11 +10,14 @@ final class MainWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var overlay: NSView!
     private var overlayLabel: NSTextField!
     private var loadedToken: String?
+    var webView: WKWebView { web }
+    var webWindow: NSWindow? { window }
 
     override init() {
         super.init()
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
+        cfg.userContentController.add(WeakScriptHandler(self), name: "luma")
         web = WKWebView(frame: .zero, configuration: cfg)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -135,5 +138,51 @@ final class MainWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {}
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         showMessage("Waiting for LumaCode...")
+    }
+}
+
+
+/// Forwards script messages to a weakly held target, so the content controller doesn't retain MainWindow.
+final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var target: MainWindow?
+    init(_ target: MainWindow) { self.target = target }
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        let body = message.body
+        MainActor.assumeIsolated { target?.handleScriptMessage(body) }
+    }
+}
+
+extension MainWindow {
+    func handleScriptMessage(_ body: Any) {
+        guard let d = body as? [String: Any], d["type"] as? String == "pickFolder" else { return }
+        pickFolder()
+    }
+
+    private func pickFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Use folder"
+        panel.message = "Choose a folder for this task, or make a new one"
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let luma = home.appendingPathComponent("LumaCode")
+        var isDir: ObjCBool = false
+        panel.directoryURL = FileManager.default.fileExists(atPath: luma.path, isDirectory: &isDir) && isDir.boolValue ? luma : home
+        let done: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
+            var arg = "null"
+            if resp == .OK, let url = panel.url,
+               let data = try? JSONSerialization.data(withJSONObject: [url.path]),
+               let s = String(data: data, encoding: .utf8) {
+                arg = String(s.dropFirst().dropLast())
+            }
+            self?.webView.evaluateJavaScript("window.lumaFolderPicked && window.lumaFolderPicked(\(arg))", completionHandler: nil)
+        }
+        if let w = webWindow, w.isVisible {
+            panel.beginSheetModal(for: w, completionHandler: done)
+        } else {
+            panel.begin(completionHandler: done)
+        }
     }
 }

@@ -22,15 +22,12 @@
       <span class="brand-name">LumaCode</span>
       <span id="model-dot" class="dot" role="img" aria-label="Model status unknown" title="Model status unknown"></span>
     </div>
-    <button id="new-btn" class="btn primary wide" type="button" title="New session (Cmd+N)">New session</button>
-    <div class="search-wrap">
-      <label for="search" class="sr-only">Search sessions</label>
-      <input id="search" class="search" type="search" placeholder="Search sessions" autocomplete="off" spellcheck="false">
-      <kbd class="search-kbd" aria-hidden="true">&#8984;K</kbd>
-    </div>
-    <button id="inbox-btn" class="side-link" type="button">Approvals <span id="inbox-count" class="badge" hidden>0</span></button>
-    <nav id="loop-list" class="loop-list" aria-label="Loops" hidden></nav>
-    <nav id="session-list" class="session-list" aria-label="Session list"><div class="skel"></div><div class="skel"></div><div class="skel short"></div><div class="skel"></div></nav>
+    <button id="new-btn" class="side-link new-link" type="button" title="New task (Cmd+N)"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg> New task <kbd>&#8984;N</kbd></button>
+    <button id="search-btn" class="side-link" type="button" title="Search sessions and actions (Cmd+K)"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.2 10.2L13.5 13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg> Search <kbd>&#8984;K</kbd></button>
+    <button id="inbox-btn" class="side-link" type="button" hidden><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 2.5l5.5 10h-11z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.5v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg> Approvals <span id="inbox-count" class="badge" hidden>0</span></button>
+    <nav id="loop-list" class="loop-list" aria-label="Running loops" hidden></nav>
+    <div class="side-h">Projects</div>
+    <nav id="session-list" class="session-list" aria-label="Projects and sessions"><div class="skel"></div><div class="skel"></div><div class="skel short"></div><div class="skel"></div></nav>
     <button id="settings-btn" class="side-link settings-link" type="button" aria-label="Settings"><span aria-hidden="true">&#9881;</span> Settings</button>
   </aside>
 
@@ -65,29 +62,26 @@
         <h2 id="greeting" class="greeting">Hello</h2>
         <button id="home-approvals" class="banner" type="button" hidden></button>
         <form id="home-form" class="home-card">
-          <label for="h-input" class="home-q">What should we make?</label>
-          <textarea id="h-input" rows="3" placeholder="Describe what you want, in plain words. Cmd+Enter to start."></textarea>
-          <div id="h-chips" class="chips" aria-label="Files to attach" hidden></div>
-          <div class="home-row">
-            <div class="h-folder">
-              <button id="h-dir-btn" class="h-dir-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="h-dir-menu"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v8.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 17.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg><span id="h-dir-label" class="h-dir-label">Choose a folder</span><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-              <div id="h-dir-menu" class="h-dir-menu" role="menu" aria-label="Recent folders" hidden></div>
-              <label for="h-dir" class="sr-only">Folder path</label>
-              <input id="h-dir" class="h-dir" list="h-dirs" placeholder="Folder, e.g. ~/Documents/Decks" autocomplete="off" spellcheck="false" hidden>
-            </div>
-            <datalist id="h-dirs"></datalist>
+          <label for="h-input" class="sr-only">What should we make?</label>
+          <div class="ta-wrap">
+            <textarea id="h-input" rows="3" placeholder="What should we make? Type / to use a skill"></textarea>
           </div>
-          <div class="home-row">
-            <div id="h-kinds" class="kind-chips" role="radiogroup" aria-label="Kind of work">
-              <button type="button" role="radio" aria-checked="true" data-kind="" title="Let LumaCode decide">Auto</button>
-              <button type="button" role="radio" aria-checked="false" data-kind="write">Write</button>
-              <button type="button" role="radio" aria-checked="false" data-kind="build">Build</button>
-              <button type="button" role="radio" aria-checked="false" data-kind="research">Research</button>
+          <div id="h-chips" class="chips" aria-label="Files to attach" hidden></div>
+          <div class="cbar">
+            <div class="h-folder pop-anchor">
+              <button id="h-dir-btn" class="pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="h-dir-menu"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v8.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 17.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg><span id="h-dir-label" class="pill-label">New project</span><svg class="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+              <div id="h-dir-menu" class="pop" role="menu" aria-label="Project folder" hidden></div>
+              <label for="h-dir" class="sr-only">Folder path</label>
+              <input id="h-dir" class="h-dir" placeholder="Folder path, e.g. ~/Documents/Decks" autocomplete="off" spellcheck="false" hidden>
             </div>
+            <div class="h-kind pop-anchor">
+              <button id="h-kind-btn" class="pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="h-kind-menu"><span id="h-kind-ic" class="kind-ic"></span><span id="h-kind-label" class="pill-label">Auto</span><svg class="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+              <div id="h-kind-menu" class="pop" role="menu" aria-label="Kind of task" hidden></div>
+            </div>
+            <button id="h-attach" class="icon-btn" type="button" aria-label="Attach files" title="Attach files"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 01-7-7L14 4.5a3.5 3.5 0 015 5L10.5 18a2 2 0 01-3-3L15 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
             <span class="spacer"></span>
-            <button id="h-loop" class="btn loop-toggle" type="button" aria-pressed="false" aria-controls="h-loopf" title="Let LumaCode keep improving this for hours, keeping only what gets better">&#8635; Loop</button>
-            <button id="h-attach" class="btn icon" type="button" aria-label="Attach files" title="Attach files"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 01-7-7L14 4.5a3.5 3.5 0 015 5L10.5 18a2 2 0 01-3-3L15 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
-            <button id="h-start" class="btn primary" type="submit">Start <kbd>&#8984;&#9166;</kbd></button>
+            <button id="h-loop" class="pill loop-toggle" type="button" aria-pressed="false" aria-controls="h-loopf" title="Let LumaCode keep improving this for hours, keeping only what gets better">&#8635; Loop</button>
+            <button id="h-start" class="send-btn" type="submit" aria-label="Start (Cmd+Enter)" title="Start (Cmd+Enter)"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           </div>
           <div id="h-loopf" class="loop-fields" hidden>
             <label for="h-hours">Hours</label>
@@ -98,9 +92,7 @@
           </div>
           <p id="h-error" class="error-text" role="alert" hidden></p>
         </form>
-        <div id="tiles" class="tiles" aria-label="Quick starts"></div>
-        <h3 class="home-h" id="continue-h">Continue</h3>
-        <div id="recent" class="recent" aria-labelledby="continue-h"></div>
+        <p class="home-hint muted"><kbd>&#8984;&#9166;</kbd> to start &middot; <kbd>/</kbd> or <kbd>@</kbd> for skills &middot; drop or paste files to attach</p>
       </div>
     </section>
 

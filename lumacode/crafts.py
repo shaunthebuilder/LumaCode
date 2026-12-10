@@ -58,9 +58,26 @@ def save_settings(d: dict, home: Path | None = None) -> None:
     p.write_text(json.dumps(d, indent=1))
 
 
+NAMED = re.compile(r"(?:^|(?<=\s))[/@]([A-Za-z0-9_.-]+)")
+
+
+def named_skills(text: str, home: Path | None = None) -> list[str]:
+    """Installed skill names the text calls out as /name or @name, in order."""
+    home = home or config.DATA
+    reg = skills.load_registry(home)
+    out = []
+    for m in NAMED.finditer(text or ""):
+        n = m.group(1).rstrip(".")
+        if n in reg and n not in out and (home / "skills" / n / "SKILL.md").is_file():
+            out.append(n)
+    return out
+
+
 def preamble(text: str, kind: str, done: list[str], home: Path | None = None, attachments=()) -> tuple[str, list[str]]:
     """Return (prefix, newly injected crafts). done is the session's already-injected list."""
-    picked = [c for c in detect(text, attachments) if c not in done and skills.enabled(c, kind, home)][:MAX_PER_PROMPT]
+    named = [c for c in named_skills(text, home) if c not in done]
+    auto = [c for c in detect(text, attachments) if c not in done and c not in named and skills.enabled(c, kind, home)]
+    picked = (named + auto)[:MAX_PER_PROMPT]
     if not picked:
         return "", []
     out = "".join(f"[Harness] Craft guide for this task, from the {c} skill. Follow it.\n{body(c, home)}\n"

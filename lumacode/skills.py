@@ -335,7 +335,11 @@ def install(skill: Skill, home: Path | None = None, available=HARNESS_TOOLS) -> 
     _, body = parse_frontmatter(text)
     md.write_text(text[:len(text) - len(body)] + "\n" + header(set(skill.required), dest) + body.lstrip("\n"))
     reg = load_registry(home)
-    prev = reg.get(skill.name, {})
+    prev = reg.get(skill.name)
+    if prev is None:  # fresh install: on in every kind whose tools it has
+        from lumacode import mcp_http
+        req = [] if skill.source == "builtin" else skill.required
+        prev = {"kinds": [k for k in mcp_http.KINDS if kind_refusal(req, k, available) is None]}
     reg[skill.name] = {"source": skill.source, "source_path": skill.path, "source_hash": skill.hash,
                        "installed_hash": dir_hash(dest), "kinds": prev.get("kinds", []),
                        "adapted": (home / "skills-adapted" / skill.name).is_dir()}
