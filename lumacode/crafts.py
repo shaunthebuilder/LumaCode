@@ -97,13 +97,15 @@ def named_skills(text: str, home: Path | None = None) -> list[str]:
 
 
 def preamble(text: str, kind: str, done: list[str], home: Path | None = None, attachments=(),
-             project: str | None = None) -> tuple[str, list[str]]:
-    """Return (prefix, newly injected crafts). done is the session's already-injected list."""
+             project: str | None = None, again=()) -> tuple[str, list[str]]:
+    """Return (prefix, newly injected crafts). done is the session's already-injected list; again names guides it
+    used before a restart, which the model has to be given once more."""
     named = [c for c in named_skills(text, home) if c not in done]
     # A skill the user names replaces the guides keyword detection would add (/learning-material, not study).
     auto = [] if any(c not in skills.BUILTIN_KINDS for c in named) else [c for c in detect(text, attachments)
                              if c not in done and c not in named and skills.enabled(c, kind, home)]
-    picked = (named + auto)[:MAX_PER_PROMPT]
+    picked = named + [c for c in again if c not in named]
+    picked = (picked + [c for c in auto if c not in picked])[:max(MAX_PER_PROMPT, len(picked))]
     if not picked:
         return "", []
     out = "".join((f"[Harness] The user picked the {c} skill. Its full instructions are below, so don't load it or any "

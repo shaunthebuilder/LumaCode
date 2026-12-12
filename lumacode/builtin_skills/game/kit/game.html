@@ -85,7 +85,7 @@ var K = { mode: "title", time: 0, slow: 1, intensity: 0.3, keys: {}, pointer: { 
     ctx.globalAlpha = a * Math.min(1, alpha); ctx.globalCompositeOperation = "lighter"; ctx.drawImage(glowOf(color), x - r, y - r, r * 2, r * 2);
     ctx.globalAlpha = a; ctx.globalCompositeOperation = o;
   };
-  // K.sprite(120, 120, g => {...}): draw around 0,0 in a 120 by 120 box; units are pixels at a 900-high window.
+  // K.sprite(120, 120, g => {...}): draw around 0,0 in a 120 by 120 box. 0,0 is its middle, not its corner, and anything outside is cut off: a 120 by 34 brick is g.roundRect(-60, -17, 120, 34, 8); units are pixels at a 900-high window.
   K.sprite = (w, h, paint, { glow = null } = {}) => {
     const q = 2.5, pad = glow ? 24 : 4, c = document.createElement("canvas"); c.width = Math.ceil((w + pad * 2) * q); c.height = Math.ceil((h + pad * 2) * q);
     const g = c.getContext("2d"); g.translate(c.width / 2, c.height / 2); g.scale(q, q); g.lineJoin = "round"; g.lineCap = "round";

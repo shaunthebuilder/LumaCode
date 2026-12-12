@@ -155,9 +155,9 @@ def test_loop_ui_wiring():
     from pathlib import Path
     ui = Path(__file__).resolve().parent.parent / "ui"
     js, html = (ui / "app.js").read_text(), (ui / "index.html").read_text()
-    for i in ("h-loop", "h-loopf", "c-loop", "c-loopf", "loop-list", "h-dir-btn", "h-dir-menu"):
+    for i in ("h-goal", "c-goal", "run-bar", "queued", "h-loop", "h-loopf", "c-loop", "c-loopf", "loop-list", "h-dir-btn", "h-dir-menu"):
         assert f'id="{i}"' in html
-    for f in ("startLoop", "renderLoop", "renderLoops", "openLoop", "folderMenu", '"Start a loop"', "Loop: ", "/stop`", "/resume`", "minutes"):
+    for f in ("runWords", "renderRun", "renderLoop", "renderLoops", "openLoop", "folderMenu", '"Start a loop"', "Loop: ", "/stop`", "/resume`", "minutes"):
         assert f in js
     css = (ui / "app.css").read_text()
     # the round send button holds an icon; putting words in it broke it (2026-12-12)

@@ -76,32 +76,32 @@ Still open: these were small compactions. At the real size (98K to 12K) there is
 
 Also fixed: Qwen Code's compaction message showed inside the reply as a warning. It's now a notice, and the app shows notices, which it used to drop.
 
-### 5. The engine, inside the chat session
-- New `lumacode/pursue.py`. Move `verify()`, `critic()` and `review()` out of the `Loop` class so both engines share them.
+### 5. The engine, inside the chat session (done)
+- New `lumacode/pursue.py`. Move `verify()`, `critic()` and `review()` out of the `Loop` class so both engines share them. Done in `lumacode/checks.py`.
 - `daemon.py`, `_run_prompt`: when a turn ends with a goal or loop on, check the result, then send the findings as the next turn in the same session. Any normal turn behaves as it does today.
 - `POST /sessions/{id}/prompt` takes `goal` and `minutes`. Loop without minutes is refused.
-- Save a checkpoint after each good pass under `refs/luma/<session>/`, not as commits on your branch. If time runs out on a broken version, go back to the last good one and say so.
+- Save a checkpoint after each good pass in a private git history in the session's own folder (`copies.git`), so your project's git is never touched and folders without git work too. If time runs out on a broken version, go back to the last good one and say so.
 - The harness keeps the clock. The model hears about time once, in the last 3 minutes, so it doesn't ration its work again.
 - A finding the model has checked and shown to be wrong is dropped, not sent again.
 - Version 1 plays and reviews pages, and runs your check command. For Word, PowerPoint and research it reviews the rendered file or the text.
 
 **Check:** unit tests with a fake runner cover: goal met, gaps sent back, time up, three passes with no progress, Stop, a daemon restart mid-pass, and going back to the last good version.
 
-### 6. Let people talk to it while it runs
-Enter with text in the box queues the message for the next pass, and it counts as the latest request. With an empty box the button is Stop. Esc still stops.
+### 6. Let people talk to it while it runs (done)
+Enter with text in the box hands the message to the model at its next step, not its next pass: Qwen Code asks for waiting messages after every tool call. It counts as the latest request, and the checklist is rewritten to include it. With an empty box the button is Stop. Esc still stops.
 **Check:** a UI test sends a message mid-run. The run carries on, and the next pass has the message.
 
-### 7. The composer
+### 7. The composer (done)
 - Goal and Loop buttons on the home and chat composers, and `/goal` and `/loop` in the slash menu. `/goal` works anywhere in a message, since you typed it mid-sentence.
-- Switching Loop on shows the time row at 30 minutes. It is 60 today, and it remembers the last value; it should open at 30 every time. Send stays off until the time is valid. A time in the text ("/loop 2h", "for 45 minutes") fills it in.
+- Switching Loop on shows the time row at 30 minutes. It opens at 30 every time. Send stays off until the time is valid. A time in the text ("/loop 2h", "for 45 minutes") fills it in.
 - Plain words switch Loop on while you type, and one click takes it off: "in a loop", "keep looping", "loop until", "loop for 30 minutes". "Game loop", "for loop" and "fix the loop" don't.
 
 **Check:** your own message from 15:43 ("Keep going in a loop untill ... the /goal of a very polished game") switches both on and shows 30 minutes. "Fix the game loop stutter" switches on neither.
 
-### 8. Show the run in the chat
+### 8. Show the run in the chat (done)
 - A strip above the composer: "Loop, pass 3, 18 min left", with Stop and "+15 min".
-- A divider per pass with one plain line, such as "Pass 2: played it, 2 things missing". One summary at the end: what improved, what was tried and undone, and what's next.
-- The sidebar row shows the time left. The separate loop board goes; old loops stay readable.
+- A divider per pass with one plain line, such as "Pass 2: played it, 2 things missing". One summary at the end: what improved and what's still open.
+- The sidebar row shows the time left. New loops no longer use the separate board; it stays until step 9 so old loops are readable.
 
 **Check:** the UI tests pass, and one screenshot each of the home and chat composers looks right.
 

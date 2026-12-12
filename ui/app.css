@@ -327,6 +327,30 @@ kbd { font: 11px var(--mono); opacity: .8; }
 .lf-check { width: 100%; font: 12.5px var(--mono); color: var(--ink); background: var(--canvas); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; }
 .lf-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
 
+/* ---- a goal or loop at work ---- */
+.run-bar { width: 100%; max-width: 868px; margin: 0 auto; padding: 0 var(--s3); font-size: 13px; }
+.rb-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 7px 8px 7px 14px; }
+.rb-row .spacer { flex: 1; }
+.rb-row .btn { font-size: 13px; padding: 3px 10px; }
+.rb-text { font-variant-numeric: tabular-nums; }
+.rb-checks { list-style: none; margin: 6px 0 0; padding: 8px 14px; display: grid; gap: 4px; max-height: 30vh; overflow-y: auto; color: var(--muted); }
+.rb-checks li { display: flex; gap: 8px; }
+.rb-checks li.met { color: var(--ink); }
+.rb-mark { flex: none; display: inline-grid; place-items: center; width: 14px; height: 20px; color: var(--ok); }
+.rb-checks li:not(.met) .rb-mark::before { content: ""; width: 7px; height: 7px; border: 1.5px solid var(--muted); border-radius: 50%; }
+.pass-line { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; }
+.pass-line > summary { cursor: pointer; }
+.pass-line.flat > summary { cursor: default; list-style: none; }
+.pass-line.flat > summary::-webkit-details-marker { display: none; }
+.pass-line ul, .run-end ul { margin: 6px 0 0; padding-left: 20px; }
+.run-end { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 16px; }
+.re-head { font-weight: 600; }
+.re-label { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+.run-tags { display: flex; gap: 6px; margin-top: 6px; }
+.run-tags span { font-size: 12px; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 999px; padding: 1px 9px; }
+.queued { flex-basis: 100%; display: grid; gap: 2px; }
+.q-item { font-size: 12.5px; color: var(--muted); padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* ---- sidebar loops ---- */
 .loop-list { display: flex; flex-direction: column; }
 .loop-row { align-items: flex-start; }

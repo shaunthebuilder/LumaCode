@@ -25,6 +25,9 @@ from typing import Awaitable, Callable, Protocol
 
 import aiohttp
 
+from .checks import (ask, low_battery, main_html, parse_json, project_files, regressions, source_text, use_project,
+                     used_text)
+
 LIVE = ("running", "paused", "stopping")
 MAX_TRIES = 2          # attempts at one improvement before it's dropped
 BUILD_ROUNDS = 4       # the first build plus up to three rounds of fixing what's broken or missing
@@ -32,9 +35,6 @@ RESUME_GAP = 600       # a daemon that's back within 10 minutes carries on; afte
 MIN_MINUTES, MAX_MINUTES = 5, 24 * 60
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _IDENT = ["-c", "user.name=LumaCode", "-c", "user.email=luma@localhost"]
-_SKIP_DIRS = {"node_modules", "attachments", "build", "dist", "__pycache__", "venv"}
-_CODE = {".html", ".css", ".js", ".ts", ".jsx", ".tsx", ".py", ".swift", ".go", ".rs", ".java", ".c", ".cpp", ".h",
-         ".rb", ".sh", ".sql", ".vue", ".svelte", ".json", ".toml", ".md"}
 
 
 class Stopped(Exception):
@@ -113,46 +113,6 @@ def git_changes(root: str, cap: int = 14000) -> str:
     return text if len(text) <= cap else text[:cap] + "\n[diff cut here]"
 
 
-# ---- reading the project ----------------------------------------------------
-def project_files(root: str) -> list[Path]:
-    """The project's own source files, newest first."""
-    out = []
-    for dp, dns, fns in os.walk(root):
-        dns[:] = [d for d in dns if not d.startswith(".") and d not in _SKIP_DIRS]
-        out += [Path(dp) / f for f in fns if not f.startswith(".") and Path(f).suffix.lower() in _CODE]
-        if len(out) > 2000:
-            break
-    return sorted(out, key=lambda p: -p.stat().st_mtime)
-
-
-def main_html(root: str, named: str | None = None) -> Path | None:
-    if named and (Path(root) / named).is_file() and named.lower().endswith((".html", ".htm")):
-        return Path(root) / named
-    pages = [p for p in project_files(root) if p.suffix.lower() == ".html"]
-    return next((p for p in pages if p.name == "index.html"), pages[0] if pages else None)
-
-
-def source_text(root: str, main: Path | None, cap: int = 100_000) -> str:
-    """The code a critic reads: the main page first, then the rest, newest first, up to cap characters."""
-    files = project_files(root)
-    if main and main in files:
-        files.remove(main)
-        files.insert(0, main)
-    out, left = [], cap
-    for p in files:
-        if left <= 0:
-            break
-        try:
-            # the starter kit is the harness's own tested code; a critic only needs to know it's there
-            t = re.sub(r"/\* =+ KIT:.*?=+ END OF KIT =+ \*/", "/* the game kit (K.*) is here, tested and not up for review */",
-                       p.read_text(errors="replace"), flags=re.S)[:left]
-        except OSError:
-            continue
-        left -= len(t)
-        out.append(f"=== {p.relative_to(root)} ===\n{t}")
-    return "\n\n".join(out)
-
-
 def section(md: str, name: str) -> str:
     """Body of the first heading that starts with name."""
     m = re.search(rf"^#+\s*{re.escape(name)}[^\n]*\n(.*?)(?=^#+\s|\Z)", md or "", re.M | re.S | re.I)
@@ -171,46 +131,7 @@ def short_title(goal: str) -> str:
     return " ".join(words[:7]).rstrip(".,:;") + ("…" if len(words) > 7 else "")
 
 
-def parse_json(text: str) -> dict:
-    """The JSON object in a model reply, with or without a code fence or words around it."""
-    i, j = text.find("{"), text.rfind("}")
-    if i < 0 or j <= i:
-        raise ValueError(f"no JSON in reply: {text[:80]}")
-    r = json.loads(text[i:j + 1], strict=False)
-    if not isinstance(r, dict):
-        raise ValueError("reply is not an object")
-    return r
-
-
-async def low_battery() -> bool:
-    """On battery with 20% or less left. Starting a loop on battery is the user's call; draining the Mac isn't."""
-    try:
-        p = await asyncio.create_subprocess_exec("pmset", "-g", "batt", stdout=asyncio.subprocess.PIPE)
-        out = (await p.communicate())[0].decode()
-        m = re.search(r"(\d+)%", out)
-        return "Battery Power" in out and bool(m) and int(m.group(1)) <= 20
-    except Exception:
-        return False
-
-
 # ---- the model as critic ----------------------------------------------------
-async def ask(prompt: str, images: list[str] = (), max_tokens: int = 6000, model: str | None = None) -> str:
-    """One direct question to the local model, with pictures."""
-    from .gateway import UPSTREAM
-    from .vision import MODEL
-    content = [{"type": "text", "text": prompt}]
-    for p in images:
-        kind = "png" if p.endswith(".png") else "jpeg"
-        data = base64.b64encode(await asyncio.to_thread(Path(p).read_bytes)).decode()
-        content.append({"type": "image_url", "image_url": {"url": f"data:image/{kind};base64,{data}"}})
-    body = {"model": model or MODEL, "stream": False, "max_tokens": max_tokens, "reasoning_effort": "low",
-            "messages": [{"role": "user", "content": content}]}
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as s:
-        async with s.post(UPSTREAM.rstrip("/") + "/chat/completions", json=body) as r:
-            data = await r.json(content_type=None)
-    return (data["choices"][0]["message"].get("content") or "").strip()
-
-
 CRITIC = """You asked for this and are now trying what you got.
 
 YOUR REQUEST
@@ -289,15 +210,6 @@ async def splash_choice(url: str, model: str, question: str, state: dict, option
     if "probabilities" not in data:
         raise RuntimeError(json.dumps(data)[:300])
     return {k: float(p) for k, p in zip(data["option_ids"], data["probabilities"])}
-
-
-def used_text(v: dict) -> str:
-    """verify() in words, for prompts."""
-    f = v.get("facts") or {}
-    bits = [v.get("how") or "", *(v.get("problems") or ["No problems found."])]
-    if f.get("canvas_page"):
-        bits.append(f"Canvas fills {round((f.get('canvas_share') or 0) * 100)}% of the window; {f.get('fps')} frames a second.")
-    return " ".join(b for b in bits if b)
 
 
 # ---- prompts for the working sessions ---------------------------------------
@@ -580,47 +492,11 @@ class Loop:
             return "app_check with the clicks of the main flow"
         return "the project's tests or build, or by running it"
 
-    async def _command(self, cmd: str) -> dict:
-        p = await asyncio.create_subprocess_shell(cmd, cwd=self.root, stdout=asyncio.subprocess.PIPE,
-                                                  stderr=asyncio.subprocess.STDOUT, start_new_session=True)
-        try:
-            out, _ = await asyncio.wait_for(p.communicate(), 300)
-            return {"ok": p.returncode == 0, "tail": out.decode(errors="replace")[-600:].strip()}
-        except asyncio.TimeoutError:
-            return {"ok": False, "tail": "still running after 5 minutes"}
-        finally:
-            if p.returncode is None:
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-
     async def verify(self, tag: str) -> dict:
-        """Use the project: run the user's check, and open and play the main page if there is one.
-        ok is False only when it's really broken. Returns {ok, how, problems, facts, sheet}."""
         if self.verify_fn:
             v = await asyncio.to_thread(self.verify_fn, self.root)
             return {"problems": [], "facts": {}, "sheet": None, "how": "", **v}
-        out = {"ok": True, "how": "", "problems": [], "facts": {}, "sheet": None}
-        if self.state.get("check"):
-            r = await self._command(self.state["check"])
-            out["how"] = f"`{self.state['check']}` {'passes' if r['ok'] else 'fails'}."
-            if not r["ok"]:
-                out["ok"] = False
-                out["problems"].append(f"`{self.state['check']}` fails: {r['tail']}")
-        page = main_html(self.root, self.state.get("main"))
-        if page:
-            from . import appcheck
-            try:
-                r = await asyncio.to_thread(appcheck.play, str(page), self.root, self.play_seconds, self.folder / "shots", tag)
-                out["ok"] = out["ok"] and r["ok"]
-                out["problems"] += r["problems"]
-                out["facts"], out["sheet"] = r["facts"], r["sheet"]
-                out["how"] += f" Opened and used {page.name} for {r['facts']['seconds']} s."
-            except Exception as e:
-                out["ok"] = False
-                out["problems"].append(f"{page.name} can't be opened: {str(e).splitlines()[0][:200] if str(e) else type(e).__name__}")
-        return out
+        return await use_project(self.root, self.state.get("check"), self.state.get("main"), self.folder / "shots", tag, self.play_seconds)
 
     def seen(self, v: dict) -> None:
         """Remember the latest accepted state for the board."""
@@ -1012,18 +888,6 @@ def said(res: dict) -> str:
         t = re.sub(r"(/[\w.~ -]+)+/(?=[\w-]+\.\w+)", "", m[-1].strip())  # file names, not full paths
         return t[0].upper() + t[1:300]
     return (res.get("failed") or "it ended without saying what it did").capitalize() + "."
-
-
-def regressions(before: dict, after: dict) -> list[str]:
-    """What the change broke, measured: never a matter of taste."""
-    old = set(before.get("problems") or [])
-    out = [p for p in after["problems"] if p not in old] if not after["ok"] else []
-    a, b = before.get("facts") or {}, after.get("facts") or {}
-    if (a.get("canvas_share") or 0) - (b.get("canvas_share") or 0) > 0.1 and a.get("canvas_share") and b:
-        out.append(f"The canvas went from {round(a['canvas_share'] * 100)}% of the window to {round((b.get('canvas_share') or 0) * 100)}%.")
-    if (a.get("fps") or 0) >= 45 and b.get("fps") and b["fps"] < 35:
-        out.append(f"It slowed from {a['fps']} to {b['fps']} frames a second.")
-    return out
 
 
 class SessionRunner:

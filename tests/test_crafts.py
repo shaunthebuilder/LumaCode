@@ -41,6 +41,8 @@ def test_builtins_install_keep_user_kinds(home):
 
 
 class FakeAcp:
+    alive = True
+
     def __init__(self):
         self.sent = []
 
@@ -55,7 +57,7 @@ def _session(home, kind):
     (home / "proj").mkdir(exist_ok=True)
     (home / "sessions" / "s1").mkdir(parents=True, exist_ok=True)
     s = daemon.Session(d, meta)
-    s.acp = FakeAcp()
+    s.acp, s.acp_sid = FakeAcp(), "a1"
 
     async def noop(*a, **k):
         return None

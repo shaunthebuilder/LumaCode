@@ -28,7 +28,7 @@ from .office import deck as office_deck, doc as office_doc
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
-from . import kinds, mcp_http, webproxy
+from . import kinds, mcp_http, pursue, webproxy
 CONTEXT_WINDOW = 131072  # the model's real limit
 VISION_MODELS = {"qwen4-35b-a3b"}  # Splash /v1/models: vision true, input text+image+pdf
 # A ceiling, not the trigger: Qwen Code keeps 33K free for its summary, so it compacts at about 98K. Tests lower it.
@@ -43,6 +43,7 @@ from .policy import Ctx, Decision, decide_tool, load_policy
 STANDBY_AFTER = 10  # seconds of quiet after a finished turn before the model is released (a stopped turn: at once)
 log = logging.getLogger("lumad")
 UNATTENDED_WAIT = 60  # seconds a loop's step waits for an approval before it carries on without
+RUN_WAIT = 180  # the same for a goal or loop in a chat, where the user may well be looking
 MAX_FOLLOW_UPS = 3  # notes the harness may send to keep one turn going
 EFFORTS = ("low", "medium", "high", "xhigh")  # Splash maps medium to high
 
@@ -126,6 +127,9 @@ class Session:
         self.mcp_ready = asyncio.Event()  # set when Qwen Code's tools/list reaches our /mcp
         self.mcp_waited = False
         self.listeners: list = []  # loop engine hooks: fn(kind, data) on every event
+        self.aside: asyncio.Task | None = None  # a goal or loop run's work between turns (pursue.py)
+        self.stop_asked = self.cut_off = False
+        self.last_stop = None
 
     @property
     def id(self) -> str:
@@ -315,6 +319,8 @@ class Session:
     async def on_request(self, method: str, params: dict) -> dict:
         if method == "session/request_permission":
             return await self.d.gateway(self, params)
+        if method == "craft/drainMidTurnQueue":  # after each tool call: has the user said anything meanwhile?
+            return {"messages": await self._take_queued(), "hasQueuedPrompt": False}
         await self.emit("agent_request", {"method": method})
         raise NotImplementedError(method)
 
@@ -324,32 +330,111 @@ class Session:
         goal = self.meta.get("goal") or self.meta.get("title") or self.last_request
         step = next((e.get("content", "") for e in getattr(self, "plan", []) if e.get("status") == "in_progress"),
                     "") or self.meta.get("step") or ""
+        step = pursue.card_line(self) or step
         return build_card(goal, step, self.meta.get("latest", ""))
 
-    async def submit(self, text: str, attachments: list | None = None) -> int:
-        await self.queue.put((text, attachments or []) if attachments else text)
+    async def submit(self, text: str | None, attachments: list | None = None, run: dict | None = None) -> int:
+        """Queue a message. run switches a goal and/or loop on with it (pursue.options)."""
+        await self.queue.put((text, attachments or [], run) if run else (text, attachments or []) if attachments else text)
         if not self.worker or self.worker.done():
             self.worker = asyncio.create_task(self._work())
         return self.queue.qsize()
 
+    async def stop(self) -> bool:
+        """The user pressed Stop: end the turn, and the goal or loop it belongs to."""
+        self.stop_asked, working = True, False
+        if getattr(self, "aside", None):
+            self.aside.cancel()
+            working = True
+        if self.acp and self.acp.alive and self.acp_sid:
+            await self.acp.notify("session/cancel", {"sessionId": self.acp_sid})
+            return True
+        return working
+
     async def _work(self) -> None:
         while not self.queue.empty():
             item = await self.queue.get()
-            text, atts = item if isinstance(item, tuple) else (item, [])
+            text, atts, run = (*item, None)[:3] if isinstance(item, tuple) else (item, [], None)
             self.busy = True
             self.last_stop = None
+            self.stop_asked = False
             self.turn_t0 = time.monotonic()
             try:
-                await (self._run_prompt(text, atts) if atts else self._run_prompt(text))
+                if text is not None:  # None: a run carries on where it was
+                    await (self._run_prompt(text, atts, run) if run else self._run_prompt(text, atts) if atts else self._run_prompt(text))
+                if self.meta.get("run"):
+                    await self._pursue()
+            except pursue.Stopped:
+                await pursue.finish(self, "stopped", "You stopped it.")
             except Exception as e:
                 log.exception("prompt failed")
                 self.meta["error"] = str(e)[:500]
                 self.save()
                 await self.emit("error", {"message": str(e)[:500]})
+                if pursue.live(self):
+                    await pursue.finish(self, "failed", f"It ran into an error: {str(e)[:200]}")
             finally:
                 self.busy = False
         # Stopped by the user: hand the model's memory back now, not after the usual short wait.
         self.d.schedule_standby(0 if getattr(self, "last_stop", None) == "cancelled" else None)
+
+    async def _pursue(self) -> None:
+        """A goal or loop is on: check the work after each turn and send back what's missing, until it's done."""
+        while pursue.live(self):
+            if self.stop_asked or (self.last_stop == "cancelled" and not self.cut_off):
+                raise pursue.Stopped
+            self.cut_off = False
+            if not self.queue.empty():
+                return  # what the user just said is the next pass; the check follows it
+            note = await pursue.next_note(self)
+            if not note:
+                return
+            if self.stop_asked:
+                raise pursue.Stopped
+            if self._fresh():  # a new process hasn't read the guides this chat uses
+                note = crafts.preamble("", self.meta.get("kind", "build"), [], project=self.meta["dir"],
+                                       again=self.meta.get("crafts", []))[0] + note
+            run = self.meta["run"]
+            try:
+                await self._turn(note)
+                run["crashes"] = 0
+            except Exception as e:  # the agent process or the model server fell over: a run nobody watches tries again
+                run["crashes"] = run.get("crashes", 0) + 1
+                if run["crashes"] > pursue.CRASHES or self.stop_asked:
+                    raise
+                log.warning("run %s: turn failed, trying again: %s", self.id, e)
+                await self.emit("notice", {"text": f"The model stopped with an error, trying again ({str(e)[:120]})"})
+                self.last_stop = None
+                await pursue.aside(self, asyncio.sleep(pursue.CRASH_WAIT))
+
+    async def _heard(self, text: str, attachments: list, run: dict | None = None) -> str:
+        """Take in a message from the user. Returns it as the model should see it."""
+        self.last_request = text
+        self.meta["last_request"] = text
+        self.meta.pop("error", None)
+        # The first message is the goal; a later request is what counts now. A loop's steps aren't the user talking.
+        if self.meta.setdefault("goal", text) != text and not self.meta.get("loop") and not go_ahead(text):
+            self.meta["latest"] = text
+        self.save()
+        await self.emit("user", {"text": text, **({"attachments": attachments} if attachments else {}),
+                                 **({"run": {"goal": run["goal"], "minutes": run["minutes"]}} if run else {})})
+        if attachments:
+            root = Path(self.meta["dir"]).resolve()
+            text += "\n\n[Attached files]\n" + "\n".join(describe_attachment(a, root) for a in attachments)
+        return text
+
+    async def _take_queued(self) -> list[str]:
+        """Messages typed while the model works, for its next call. One that starts a goal or loop waits for the turn to end."""
+        items, out = [], []
+        while not self.queue.empty():
+            items.append(self.queue.get_nowait())
+        while items and not (isinstance(items[0], tuple) and len(items[0]) > 2):
+            it = items.pop(0)
+            text, atts = it if isinstance(it, tuple) else (it, [])
+            out.append("[The user says this while you work. Take it into account from here on.]\n" + await self._heard(text, atts))
+        for it in items:
+            self.queue.put_nowait(it)
+        return out
 
     async def wait_mcp(self, timeout: float = 10.0) -> None:
         """Hold the first prompt until Qwen Code has listed our MCP tools (else model call 1 lacks them)."""
@@ -363,18 +448,15 @@ class Session:
         except asyncio.TimeoutError:
             await self.emit("mcp_timeout", {"wait_s": round(time.monotonic() - t0, 2)})
 
-    async def _run_prompt(self, text: str, attachments: list | None = None) -> None:
+    def _fresh(self) -> bool:
+        """No Qwen Code process holds this chat: it's new, or the service or the process restarted."""
+        return not (self.acp_sid and self.acp and self.acp.alive)
+
+    async def _run_prompt(self, text: str, attachments: list | None = None, run: dict | None = None) -> None:
         attachments = list(attachments or [])
-        self.last_request = text
-        self.meta["last_request"] = text
-        self.meta.pop("error", None)
-        # The first message is the goal; a later request is what counts now. A loop's steps aren't the user talking.
-        if self.meta.setdefault("goal", text) != text and not self.meta.get("loop") and not go_ahead(text):
-            self.meta["latest"] = text
-        self.calls_this_turn = 0
-        self.last_deny = None
-        self.refused, self.follow_ups, self.sent_back = 0, 0, False
         self.meta["turns"] = self.meta.get("turns", 0) + 1
+        had = self.meta.get("crafts", [])
+        model_text = await self._heard(text, attachments, run)
         try:
             # Skills the user names (/news) get their folders and sites in the sandbox before Qwen Code starts.
             # min: a skill first named after the session's Qwen Code process started gets its guide but not its
@@ -383,30 +465,38 @@ class Session:
             for n in crafts.named_skills(asked):
                 if n not in self.meta.setdefault("named", []):
                     self.meta["named"].append(n)
-            guide, picked = crafts.preamble(asked, self.meta.get("kind", "build"), self.meta.get("crafts", []),
-                                          attachments=attachments, project=self.meta["dir"])
+            # a fresh process hasn't read the guides this chat already uses
+            guide, picked = crafts.preamble(asked, self.meta.get("kind", "build"), [] if self._fresh() else had,
+                                            attachments=attachments, project=self.meta["dir"], again=had if self._fresh() else ())
         except OSError:
             guide, picked = "", []
-        if picked:
-            self.meta["crafts"] = self.meta.get("crafts", []) + picked
+        self.meta["crafts"] = had + [c for c in picked if c not in had]
         self.save()
-        await self.emit("user", {"text": text, **({"attachments": attachments} if attachments else {})})
-        model_text = text
-        if attachments:
-            root = Path(self.meta["dir"]).resolve()
-            model_text += "\n\n[Attached files]\n" + "\n".join(describe_attachment(a, root) for a in attachments)
         for c in picked:
             await self.emit("notice", {"text": f"Using the {c} guide"})
+        if run:
+            model_text += await pursue.begin(self, run)
+            if self.stop_asked:
+                raise pursue.Stopped
+        await self._turn(guide + model_text, text)
+
+    async def _turn(self, prompt: str, text: str = "") -> None:
+        """One turn of the model. text is the user's message; empty when the harness is the one talking."""
+        self.calls_this_turn = 0
+        self.last_deny = None
+        self.refused, self.follow_ups, self.sent_back = 0, 0, False
+        asked = pursue.asks(self) if self._fresh() and self.meta.get("acp_sessions") else []
+        before = [a for a in asked if a != text]
+        if len(asked) > 1 and not self.meta.get("loop"):  # chats from before "latest" was kept get it here
+            self.meta.setdefault("latest", asked[-1])
         await self.ensure_acp()
         await self.wait_mcp()
-        card = ""  # focus card now rides on model calls via the gateway
-        if self.meta.get("resumed_note"):
-            card = "\n\n" + self.meta.pop("resumed_note")
-        memory.log(self.meta["dir"], f"[{self.id}] prompt: {text[:200]}")
+        prompt = pursue.recap(before) + prompt
+        memory.log(self.meta["dir"], f"[{self.id}] prompt: {(text or prompt)[:200]}")
         self.reply, self.turn_files, wall0 = "", [], time.time() - 1
         t0 = time.monotonic()
         res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
-                                                        "prompt": [{"type": "text", "text": guide + model_text + card}]})
+                                                        "prompt": [{"type": "text", "text": prompt}]})
         stop = self.last_stop = await self._follow_up(text, res.get("stopReason"))
         secs = round(time.monotonic() - t0, 1)
         memory.log(self.meta["dir"], f"[{self.id}] turn ended: {stop} in {secs}s")
@@ -745,6 +835,7 @@ class Daemon:
         self.loop_tasks: dict = {}
         self.loop_runner = None  # tests inject a fake; default is loop.SessionRunner(self)
         self.loop_opts: dict = {}  # extra Loop kwargs (tests)
+        self.run_opts: dict = {}  # tests replace parts of a goal or loop run: checklist, look, judge, power
 
     def load(self) -> None:
         SESSIONS.mkdir(parents=True, exist_ok=True)
@@ -758,8 +849,6 @@ class Daemon:
                     old["ended"] = now()
                     old["end_reason"] = "daemon restart"
                     meta["restarts"] = meta.get("restarts", 0) + 1
-                    meta["resumed_note"] = ("[resumed] The harness restarted; memory above is current. "
-                                            f"Last request: {meta.get('last_request', '')[:150]}")
                     s.save()
                     with open(s.events, "a") as f:
                         f.write(json.dumps({"ts": now(), "type": "acp_ended", "acp_session": old["id"],
@@ -848,10 +937,11 @@ class Daemon:
             fut = asyncio.get_running_loop().create_future()
             self.waiters[aid] = fut
             audit({**rec, "final": "park", "approval": aid})
-            if s.meta.get("unattended"):
-                # A loop doesn't stand still for an answer: a minute to approve, then it finds another way.
+            wait = UNATTENDED_WAIT if s.meta.get("unattended") else RUN_WAIT if pursue.live(s) else None
+            if wait:
+                # A loop doesn't stand still for an answer: a short wait to approve, then it finds another way.
                 try:
-                    decision = await asyncio.wait_for(fut, UNATTENDED_WAIT)
+                    decision = await asyncio.wait_for(fut, wait)
                     rec["by"] = "user"
                 except asyncio.TimeoutError:
                     self.waiters.pop(aid, None)
@@ -973,7 +1063,10 @@ class Daemon:
                     "goal": m.get("goal", ""),
                     "turns": m.get("turns", 0), "restarts": m.get("restarts", 0),
                     "acp_sessions": len(m.get("acp_sessions", [])), "kind": m.get("kind", ""),
-                    "model": m.get("model", ""), "effort": m.get("reasoning_effort", "")}
+                    "model": m.get("model", ""), "effort": m.get("reasoning_effort", ""),
+                    "run": pursue.public(m.get("run")),
+                    "queued": [t for t in ((i[0] if isinstance(i, tuple) else i) for i in getattr(s.queue, "_queue", ())) if t]
+                    if getattr(s, "queue", None) else []}
 
         def apply_config(s: Session, b: dict) -> str | None:
             """Set a session's model and reasoning effort; returns an error message or None."""
@@ -1151,8 +1244,42 @@ class Daemon:
                 if p is None or not p.is_file():
                     return web.json_response({"error": f"attachment not in project: {a}"}, status=400)
                 clean.append(str(p.relative_to(root)))
-            q = await (s.submit(b["text"], clean) if clean else s.submit(b["text"]))
+            try:
+                run = pursue.options(b)
+            except ValueError as e:
+                return web.json_response({"error": str(e)}, status=400)
+            if run:
+                from .loop import LIVE
+                d = os.path.realpath(s.meta["dir"])
+                if any(l.root == d and l.state["status"] in LIVE for l in self.loops.values()) or \
+                        any(o is not s and pursue.live(o) and os.path.realpath(o.meta["dir"]) == d for o in self.sessions.values()):
+                    return web.json_response({"error": "another loop is already working in this folder"}, status=409)
+            q = await (s.submit(b["text"], clean, run) if run else s.submit(b["text"], clean) if clean else s.submit(b["text"]))
             return web.json_response({"queued": q}, status=202)
+
+        @r.post("/sessions/{sid}/run")
+        async def run_action(req):
+            """extend a goal or loop that's going, resume one that isn't, or restore the last version that worked."""
+            s, b = sess(req), await req.json()
+            run, act = s.meta.get("run"), b.get("action")
+            if not run:
+                return web.json_response({"error": "no goal or loop in this chat"}, status=404)
+            try:
+                m = (pursue.options({"loop": True, "minutes": b["minutes"]}) or {}).get("minutes") if b.get("minutes") is not None else None
+            except ValueError as e:
+                return web.json_response({"error": str(e)}, status=400)
+            if act == "extend" and pursue.live(s) and m:
+                await pursue.tell(s, deadline=run["deadline"] + m * 60, minutes=(run["minutes"] or pursue.GOAL_CAP) + m)
+            elif act == "resume" and not s.busy and not pursue.live(s):
+                await pursue.resume(s, m)
+                await s.submit(None, run={"resume": True})
+            elif act == "restore" and not s.busy and run.get("good"):
+                if not await asyncio.to_thread(pursue.restore, s, run["good"]):
+                    return web.json_response({"error": "the earlier version couldn't be put back"}, status=500)
+                await s.emit("notice", {"text": "Went back to the last version that passed its check"})
+            else:
+                return web.json_response({"error": "that isn't possible right now"}, status=409)
+            return web.json_response(summary(s))
 
         @r.post("/sessions/{sid}/attachments")
         async def attach(req):
@@ -1237,11 +1364,7 @@ class Daemon:
 
         @r.post("/sessions/{sid}/cancel")
         async def cancel(req):
-            s = sess(req)
-            if s.acp and s.acp.alive and s.acp_sid:
-                await s.acp.notify("session/cancel", {"sessionId": s.acp_sid})
-                return web.json_response({"cancelled": True})
-            return web.json_response({"cancelled": False})
+            return web.json_response({"cancelled": await Session.stop(sess(req))})
 
         mimes = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml"}
 
@@ -1272,6 +1395,9 @@ class Daemon:
         @r.post("/sessions/{sid}/end")
         async def end(req):
             s = sess(req)
+            if pursue.live(s):
+                await Session.stop(s)
+                await asyncio.wait({s.worker}, timeout=10)
             await s.end_acp("ended by user")
             s.meta["status"] = "ended"
             s.save()
@@ -1386,7 +1512,11 @@ class Daemon:
 
         @r.get("/loops")
         async def loop_list(req):
-            return web.json_response([l.summary() for l in self.loops.values()])
+            # A chat's own goal or loop is listed too while it's going, so the Mac app knows about it when you quit.
+            chats = [{"id": f"run-{s.id}", "session": s.id, "dir": s.meta["dir"], "goal": s.meta.get("goal", ""), "title": s.meta.get("title", ""),
+                      "status": "running", "phase": run["phase"], "started": run["started"], "deadline": run["deadline"], "minutes": run["minutes"]}
+                     for s in self.sessions.values() if (run := pursue.live(s))]
+            return web.json_response([l.summary() for l in self.loops.values()] + chats)
 
         def the_loop(req):
             lp = self.loops.get(req.match_info["lid"])
@@ -1401,6 +1531,12 @@ class Daemon:
 
         @r.post("/loops/{lid}/stop")
         async def loop_stop(req):
+            s = self.sessions.get(req.match_info["lid"].removeprefix("run-"))
+            if s:
+                await s.stop()
+                if s.worker and not s.worker.done():
+                    await asyncio.wait({s.worker}, timeout=5)
+                return web.json_response({"stopping": True, "status": (s.meta.get("run") or {}).get("status")})
             lp = the_loop(req)
             lp.stop()
             t = self.loop_tasks.get(lp.id)
@@ -1480,6 +1616,13 @@ class Daemon:
                 await self.resume_loops()
             except Exception:
                 log.exception("loop resume failed")
+            for s in list(self.sessions.values()):
+                try:
+                    if await pursue.after_restart(s):
+                        await pursue.resume(s, keep_clock=True)
+                        await s.submit(None, run={"resume": True})
+                except Exception:
+                    log.exception("goal or loop resume failed")
 
         async def gw_stop(_):
             await self.gw.stop()

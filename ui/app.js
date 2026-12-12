@@ -127,6 +127,7 @@ function sessionRow(s) {
   if (state.current && state.current.id === s.id) b.setAttribute("aria-current", "true");
   const st = sessionStatus(s);
   b.append(el("span", "t", displayTitle(s)));
+  if (runLive(s.run) && s.run.minutes) b.append(el("span", "when", runLeft(s.run)));
   if (st === "running" || st === "approval" || st === "error") {
     const dot = el("span", "dot " + st);
     dot.setAttribute("role", "img"); dot.setAttribute("aria-label", STATUS_LABEL[st]); dot.title = STATUS_LABEL[st];
@@ -395,27 +396,24 @@ async function startFromHome() {
   const text = $("h-input").value.trim();
   let dir = $("h-dir").value.trim();
   const err = $("h-error"); err.hidden = true;
-  if (!text && !att.pending.length) { err.textContent = "Say what you would like to make."; err.hidden = false; $("h-input").focus(); return; }
+  if (!loopTimeOk("h")) { $("h-mm").focus(); return; }
+  const opts = runOpts("h"), ask = opts.goal || opts.loop ? stripRun(text) : text;
+  if (!ask && (text || !att.pending.length)) { err.textContent = "Say what you would like to make."; err.hidden = false; $("h-input").focus(); return; }
   $("h-start").disabled = true;
   try {
-    if (!dir) dir = await newProject(titleFrom(text));
+    if (!dir) dir = await newProject(titleFrom(ask));
     if (dir.startsWith("~") && state.home) dir = state.home.replace(/\/+$/, "") + dir.slice(1);
     localStorage.setItem("luma-last-dir", dir);
-    if (loopOn("h")) {
-      if (!text) { err.textContent = "Say what to build or improve."; err.hidden = false; $("h-input").focus(); return; }
-      await startLoop(dir, text, "h"); $("h-input").value = ""; setLoop("h", false);
-      return;
-    }
     const kind = home.kind;
     const pref = modelPref();
-    const s = await api("POST", "/sessions", { dir, kind: kind || undefined, title: titleFrom(text), request: kind ? undefined : text,
+    const s = await api("POST", "/sessions", { dir, kind: kind || undefined, title: titleFrom(ask), request: kind ? undefined : ask,
                                                model: pref.model || undefined, effort: pref.effort || undefined });
-    $("h-input").value = ""; home.dirChosen = false; setHomeKind("");
+    $("h-input").value = ""; home.dirChosen = false; setHomeKind(""); clearRun("h");
     await refresh();
     await openSession(s.id);
     const queued = att.pending.splice(0); renderHomeChips();
     if (queued.length) await addFiles(queued);
-    $("input").value = text; await send();
+    $("input").value = ask; await send(opts);
   } catch (e) {
     err.textContent = `Could not start: ${e.message || e}`; err.hidden = false; toast("Could not start the task", "error");
   } finally { $("h-start").disabled = false; }
@@ -541,6 +539,8 @@ state.skills = null;
 async function loadSkills() {
   try { state.skills = (await api("GET", "/skills")).filter((s) => s.installed); } catch { state.skills = state.skills || []; }
 }
+const COMMANDS = [{ name: "goal", description: "Keep working until everything you asked for is there" },
+  { name: "loop", description: "Keep working for as long as you say" }];
 function skillMenu(ta) {
   const wrap = ta.parentElement;
   const m = el("div", "pop skill-menu"); m.setAttribute("role", "listbox"); m.hidden = true;
@@ -570,15 +570,16 @@ function skillMenu(ta) {
     ta.setAttribute("aria-activedescendant", `${ta.id}-sk-${st.sel}`);
     m.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   };
-  const update = async () => {
+  const update = () => {
     const pre = ta.value.slice(0, ta.selectionStart);
     const hit = pre.match(/(?:^|\s)([\/@])([\w-]*)$/);
     if (!hit) { close(); return; }
     st.at = pre.length - hit[2].length - 1;
-    if (!state.skills) { draw(); m.hidden = false; await loadSkills(); }
+    if (!state.skills) loadSkills().then(() => { if (!m.hidden) update(); });  // goal and loop show at once
     const q = hit[2].toLowerCase();
-    st.items = (state.skills || []).filter((s) => !q || s.name.toLowerCase().includes(q) || (s.description || "").toLowerCase().includes(q))
-      .sort((a, b) => (b.name.toLowerCase().startsWith(q) - a.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name)).slice(0, 8);
+    const cmds = COMMANDS.filter((c) => c.name.startsWith(q));
+    st.items = [...cmds, ...(state.skills || []).filter((s) => !q || s.name.toLowerCase().includes(q) || (s.description || "").toLowerCase().includes(q))
+      .sort((a, b) => (b.name.toLowerCase().startsWith(q) - a.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name))].slice(0, 8);
     st.sel = Math.min(st.sel, Math.max(0, st.items.length - 1));
     m.hidden = false; draw();
   };
@@ -605,7 +606,6 @@ const LOOP_LABEL = { paused: "Paused", stopping: "Stopping", done: "Finished", s
 const LOOP_DOT = { running: "running", paused: "approval", stopping: "running", done: "idle", stopped: "ended", interrupted: "approval", failed: "error" };
 const loopState = (l) => l.status === "running" ? LOOP_PHASE[l.phase] || "Running" : LOOP_LABEL[l.status] || "Finished";
 const loopTitle = (l) => l.title || short(l.goal, 60);
-const loopOn = (p) => $(p + "-loop")?.getAttribute("aria-pressed") === "true";
 const svgIcon = (d, size = 14) => {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), q = document.createElementNS("http://www.w3.org/2000/svg", "path");
   for (const [k, v] of [["viewBox", "0 0 16 16"], ["width", size], ["height", size], ["aria-hidden", "true"]]) s.setAttribute(k, v);
@@ -614,9 +614,27 @@ const svgIcon = (d, size = 14) => {
 };
 const ICON = { ok: "M3.5 8.5l3 3 6-7", undo: "M5.5 3.5L2.5 6.5l3 3M3 6.5h6.2a3.8 3.8 0 010 7.6H6", warn: "M8 4v5M8 12v.01", stop: "M5 5h6v6H5z", no: "M4.5 4.5l7 7M11.5 4.5l-7 7" };
 
-// The composer's loop row: hours and minutes, presets, and an optional check.
-const LOOP_MIN = 5, LOOP_MAX = 1440, LOOP_PRESETS = [15, 30, 60, 240, 480];
+// Goal and loop in the composers. Either button switches one on; so do the words of the message (runWords), until the
+// user clicks it off. A loop always needs a time: it starts at 30 minutes, every time.
+const LOOP_MIN = 5, LOOP_MAX = 1440, LOOP_START = 30, LOOP_PRESETS = [15, 30, 60, 120, 240];
 const fmtMin = (m) => { m = Math.round(m); return m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`; };
+// runWords:start (tests/test_composer.py runs this part on its own)
+const RUN_TIME = String.raw`(?:(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)(?:\s*(?:and\s*)?(\d+)\s*(?:minutes?|mins?|m)?)?|(\d+)\s*(?:minutes?|mins?|m)|(half an hour)|(an hour))\b`;
+function runWords(text) {
+  const goal = /(?:^|\s)[/@]goal\b/i.test(text);
+  // "in a loop", "keep looping", "loop until ..." ask for one; "the game loop" and "a for loop" are about code
+  const loop = /(?:^|\s)[/@]loop\b/i.test(text) || /\bin (?:a |the )?loops?\b(?! (?:body|variable|counter))/i.test(text) || /\b(?:keep|keeps|and|just) looping\b/i.test(text)
+    || /(?<!\b(?:for|while|game|main|render|event|the|a|this) )\bloop (?:un?till?|for|through it until)\b/i.test(text);
+  const t = loop && text.match(new RegExp(String.raw`(?:[/@]loop|\bfor|\bnext|\bspend|\bwithin)\s+(?:for\s+|about\s+|the next\s+)?` + RUN_TIME, "i"));
+  const minutes = t ? Math.round(t[1] ? Number(t[1]) * 60 + Number(t[2] || 0) : t[3] ? Number(t[3]) : t[4] ? 30 : 60) : null;
+  return { goal, loop, minutes };
+}
+// The commands at the front have done their job once the buttons are on.
+const stripRun = (text) => text.replace(new RegExp(String.raw`^\s*(?:[/@](?:goal|loop)\b(?:\s+(?:for\s+)?` + RUN_TIME + String.raw`)?[\s:,]*)+`, "i"), "").trim();
+// runWords:end
+const runBy = { h: {}, c: {} };  // who switched goal and loop on: "text", "click", or "off" when the user clicked it away
+const runOn = (p, k) => $(`${p}-${k}`)?.getAttribute("aria-pressed") === "true";
+const loopOn = (p) => runOn(p, "loop");
 function loopFields(p) {
   const box = $(p + "-loopf"), row = el("div", "lf-row");
   const num = (id, label, max) => {
@@ -628,61 +646,135 @@ function loopFields(p) {
       const d = e.key === "ArrowUp" ? 1 : e.key === "ArrowDown" ? -1 : 0; if (!d) return;
       e.preventDefault(); setLoopMin(p, loopMin(p) + d * (id === "hh" ? 60 : 5));
     });
-    i.addEventListener("blur", () => setLoopMin(p, loopMin(p)));
+    i.addEventListener("blur", (e) => { if (e.relatedTarget?.closest?.(".lf-time") !== i.parentElement) setLoopMin(p, loopMin(p) || LOOP_START); });
     i.dataset.max = max; return i;
   };
-  const time = el("span", "lf-time"); time.setAttribute("role", "group"); time.setAttribute("aria-label", "How long to run");
+  const time = el("span", "lf-time"); time.setAttribute("role", "group"); time.setAttribute("aria-label", "How long to work");
   time.append(num("hh", "Hours", 24), el("span", "", "h"), num("mm", "Minutes", 59), el("span", "", "min"));
   const pre = el("span", "lf-presets"); pre.setAttribute("role", "group"); pre.setAttribute("aria-label", "Common times");
   for (const m of LOOP_PRESETS) {
     const b = el("button", "lf-pre", m < 60 ? `${m}m` : `${m / 60}h`); b.type = "button"; b.dataset.min = m;
     b.setAttribute("aria-label", fmtMin(m)); b.addEventListener("click", () => setLoopMin(p, m)); pre.append(b);
   }
-  const add = el("button", "lf-link", "Add a check"); add.type = "button"; add.title = "A command that must pass, or a page to open";
+  const add = el("button", "lf-link", "Add a check"); add.type = "button"; add.title = "A command that must pass";
   const check = el("input", "lf-check"); check.id = p + "-check"; check.type = "text"; check.hidden = true; check.autocomplete = "off"; check.spellcheck = false;
   check.placeholder = "A command that must pass, e.g. npm test"; check.setAttribute("aria-label", "Check that must pass");
   add.addEventListener("click", () => { check.hidden = false; add.hidden = true; check.focus(); });
-  row.append(el("span", "lf-label", "Run for"), time, pre, el("span", "spacer"), add);
-  box.replaceChildren(row, check, el("p", "lf-note", "Plans it, builds a complete first version, then improves it one change at a time until the time is up. If the folder already has a version, it starts from that."));
-  setLoopMin(p, Number(localStorage.getItem("luma-loop-min")) || 60);
+  row.append(el("span", "lf-label", "Work for"), time, pre, el("span", "spacer"), add);
+  box.replaceChildren(row, check, el("p", "lf-note"));
+  setLoopMin(p, LOOP_START);
 }
 const loopMin = (p) => (Number($(p + "-hh").value) || 0) * 60 + (Number($(p + "-mm").value) || 0);
+const loopTimeOk = (p) => !loopOn(p) || (loopMin(p) >= LOOP_MIN && loopMin(p) <= LOOP_MAX);
 function setLoopMin(p, m) {
   m = Math.max(LOOP_MIN, Math.min(LOOP_MAX, Math.round(m)));
   $(p + "-hh").value = String(Math.floor(m / 60)); $(p + "-mm").value = String(m % 60).padStart(2, "0");
   syncLoopTime(p);
 }
 function syncLoopTime(p) {
-  const m = loopMin(p);
+  const m = loopMin(p), ok = loopTimeOk(p);
   $(p + "-loopf").querySelectorAll(".lf-pre").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.min) === m)));
+  $(p + "-loopf").querySelector(".lf-note").textContent = !ok ? "Give it between 5 minutes and 24 hours."
+    : runOn(p, "goal") ? "Stops when everything you asked for is there, or when the time is up."
+    : "First does everything you asked for, then keeps improving it until the time is up.";
+  if (p === "h") $("h-start").disabled = !ok; else syncSend();
 }
-function setLoop(p, on) {
-  const b = $(p + "-loop");
-  b.setAttribute("aria-pressed", String(on)); $(p + "-loopf").hidden = !on;
-  if (p === "h") { const s = on ? "Start loop (Cmd+Enter)" : "Start (Cmd+Enter)"; $("h-start").title = s; $("h-start").setAttribute("aria-label", s); }
-  else setRunning(state.running);
+function setRun(p, k, on, by = "click") {
+  const was = runOn(p, k);
+  $(`${p}-${k}`).setAttribute("aria-pressed", String(on));
+  runBy[p][k] = on ? by : by === "click" ? "off" : "";
+  if (k === "loop") {
+    $(p + "-loopf").hidden = !on;
+    if (on && !was) setLoopMin(p, LOOP_START);
+  }
+  syncLoopTime(p);
 }
-async function loopAttachments(dir, p) {
-  if (p === "c") { const got = att.items.filter((i) => i.state === "ok").map((i) => i.path); att.items = []; renderChips(); return got; }
-  const files = att.pending.splice(0); renderHomeChips();
-  if (!files.length) return [];
-  // Uploads belong to a session, so the loop's files go in through a helper one (hidden, like the loop's own steps).
-  const s = await api("POST", "/sessions", { dir, kind: "build", title: "loop" });
-  const fd = new FormData(); for (const f of files) fd.append("file", f, f.name || "pasted.png");
-  const r = await fetch(`/sessions/${s.id}/attachments`, { method: "POST", headers: { "X-Luma-Token": TOKEN }, body: fd });
-  const d = await r.json().catch(() => null);
-  if (!r.ok) throw new Error((d && d.error) || "the files could not be attached");
-  return d.map((x) => x.path);
+const setLoop = (p, on) => setRun(p, "loop", on);
+function syncWords(p) {
+  const w = runWords($(p === "h" ? "h-input" : "input").value), by = runBy[p];
+  for (const k of ["goal", "loop"]) {
+    if (w[k] && !runOn(p, k) && by[k] !== "off") setRun(p, k, true, "text");
+    else if (!w[k] && by[k] === "text") setRun(p, k, false, "text");
+    else if (!w[k] && by[k] === "off") by[k] = "";
+  }
+  if (w.minutes && w.minutes !== by.minutes && loopOn(p)) setLoopMin(p, w.minutes);
+  by.minutes = w.minutes;
 }
-async function startLoop(dir, goal, p) {
-  setLoopMin(p, loopMin(p));
-  const minutes = loopMin(p), check = $(p + "-check").value.trim(), pref = p === "h" ? modelPref() : pickCur("c");
-  localStorage.setItem("luma-loop-min", String(minutes));
-  const body = { dir, goal, minutes, model: pref?.model || undefined, effort: pref?.effort || undefined, attachments: await loopAttachments(dir, p) };
-  if (check) { if (!/\s/.test(check) && /\.html?$/.test(check)) body.main = check; else body.check = check; }
-  const r = await api("POST", "/loops", body);
-  await refreshLoops();
-  openLoop(r.id);
+function runOpts(p) {  // what the buttons add to a prompt
+  const goal = runOn(p, "goal"), loop = loopOn(p), check = loop ? $(p + "-check").value.trim() : "";
+  return { ...(goal && { goal }), ...(loop && { loop, minutes: loopMin(p) }), ...(check && { check }) };
+}
+function clearRun(p) {
+  for (const k of ["goal", "loop"]) setRun(p, k, false, "");
+  runBy[p] = {}; $(p + "-check").value = "";
+}
+
+// The bar above the composer while a goal or loop works, and when one was cut off.
+const RUN_PHASE = { planning: "Writing the checklist", checking: "Checking the result" };
+const runName = (r) => r.goal && r.minutes ? "Goal and loop" : r.goal ? "Goal" : "Loop";
+const runLive = (r = state.view?.run) => r?.status === "running";
+function runLeft(r) {
+  if (r.extra) return "time is up, making it work first";
+  if (!r.minutes) return "";
+  const s = r.deadline - Date.now() / 1000;
+  return s <= 60 ? "wrapping up" : fmtMin(s / 60) + " left";
+}
+function runLine(r) {
+  const met = r.checks.filter((c) => c.met).length, seen = r.checks.some((c) => c.met != null);
+  return [runName(r), `pass ${r.pass}`, RUN_PHASE[r.phase], runLeft(r), seen && `${met} of ${r.checks.length} checks met`].filter(Boolean).join(" \u00b7 ");
+}
+const runAct = (body) => api("POST", `/sessions/${state.current.id}/run`, body);
+function renderRun() {
+  const bar = $("run-bar"), v = state.view, r = state.current && v?.run, live = runLive(r);
+  const over = r && !live && r.status !== "done" && !v.sinceRun;  // cut off, stopped or stuck, and nothing said since
+  bar.hidden = !r || !(live || over) || !!state.panel;
+  if (bar.hidden) { bar.replaceChildren(); bar.dataset.sig = ""; return; }
+  const sig = JSON.stringify([r.id, r.status, r.checks]);
+  if (bar.dataset.sig !== sig) {
+    const open = !bar.querySelector(".rb-checks")?.hidden && !!bar.dataset.sig;
+    const row = el("div", "rb-row"), text = el("span", "rb-text"), ic = el("span", "dot " + (live ? "running" : "approval"));
+    ic.setAttribute("aria-hidden", "true"); row.append(ic, text, el("span", "spacer"));
+    const list = el("ul", "rb-checks"); list.id = "run-checks"; list.hidden = !open;
+    for (const c of r.checks) {
+      const li = el("li", c.met ? "met" : ""), m = el("span", "rb-mark"); if (c.met) m.append(svgIcon(ICON.ok, 11));
+      li.append(m, el("span", "sr-only", c.met ? "Met: " : "Not yet: "), document.createTextNode(c.text)); list.append(li);
+    }
+    if (r.checks.length) {
+      const t = el("button", "lf-link", open ? "Hide checklist" : "Checklist"); t.type = "button"; t.setAttribute("aria-expanded", String(open)); t.setAttribute("aria-controls", "run-checks");
+      t.addEventListener("click", () => { list.hidden = !list.hidden; t.setAttribute("aria-expanded", String(!list.hidden)); t.textContent = list.hidden ? "Checklist" : "Hide checklist"; });
+      row.append(t);
+    }
+    if (live) {
+      if (r.minutes) row.append(loopBtn("+15 min", "", () => runAct({ action: "extend", minutes: 15 })));
+      row.append(loopBtn("Stop", "danger", () => stop()));
+    } else {
+      if (r.can_restore) row.append(loopBtn("Last working version", "", () => runAct({ action: "restore" })));
+      row.append(loopBtn(r.status === "interrupted" ? "Resume" : "Keep going", "primary", () => runAct({ action: "resume" })));
+    }
+    bar.replaceChildren(row, list); bar.dataset.sig = sig;
+  }
+  bar.querySelector(".rb-text").textContent = live ? runLine(r)
+    : `${runName(r)} ${{ interrupted: "was cut off", stopped: "stopped", stuck: "got stuck", failed: "ran into a problem" }[r.status] || "ended"}` + (r.minutes && r.left > 60 ? ` with ${fmtMin(r.left / 60)} left` : "");
+}
+function passLine(ev) {
+  const d = el("details", "msg pass-line" + (ev.ok === false ? " bad" : "")), s = el("summary", "", `Pass ${ev.n}. ${ev.text}`);
+  d.append(s);
+  if (ev.items?.length) { const ul = el("ul"); ul.append(...ev.items.map((t) => el("li", "", t))); d.append(ul); }
+  else d.classList.add("flat");
+  return d;
+}
+function runEndCard(ev) {
+  const c = el("div", "msg run-end"), word = { done: ev.open?.length ? "Ended" : "Finished", stuck: "Stopped", stopped: "Stopped", failed: "Stopped", interrupted: "Paused" }[ev.status] || "Finished";
+  c.append(el("div", "re-head", `${word} after ${fmtMin(ev.minutes)} and ${ev.passes} ${ev.passes === 1 ? "pass" : "passes"}`), el("div", "", ev.why));
+  const list = (label, items) => { if (!items?.length) return; c.append(el("div", "re-label", label)); const ul = el("ul"); ul.append(...items.map((t) => el("li", "", t))); c.append(ul); };
+  list("Improved along the way", ev.improved); list("Still open", ev.open);
+  return c;
+}
+// Messages typed while it works wait here until the model picks them up.
+function renderQueued() {
+  const q = state.view?.queued || [], box = $("queued");
+  box.hidden = !q.length;
+  box.replaceChildren(...q.map((t) => el("div", "q-item", `Goes in next: ${short(t, 140)}`)));
 }
 
 // Sidebar
@@ -699,7 +791,7 @@ function loopDot(l) {
   return d;
 }
 async function refreshLoops() {
-  try { state.loops = await api("GET", "/loops"); } catch { return; }
+  try { state.loops = (await api("GET", "/loops")).filter((l) => !l.id.startsWith("run-")); } catch { return; }  // a chat's own loop shows on its row
   renderLoops();
 }
 function loopRow(l) {
@@ -728,7 +820,7 @@ function openLoop(id) {
   $("panel").replaceChildren();
   renderHeader(); showPanel("loop"); renderSidebar();
 }
-window.lumaOpenLoop = openLoop;
+window.lumaOpenLoop = (id) => id.startsWith("run-") ? openSession(id.slice(4)) : openLoop(id);
 
 // The board. Rebuilt only when something happened; between times just the clock and the live line move.
 const loopShots = new Map();
@@ -853,7 +945,12 @@ async function renderLoop() {
   loopTick(d);
 }
 function bootLoops() {
-  for (const p of ["h", "c"]) { loopFields(p); $(p + "-loop").addEventListener("click", () => setLoop(p, !loopOn(p))); }
+  for (const p of ["h", "c"]) {
+    loopFields(p);
+    for (const k of ["goal", "loop"]) $(`${p}-${k}`).addEventListener("click", () => setRun(p, k, !runOn(p, k)));
+    $(p === "h" ? "h-input" : "input").addEventListener("input", () => syncWords(p));
+  }
+  setInterval(renderRun, 5000);
   setInterval(() => {
     if (state.panel === "loop" && !document.hidden && (!state.loop || LOOP_LIVE.has(state.loop.status))) renderLoop();
   }, 2000);
@@ -874,7 +971,7 @@ function fuzzy(q, text) {
 function palActions() {
   return [
     { label: "New session", hint: "Home", run: goHome },
-    { label: "Start a loop", hint: "Plan, build, improve", run: () => { goHome(); setLoop("h", true); $("h-input").focus(); } },
+    { label: "Start a loop", hint: "Work for a set time", run: () => { goHome(); setLoop("h", true); $("h-input").focus(); } },
     { label: "Open approvals", hint: "Inbox", run: () => showPanel("inbox") },
     { label: "Open settings", hint: "Settings", run: () => showPanel("settings") },
     { label: "Toggle preview", hint: "Pane", run: () => setPreviewOpen($("preview").hidden) },
@@ -1088,7 +1185,7 @@ function setPlan(entries) {
 // ---- transcript -------------------------------------------------------------
 function newView() {
   return { msg: null, msgText: "", thinking: null, thinkText: "", tools: new Map(), dirty: new Set(), raf: 0,
-           turnTokensIn: 0, turnTokensOut: 0, lastPrompt: 0, approvals: new Map() };
+           turnTokensIn: 0, turnTokensOut: 0, lastPrompt: 0, approvals: new Map(), run: null, sinceRun: false, queued: [] };
 }
 
 const transcript = () => $("transcript");
@@ -1464,7 +1561,10 @@ function onEvent(ev) {
       closeBlocks(); settleSteps();
       { const m = el("div", "msg user", ev.text || "");
         if (ev.attachments?.length) { const row = el("div", "chips sent"); for (const a of ev.attachments) row.append(sentChip(a)); m.append(row); }
+        if (ev.run) { const row = el("div", "run-tags"); if (ev.run.goal) row.append(el("span", "", "Goal")); if (ev.run.minutes) row.append(el("span", "", `Loop, ${fmtMin(ev.run.minutes)}`)); m.append(row); }
         append(m); }
+      { const i = v.queued.indexOf(ev.text); if (i >= 0) { v.queued.splice(i, 1); renderQueued(); } }
+      v.sinceRun = true;
       setRunning(true);
       v.turnTokensIn = 0; v.turnTokensOut = 0;
       break;
@@ -1513,8 +1613,12 @@ function onEvent(ev) {
     case "notice": if (ev.text) addStep(el("div", "msg notice", ev.text)); break;
     case "mcp_timeout": addStep(el("div", "msg notice", "Tool server was slow to start")); break;
     case "error": closeBlocks(); settleSteps(); notice(`Error: ${short(ev.error || ev.message || ev.text || "unknown", 300)}`, "error"); setRunning(false); break;
+    case "run": v.run = ev.run; if (runLive()) v.sinceRun = false; setRunning(runLive()); renderRun(); break;
+    case "pass": append(passLine(ev)); break;
+    case "run_end": append(runEndCard(ev)); v.sinceRun = false; break;
     case "turn_end": {
       closeBlocks(); settleSteps();
+      if (runLive() && ev.stopReason === "end_turn") break;  // the check comes next, and its line says how it went
       const secs = ev.seconds != null ? `${Number(ev.seconds).toFixed(1)} s` : "";
       const bits = [secs, `${fmtNum(v.turnTokensIn)} in`, `${fmtNum(v.turnTokensOut)} out`];
       if (ev.stopReason && ev.stopReason !== "end_turn") bits.push(ev.stopReason);
@@ -1828,10 +1932,12 @@ async function openSession(id) {
   pvReset();
   $("empty").hidden = true;
   setPlan(null); setGauge(0); renderHeader(); renderSidebar();
-  $("input").disabled = false; $("send").disabled = false;
+  $("input").disabled = false; clearRun("c"); syncSend();
   const hist = await api("GET", `/sessions/${id}/events?since=0`);
   for (const ev of hist.events) onEvent(ev);
   state.next = hist.next;
+  if (state.view.run && state.current.run) state.view.run = state.current.run;
+  state.view.queued = [...(state.current.queued || [])]; renderQueued(); renderRun();
   if (state.current.status === "error" && state.current.error) notice(`This session stopped: ${state.current.error}.`, "error");
   state.live = true;
   setRunning(state.current.status === "busy");
@@ -1864,11 +1970,18 @@ function connect(id) {
 // ---- composer ---------------------------------------------------------------
 function setRunning(on) {
   state.running = on;
-  const b = $("send");
-  b.textContent = on ? "Stop" : loopOn("c") ? "Start loop" : "Send";
-  b.setAttribute("aria-label", on ? "Stop the current turn (Esc)" : "Send message");
-  b.classList.toggle("danger", on);
-  b.classList.toggle("primary", !on);
+  $("input").placeholder = on ? "Add something while it works (Enter sends, Esc stops)" : "Message LumaCode (Enter sends, Shift+Enter for a new line)";
+  syncSend();
+}
+// While it works the button is Stop, until there's something to send.
+const typed = () => !!$("input").value.trim() || att.items.length > 0;
+function syncSend() {
+  const b = $("send"), stopping = state.running && !typed();
+  b.textContent = stopping ? "Stop" : "Send";
+  b.setAttribute("aria-label", stopping ? "Stop the current work (Esc)" : state.running ? "Send, it's picked up at the next step" : "Send message");
+  b.classList.toggle("danger", stopping);
+  b.classList.toggle("primary", !stopping);
+  b.disabled = !state.current || (!stopping && !loopTimeOk("c"));
 }
 
 function autosize() {
@@ -1877,25 +1990,28 @@ function autosize() {
   t.style.height = Math.min(t.scrollHeight, Math.round(window.innerHeight * 0.4)) + "px";
 }
 
-async function send() {
+async function send(opts = null) {
   if (!state.current) return;
-  if (state.running) { await stop(); return; }
+  if (state.running && !typed()) { await stop(); return; }
   if (uploading()) return;
-  const text = $("input").value.trim();
-  if (loopOn("c")) {
-    if (!text) { toast("Say what to build or improve", "error"); $("input").focus(); return; }
-    try { await startLoop(state.current.dir, text, "c"); $("input").value = ""; autosize(); setLoop("c", false); }
-    catch (e) { toast(`Could not start the loop: ${e.message || e}`, "error"); }
-    return;
-  }
+  if (!opts && !loopTimeOk("c")) { $("c-mm").focus(); return; }
+  const run = opts || runOpts("c");
+  let text = $("input").value.trim();
   const attachments = att.items.filter((i) => i.state === "ok").map((i) => i.path);
   if (!text && !attachments.length) return;
+  if (run.goal || run.loop) text = stripRun(text) || "Keep going";  // "/loop 30m" on its own: more of the same
+  const midway = state.running;
+  if (midway && text) { state.view.queued.push(text); renderQueued(); }
   $("input").value = "";
-  att.items = []; renderChips();
+  att.items = []; renderChips(); clearRun("c");
   autosize();
   setRunning(true);
-  try { await api("POST", `/sessions/${state.current.id}/prompt`, attachments.length ? { text, attachments } : { text }); }
-  catch (e) { notice(`Could not send: ${e.message}`, "error"); toast("Could not send", "error"); setRunning(false); }
+  try { await api("POST", `/sessions/${state.current.id}/prompt`, { text, ...(attachments.length && { attachments }), ...run }); }
+  catch (e) {
+    if (midway && text) { state.view.queued.splice(state.view.queued.lastIndexOf(text), 1); renderQueued(); }
+    notice(`Could not send: ${e.message}`, "error"); toast("Could not send", "error"); setRunning(midway);
+    if (!$("input").value) { $("input").value = text; autosize(); syncSend(); }
+  }
 }
 
 async function stop() {
@@ -1946,6 +2062,7 @@ function showPanel(name) {
   if (name === "inbox") renderInbox();
   if (name === "settings") renderSettings();
   if (name === "loop") renderLoop(); else state.loopId = name ? null : state.loopId;
+  renderRun();
   renderLoops();
 }
 
@@ -2098,7 +2215,7 @@ function boot() {
   $("composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
   bootAttachments();
   bootFileMenu();
-  $("input").addEventListener("input", autosize);
+  $("input").addEventListener("input", () => { autosize(); syncSend(); });
   $("input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
