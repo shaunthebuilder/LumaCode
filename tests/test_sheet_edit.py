@@ -66,7 +66,7 @@ def parts(path):
 
 
 def rows(path, sheet):
-    return se.read(path, sheet=sheet)["sheets"][0]["rows"]
+    return list(se.read(path, sheet=sheet)["sheets"][0]["rows"].values())
 
 
 def test_read(book):
@@ -75,8 +75,8 @@ def test_read(book):
     assert got["has"] == ["charts", "images"]
     assert data["size"] == "A1:E5" and len(data["rows"]) == 2
     assert data["tables"] == [{"name": "Sales", "ref": "A1:E5", "columns": ["Day", "Region", "Qty", "Price", "Total"]}]
-    assert data["rows"][1][:4] == ["2026-01-05", "North", 2, 10]
-    assert data["rows"][1][4].startswith("=Sales[[#This Row],[Qty]]*")
+    assert data["rows"][2][:4] == ["2026-01-05", "North", 2, 10]
+    assert data["rows"][2][4].startswith("=Sales[[#This Row],[Qty]]*")
 
 
 @needs_office
@@ -102,8 +102,9 @@ def test_every_op_in_one_edit(book):
     assert v["Data", "B5"]["value"] == "Far East " and v["Notes", "B3"]["value"] == 2
     assert [r[0] for r in rows(book, "Data")[1:]] == ["2026-02-01", "2026-01-06", "2026-01-07", "2026-01-08",
                                                      "2026-01-09", None]
-    same = [n for n in before if n.startswith(("xl/charts/", "xl/drawings/", "xl/media/", "xl/theme/", "docProps/"))]
-    assert len(same) >= 6 and all(before[n] == after[n] for n in same)
+    same = [n for n in before if n.startswith(("xl/drawings/", "xl/media/", "xl/theme/", "docProps/"))]
+    assert len(same) >= 5 and all(before[n] == after[n] for n in same)
+    assert b"Data!$E$2:$E$7" in after["xl/charts/chart1.xml"]
     assert [n for n in after if n in before] == [n for n in before if n in after]
     table = xml(after["xl/tables/table1.xml"])
     assert table.get("ref") == table.find("m:autoFilter", NS).get("ref") == "A1:F7"
@@ -143,8 +144,6 @@ def test_bad_op_names_itself_and_changes_nothing(book, op, says):
 
 def test_refuses_to_write_over_things(tmp_path, monkeypatch):
     monkeypatch.setattr(se, "recalc", lambda p: None)
-    with pytest.raises(ValueError, match="total row"):
-        se.edit(make(tmp_path / "t.xlsx", total=True), [{"op": "append_rows", "sheet": "Data", "rows": [[None]]}])
     p = make(tmp_path / "u.xlsx")
     se.edit(p, [{"op": "set", "sheet": "Data", "cell": c, "value": 1} for c in ("B9", "F3")])
     with pytest.raises(ValueError, match="B9 below table Sales is in use"):
@@ -197,3 +196,82 @@ def test_results_refresh_in_a_workbook_with_a_chart(tmp_path):
     wb.close()
     sheet_edit.edit("c.xlsx", [{"op": "set", "sheet": "Data", "cell": "A1", "value": 100}], root=tmp_path)
     assert xlsx_calc.cells(tmp_path / "c.xlsx")["Data", "A4"]["value"] == 150
+
+
+def budget(path):
+    """The usual hand-made sheet: no table, a total row, a note under it, and other things that point at the rows."""
+    wb = xlsxwriter.Workbook(str(path))
+    ws, other = wb.add_worksheet("Q3 costs"), wb.add_worksheet("Summary")
+    ws.write_row(0, 0, ["Item", "Team", "Cost", "Share", "Running"])
+    for i, (item, team, cost) in enumerate([("Cloud", "IT", 40), ("Travel", "Sales", 10), ("Training", "HR", 50)], 2):
+        ws.write_row(i - 1, 0, [item, team, cost])
+        ws.write_formula(i - 1, 3, f"=C{i}/SUM($C$2:$C$4)")
+        ws.write_formula(i - 1, 4, f"=SUM($C$2:C{i})")
+    ws.write_row(5, 0, ["Total"])
+    ws.write_formula("C6", "=SUM(C2:C5)")
+    ws.write("A8", "Source: finance, C4 and C6")
+    ws.write_comment("C6", "Checked")
+    ws.merge_range("A9:B9", "Signed off")
+    ws.data_validation("B2:B4", {"validate": "list", "source": ["IT", "HR", "Sales", "Legal"]})
+    ws.conditional_format("C2:C4", {"type": "cell", "criteria": ">", "value": "$C$6", "format": wb.add_format({"bold": 1})})
+    other.write_formula("A1", "='Q3 costs'!C6")
+    other.write_formula("A2", "=SUM('Q3 costs'!C2:C4)+C4")
+    wb.define_name("Costs", "='Q3 costs'!$C$2:$C$4")
+    ch = wb.add_chart({"type": "bar"})
+    ch.add_series({"categories": "='Q3 costs'!$A$2:$A$4", "values": "='Q3 costs'!$C$2:$C$4"})
+    ws.insert_chart("A12", ch)
+    wb.close()
+    return path
+
+
+@needs_office
+def test_rows_go_in_above_a_total_and_everything_follows(tmp_path):
+    p = budget(tmp_path / "b.xlsx")
+    got = se.edit(p, [{"op": "append_rows", "sheet": "Q3 costs", "rows": [["Audit", "Legal", 60], ["Tools", "IT", 40]]}])
+    v, new = cells(p), parts(p)
+    assert got["warnings"] == [] and "A5:E6" in got["changed"][0]
+    assert [v["Q3 costs", f"A{r}"]["value"] for r in (5, 6, 8)] == ["Audit", "Tools", "Total"]
+    assert v["Q3 costs", "C8"]["value"] == 200 and v["Summary", "A1"]["value"] == 200
+    assert v["Summary", "A2"]["formula"] == "SUM('Q3 costs'!C2:C6)+C4" and v["Summary", "A2"]["value"] == 200
+    assert v["Q3 costs", "D2"]["value"] == 0.2 and v["Q3 costs", "D6"]["value"] == 0.2
+    assert [v["Q3 costs", f"E{r}"]["value"] for r in range(2, 7)] == [40, 50, 100, 160, 200]
+    assert v["Q3 costs", "A10"]["value"] == "Source: finance, C4 and C6"
+    sheet = new["xl/worksheets/sheet1.xml"]
+    assert b'ref="A11:B11"' in sheet and b'sqref="B2:B6"' in sheet and b'sqref="C2:C6"' in sheet and b"$C$8" in sheet
+    assert b"$C$2:$C$6" in new["xl/charts/chart1.xml"] and b"$A$2:$A$6" in new["xl/charts/chart1.xml"]
+    assert b"'Q3 costs'!$C$2:$C$6" in new["xl/workbook.xml"] and b'ref="C8"' in new["xl/comments1.xml"]
+    assert b"<x:Row>7</x:Row>" in next(b for n, b in new.items() if n.endswith(".vml"))
+    assert b"<xdr:row>13</xdr:row>" in new["xl/drawings/drawing1.xml"]
+
+
+@needs_office
+def test_rows_change_and_go_by_what_they_hold(tmp_path):
+    p = budget(tmp_path / "b.xlsx")
+    got = se.edit(p, [
+        {"op": "update_rows", "sheet": "Q3 costs", "where": {"Item": "cloud"}, "values": {"Cost": 90, "Team": "HR"}},
+        {"op": "append_rows", "sheet": "Q3 costs", "after": {"Item": "Cloud"}, "rows": [{"Item": "Licences", "Cost": 5}]},
+        {"op": "delete_rows", "sheet": "Q3 costs", "where": {"Item": "Travel"}}])
+    v = cells(p)
+    assert got["changed"][0].endswith("(row 2)") and got["changed"][2].endswith("(they were row 4)")
+    assert [v["Q3 costs", f"A{r}"]["value"] for r in (2, 3, 4, 6)] == ["Cloud", "Licences", "Training", "Total"]
+    assert v["Q3 costs", "C6"]["value"] == 145 == v["Summary", "A1"]["value"] == v["Summary", "A2"]["value"]
+    assert [v["Q3 costs", f"E{r}"]["value"] for r in (2, 3, 4)] == [90, 95, 145]
+    with pytest.raises(ValueError, match="no row has Item = Cloudy; 'Item' holds Cloud, Licences, Training"):
+        se.edit(p, [{"op": "delete_rows", "sheet": "Q3 costs", "where": {"Item": "Cloudy"}}])
+
+
+@needs_office
+def test_a_table_with_a_total_row_takes_new_rows(tmp_path):
+    p = make(tmp_path / "t.xlsx", total=True)
+    se.edit(p, [{"op": "append_rows", "sheet": "Data", "rows": [["2026-01-09", "North", 10, 3]]},
+                {"op": "delete_rows", "sheet": "Data", "where": {"Region": "South"}}])
+    new, v = parts(p), cells(p)
+    table = xml(new["xl/tables/table1.xml"])
+    assert table.get("ref") == "A1:E6" and table.find("m:autoFilter", NS).get("ref") == "A1:E5"
+    assert v["Data", "E5"]["value"] == 30 and v["Summary", "B2"]["value"] == 2 * 10 + 4 * 5 + 10 * 3
+    assert b"Data!$E$2:$E$5" in new["xl/charts/chart1.xml"]
+
+
+def test_to_csv_writes_values(book):
+    assert se.to_csv("b.xlsx", book.parent) == ["b.Data.csv", "b.Summary.csv", "b.Plain.csv", "b.Arrays.csv"]
+    assert (book.parent / "b.Data.csv").read_text().splitlines()[1].startswith("2026-01-05,North,2,10,")

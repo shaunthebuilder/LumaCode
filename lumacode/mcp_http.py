@@ -42,12 +42,13 @@ def core(kind: str) -> list[str]:
 _BASE_MCP = ["update_plan", "remember"]
 DECK_TOOLS = ["deck_build", "deck_check", "deck_render", "deck_edit"]
 DOC_TOOLS = ["doc_build", "doc_check", "doc_render", "doc_import", "doc_revise", "deck_import"]
+SHEET_TOOLS = ["sheet_build", "sheet_check", "sheet_render", "sheet_read", "sheet_edit"]
 EMAIL_TOOLS = ["email_draft"]
 WEB_TOOLS = ["web_search", "fetch_page"]
 MAKE_TOOLS = ["study_build", "app_check"]
 VISION_TOOLS = ["visual_review"]
 IMAGE_TOOLS = ["ocr_images", "ingest_photos"]
-MCP_BY_KIND = {"write": _BASE_MCP + DECK_TOOLS + DOC_TOOLS + EMAIL_TOOLS + WEB_TOOLS + MAKE_TOOLS + VISION_TOOLS + IMAGE_TOOLS,
+MCP_BY_KIND = {"write": _BASE_MCP + DECK_TOOLS + DOC_TOOLS + SHEET_TOOLS + EMAIL_TOOLS + WEB_TOOLS + MAKE_TOOLS + VISION_TOOLS + IMAGE_TOOLS,
                "build": _BASE_MCP + WEB_TOOLS + MAKE_TOOLS + VISION_TOOLS + IMAGE_TOOLS, "research": _BASE_MCP + WEB_TOOLS}
 MCP_TOOLS = list(dict.fromkeys(t for k in KINDS for t in MCP_BY_KIND[k]))  # union, for skills.py
 HINTS = {
@@ -55,7 +56,7 @@ HINTS = {
                   "and returns [{image, text_file, lines}]. OCR runs outside the sandbox; don't write your own OCR.",
     "ingest_photos": "turn textbook photos (files, folders, zips in the project) into ingest/pages.md and "
                      "ingest/anchors.json with the learning-material skill's ingest script, run outside the sandbox.",
-    "visual_review": "look at a .pptx, .docx, .html or .png as images and get up to 8 ranked visual issues "
+    "visual_review": "look at a .pptx, .docx, .xlsx, .html or .png as images and get up to 8 ranked visual issues "
                      "(slide/page, problem -> fix, severity) plus an Overall x/5 score. Fix high-severity issues.",
     "web_search": "search the web; returns title, url, snippet and date for each result. Use fetch_page to read one.",
     "fetch_page": "read a public web page as plain text; give query to get the most relevant passages. "
@@ -76,18 +77,19 @@ HINTS = {
     "skill": "load a named skill's instructions.",
     "update_plan": "record your step list for multi-step work; mark one step in_progress, update as you go.",
     "remember": "propose one durable fact (state section + one line) for later sessions.",
-    "deck_build": "build a .pptx from a JSON deck spec in the project. Layouts: title, section, statement, "
-                  "bullets, two_col, compare, kpis, chart, table, image, timeline, quote, closing; themes warm, "
-                  "cool, mono, ink. See the deck skill for the full spec. Returns path, slide count, warnings.",
+    "deck_build": "build a .pptx from a JSON deck spec in the project: text slides, big numbers, native charts, "
+                  "tables, and drawn diagrams (flow, layers, pipeline, swimlane, graph, roadmap, matrix and more). "
+                  "Themes blue (default), warm, cool, mono, ink. The deck skill has the full spec. Returns path, "
+                  "slide count, warnings.",
     "deck_check": "lint a .pptx: integrity, text overflow, wordy slides, weak or duplicate titles, em dashes, "
                   "off-brand fonts, tiny text, walls of bullets. Returns ok and issues per slide.",
     "deck_edit": "change an existing .pptx in place and keep its template, fonts and untouched slides. ops run in "
                  "order, slides numbered as before the call: set_title, replace_text, set_bullets, chart, add_slide, "
                  "delete_slide, move_slide, notes. Use this for decks LumaCode didn't build. Writes a backup first.",
     "deck_render": "render a .pptx to PNG images per slide (LibreOffice) so you can look at it. Returns PNG paths.",
-    "doc_build": "build a .docx from a JSON doc spec in the project. Blocks: heading, para, bullets, numbered, "
-                 "table, callout, quote, image, pagebreak, toc; themes warm, cool, mono. See the doc skill for "
-                 "the full spec. Returns path and warnings.",
+    "doc_build": "build a .docx from a JSON doc spec in the project: cover, headings, text, lists, tables, callouts, "
+                 "key figures, charts, drawn diagrams, contents. Themes blue (default), warm, cool, mono. The doc "
+                 "skill has the full spec. Returns path and warnings.",
     "doc_check": "lint a .docx: opens, page count, fake bold headings, blank-line runs, em dashes, placeholders, "
                  "skipped heading levels, tables without header rows. Returns ok, pages, issues.",
     "doc_render": "render a .docx to PNG images per page (LibreOffice) so you can look at it. Returns PNG paths.",
@@ -95,6 +97,18 @@ HINTS = {
                   "doc_build. Returns the spec path, block counts and what was dropped.",
     "doc_revise": "apply tracked changes to a .docx: each change finds exact text in one paragraph and replaces "
                   "it (empty replace deletes), with an optional Word comment. Returns applied and not_found.",
+    "sheet_build": "build an .xlsx from a JSON sheet spec in the project. Sheet types: table (data with live "
+                   "formulas), dashboard (key figures, charts and rankings worked out from the tables), tracker "
+                   "(status lists and plans, optional Gantt), notes. Themes blue (default), warm, cool, mono. The "
+                   "sheet skill has the full spec. Returns path, sheets, warnings.",
+    "sheet_check": "recalculate an .xlsx and list what a reader would notice: formula errors, numbers stored as text, "
+                   "missing headers, hidden or cut-off content, empty charts. Returns ok and issues per cell.",
+    "sheet_render": "render an .xlsx to PNG images per printed page (LibreOffice) so you can look at it. Returns PNG paths.",
+    "sheet_read": "read an existing .xlsx: each sheet's size, tables, and first rows (by row number) with formulas and results. "
+                  "csv: true also writes every sheet to a CSV beside it, for analysis. Read before you edit.",
+    "sheet_edit": "change an existing .xlsx in place and keep its formatting, charts, pivots and macros. ops run in "
+                  "order: set, update_rows, append_rows (goes above a total row), delete_rows, add_column, "
+                  "replace_text, add_sheet. Formulas and charts follow. All ops apply or none do. Writes a backup first.",
     "email_draft": "save an email draft: body in Markdown, optional subject, to and file name. Writes "
                    "emails/<date>-<slug>.md and .html in the project and checks for em dashes, length, a "
                    "missing greeting and stock phrases. Returns paths, words, issues.",
@@ -160,6 +174,27 @@ TOOL_DEFS = [
      "inputSchema": {"type": "object", "required": ["spec_path", "out_path"], "properties": {
          "spec_path": {"type": "string", "description": "doc spec JSON inside the project, e.g. memo.json"},
          "out_path": {"type": "string", "description": "output .docx inside the project"}}}},
+    {"name": "sheet_build", "description": HINTS["sheet_build"],
+     "inputSchema": {"type": "object", "required": ["spec_path", "out_path"], "properties": {
+         "spec_path": {"type": "string", "description": "sheet spec JSON inside the project, e.g. orders.sheet.json"},
+         "out_path": {"type": "string", "description": "output .xlsx inside the project"}}}},
+    {"name": "sheet_read", "description": HINTS["sheet_read"],
+     "inputSchema": {"type": "object", "required": ["path"], "properties": {
+         "path": {"type": "string"}, "sheet": {"type": "string", "description": "one sheet; default all"},
+         "max_rows": {"type": "integer", "description": "rows per sheet, default 20, at most 200"},
+         "csv": {"type": "boolean", "description": "also write each sheet as <name>.<sheet>.csv"}}}},
+    {"name": "sheet_edit", "description": HINTS["sheet_edit"],
+     "inputSchema": {"type": "object", "required": ["path", "ops"], "properties": {
+         "path": {"type": "string", "description": "existing .xlsx or .xlsm inside the project"},
+         "out_path": {"type": "string", "description": "optional; default overwrites path after a backup"},
+         "ops": {"type": "array", "items": {"type": "object", "required": ["op"]},
+                 "description": "e.g. [{\"op\": \"set\", \"sheet\": \"Q3\", \"cell\": \"C5\", \"value\": 1200}, {\"op\": \"append_rows\", "
+                                "\"sheet\": \"Q3\", \"rows\": [[\"East\", 40]]}, {\"op\": \"update_rows\", \"sheet\": \"Q3\", \"where\": "
+                                "{\"Region\": \"East\"}, \"values\": {\"Sales\": 45}}, {\"op\": \"delete_rows\", \"sheet\": \"Q3\", "
+                                "\"where\": {\"Region\": \"Test\"}}, {\"op\": \"add_column\", \"sheet\": \"Q3\", "
+                                "\"name\": \"Share\", \"formula\": \"=[@Sales]/SUM([Sales])\"}, {\"op\": \"replace_text\", "
+                                "\"find\": \"FY25\", \"replace\": \"FY26\"}, {\"op\": \"add_sheet\", \"name\": \"Notes\", "
+                                "\"columns\": [...], \"rows\": [[...]]}]"}}}},
     {"name": "email_draft", "description": HINTS["email_draft"],
      "inputSchema": {"type": "object", "required": ["body"], "properties": {
          "body": {"type": "string", "description": "the email in Markdown, greeting first"},
@@ -183,7 +218,7 @@ TOOL_DEFS = [
                      "description": "e.g. [{\"fill\": \"#name\", \"text\": \"Ada\"}, {\"click\": \"button\"}, {\"expect_text\": \"Hi\"}]"},
          "play": {"type": "integer", "description": "seconds to play it for (3 to 40); used instead of actions"}}}},
 ] + [{"name": n, "description": HINTS[n], "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}}
-     for n in ("doc_check", "doc_render", "doc_import", "deck_import")] + [
+     for n in ("doc_check", "doc_render", "doc_import", "deck_import", "sheet_check", "sheet_render")] + [
     {"name": "doc_revise", "description": HINTS["doc_revise"],
      "inputSchema": {"type": "object", "required": ["path", "out_path", "changes"], "properties": {
          "path": {"type": "string"}, "out_path": {"type": "string", "description": "output .docx"},
@@ -342,6 +377,36 @@ async def _doc(sess, name: str, args: dict) -> str:
         r = await asyncio.to_thread(doc.revise, s("path"), s("out_path"), args.get("changes"), author, root)
         await sess.emit("artifact", {"path": r["path"], "kind": "docx", "pngs": []})
     return json.dumps(r, separators=(",", ":"))
+
+
+async def _sheet(sess, name: str, args: dict) -> str:
+    from .office import sheet, sheet_edit  # lazy: XlsxWriter only loads when a sheet tool runs
+    root = sess.meta["dir"]
+    def s(k):
+        if not isinstance(args.get(k), str) or not args[k].strip():
+            raise ValueError(f"{k} must be a path")
+        return args[k]
+    show, pngs = None, []
+    if name == "sheet_build":
+        r = await asyncio.to_thread(sheet.build, s("spec_path"), s("out_path"), root)
+        show = r["path"]
+    elif name == "sheet_check":
+        r = await asyncio.to_thread(sheet.check, s("path"), root)
+    elif name == "sheet_read":
+        rows = args.get("max_rows") if type(args.get("max_rows")) is int else 20
+        r = await asyncio.to_thread(sheet_edit.read, s("path"), root, args.get("sheet") or None, max(1, min(rows, 200)))
+        if args.get("csv") is True:
+            r["csv"] = await asyncio.to_thread(sheet_edit.to_csv, s("path"), root)
+    elif name == "sheet_edit":
+        out = args.get("out_path") if isinstance(args.get("out_path"), str) and args["out_path"].strip() else None
+        r = await asyncio.to_thread(sheet_edit.edit, s("path"), args.get("ops"), out, root)
+        show = r["path"]
+    else:
+        r = await asyncio.to_thread(sheet.render, s("path"), root)
+        show, pngs = str(sheet.safe(args["path"], root)), r["pngs"]
+    if show:
+        await sess.emit("artifact", {"path": show, "kind": "xlsx", "pngs": pngs})
+    return json.dumps(r, separators=(",", ":"), ensure_ascii=False)
 
 
 SLOP = re.compile(r"hope this (?:email|message) finds you|please do not hesitate|circle back|touch base|"
@@ -546,6 +611,8 @@ async def handle(sess, msg: dict) -> dict | None:
                 text = await _visual(sess, args)
             elif name in MCP_BY_KIND[_kind(sess)] and name in DOC_TOOLS:
                 text = await _doc(sess, name, args)
+            elif name in MCP_BY_KIND[_kind(sess)] and name in SHEET_TOOLS:
+                text = await _sheet(sess, name, args)
             else:
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unknown tool {name}"}}
         except ValueError as e:

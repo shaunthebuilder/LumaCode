@@ -8,7 +8,7 @@ KINDS = ("write", "build", "research")
 QUESTION = ("Which kind of work does this request mainly need? Pick the single best label for how the "
             "assistant should work on it.")
 OPTIONS = [
-    {"id": "write", "description": "Write: prose for people (emails, posts, documents, decks, edits to text)."},
+    {"id": "write", "description": "Write: things people read and use (emails, posts, documents, decks, Excel workbooks, edits to text)."},
     {"id": "build", "description": "Build: make or change software (code, scripts, apps, configs) and run it."},
     {"id": "research", "description": "Research: find, read and compare sources on the web or in files, answer with citations."},
 ]

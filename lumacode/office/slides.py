@@ -377,7 +377,7 @@ def l_chart(c, cv, s, x, y, w, h):
     unit, one = str(s.get("unit") or ""), len(s["series"]) == 1 and kind != "pie"
     what = ", ".join(v for v in (str(s["series"][0].get("name") or "") if one else "",
                                  unit if unit and not _short(unit) else "") if v)
-    if one and unit and str(s["series"][0].get("name", "")).lower() == unit.lower():
+    if one and unit and unit.lower() in str(s["series"][0].get("name", "")).lower().split():
         what = str(s["series"][0]["name"])
     if what:  # what the numbers are, since there's no axis title
         body(cv, x + 0.1, y, w - 0.1, 0.3, what, 14, 14, color="soft", anchor="m", name="unit")

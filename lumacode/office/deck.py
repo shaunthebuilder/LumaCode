@@ -519,13 +519,17 @@ def _mixed(chart) -> str:
     return ""
 
 
+def render_dir(p: Path, root) -> Path:
+    """Where a file's pages go. The whole file name counts, so plan.docx and plan.xlsx keep apart."""
+    return (Path(root).resolve() if root is not None else p.parent) / ".luma" / "render" / p.name
+
+
 def render(path, root=None, timeout=90, prefix="slide", pngs=True) -> dict:
     """Also used by doc.py (prefix="page"; pngs=False for a PDF-only page count)."""
     p = safe(path, root)
     if not p.is_file():
         raise ValueError(f"not found: {path}")
-    base = Path(root).resolve() if root is not None else p.parent
-    outdir = base / ".luma" / "render" / p.stem
+    outdir = render_dir(p, root)
     outdir.mkdir(parents=True, exist_ok=True)
     soffice = shutil.which("soffice") or ("/opt/homebrew/bin/soffice" if Path("/opt/homebrew/bin/soffice").exists()
                                           else None)

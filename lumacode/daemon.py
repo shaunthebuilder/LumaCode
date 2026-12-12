@@ -6,6 +6,7 @@ the ACP client and answers every session/request_permission through the gateway.
 from __future__ import annotations
 
 import asyncio
+import glob
 import json
 import logging
 import os
@@ -24,7 +25,7 @@ import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
 from . import apps, crafts, memory, outputs, skills
-from .office import deck as office_deck, doc as office_doc
+from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
@@ -545,7 +546,7 @@ ZIP_MAX_FILES = 500
 CONVERT_TIMEOUT = 60
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff", ".heic"}
 TYPE_LABEL = {".pdf": "PDF", ".docx": "Word document", ".doc": "Word document", ".pptx": "PowerPoint deck",
-              ".xlsx": "spreadsheet", ".xls": "spreadsheet", ".csv": "CSV", ".txt": "text", ".md": "Markdown", ".json": "JSON", ".zip": "zip"}
+              ".xlsx": "spreadsheet", ".xlsm": "spreadsheet", ".xls": "spreadsheet", ".csv": "CSV", ".txt": "text", ".md": "Markdown", ".json": "JSON", ".zip": "zip"}
 HEIC_EXT = {".heic", ".heif"}
 IMAGE_MAX_PX = 2048  # long edge after HEIC conversion; phone photos are 4032 px, which only costs vision tokens
 
@@ -606,18 +607,19 @@ def make_sidecar(p: Path, root: Path) -> dict:
             res = deck_import(str(p), str(root))
             out["sidecar"] = rel(res["path"])
             out["pages"] = res.get("slides")
-        elif ext in (".xlsx", ".xls"):
-            # min: first sheet only, via soffice
-            soffice = "/opt/homebrew/bin/soffice" if Path("/opt/homebrew/bin/soffice").exists() else "soffice"
-            r = subprocess.run([soffice, "--headless", "--convert-to", "csv", "--outdir", str(p.parent), str(p)],
-                               capture_output=True, timeout=CONVERT_TIMEOUT)
-            made = p.with_suffix(".csv")
-            if r.returncode or not made.exists():
-                raise RuntimeError("soffice csv conversion failed")
-            csv = p.with_name(p.name + ".csv")
-            made.replace(csv)
-            out["sidecar"] = rel(csv)
-            out["note"] = "first sheet only"
+        elif ext in (".xlsx", ".xlsm", ".xls"):
+            from .office import sheet_edit
+            book = p
+            if ext == ".xls":  # the old format is converted first; the new copy is also the one that can be edited
+                soffice = "/opt/homebrew/bin/soffice" if Path("/opt/homebrew/bin/soffice").exists() else "soffice"
+                r = subprocess.run([soffice, "--headless", "--convert-to", "xlsx", "--outdir", str(p.parent), str(p)],
+                                   capture_output=True, timeout=CONVERT_TIMEOUT)
+                book = p.with_suffix(".xlsx")
+                if r.returncode or not book.exists():
+                    raise RuntimeError("LibreOffice could not convert the .xls file")
+            made = sheet_edit.to_csv(str(book), str(root))
+            if made:
+                out["sidecar"] = made[0]
     except Exception as e:  # keep the file, report why
         out["note"] = f"no text extracted: {str(e)[:200]}"
     return out
@@ -780,6 +782,11 @@ def describe_attachment(rel: str, root: Path) -> str:
             return f"- {rel} (image; its text, read by OCR, is in {rel}.txt; read_file shows the picture, for diagrams)"
         return f"- {rel} (image; look at it with read_file)"
     bits = [kind]
+    sheets = sorted(q.name for q in p.parent.glob(glob.escape(p.stem) + ".*.csv")) if kind == "spreadsheet" else []
+    if sheets:
+        where = Path(rel).parent
+        return (f"- {rel} (spreadsheet; its sheets as CSV: {', '.join(str(where / n) for n in sheets[:20])}; sheet_read "
+                f"shows formulas and tables)")
     for side in (p.name + ".txt", p.name + ".csv", p.stem + ".deck.json"):
         q = p.with_name(side)
         if q.exists():
@@ -1136,12 +1143,8 @@ class Daemon:
             p = s.project_path(str(b.get("path") or ""))
             if p is None or not p.is_file():
                 return web.json_response({"ok": False, "error": "path not in project"}, status=400)
-            ext = p.suffix.lower()
-            if ext in (".pptx", ".ppt", ".odp"):
-                kind, fn = "pptx", office_deck.render
-            elif ext in (".docx", ".doc", ".odt", ".rtf"):
-                kind, fn = "docx", office_doc.render
-            else:
+            kind, fn = renderer(p.suffix)
+            if not fn:
                 return web.json_response({"ok": False, "error": "not a renderable file"}, status=400)
             try:
                 out = await asyncio.to_thread(fn, p, Path(s.meta["dir"]).resolve())

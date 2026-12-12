@@ -64,17 +64,23 @@ def _sources(spec: dict) -> dict[str, tuple[str, list[str]]]:
     return out
 
 
-def _formula(f: str, spec: dict, where: str) -> str:
-    """The formula with Sheet[Column] turned into the real table name; text in quotes is left alone."""
+def _formula(f: str, spec: dict, where: str, own: str | None = None) -> str:
+    """The formula with Sheet[Column] turned into the real table name; text in quotes is left alone.
+    own is the sheet whose table the formula sits in: there [@Column] is this row and [Column] the whole column."""
     known = {k: v for sheet, v in _sources(spec).items() for k in (v[0], sheet)}
     names = "|".join(re.escape(n) for n in sorted(known, key=len, reverse=True))
-    pattern = re.compile(rf"(?:(?<![\w.])({names or '(?!)'})|([\w.]*))\[([^\[\]]*)(\]?)")
+    pattern = re.compile(rf"(?:(?<![\w.])({names or '(?!)'})|([\w.]*))\[(?:@\[?([^\[\]]+)\]\]?|([^\[\]]*)(\]?))")
 
     def swap(m):
-        _need(m[1], where, f"no table sheet '{m[2]}'; there is {', '.join(_sources(spec)) or 'none'}")
-        table, cols = known[m[1]]
-        _need(m[4] and m[3] in cols, where, f"no column '{m[3]}' in '{m[1]}'; it has {', '.join(map(str, cols))}")
-        return f"{table}[{m[3]}]"
+        sheet = m[1] or (own if not m[2] else None)
+        _need(not m[3] or sheet and sheet == own, where, "[@Column] is for a table's own rows; use Sheet[Column] here")
+        _need(sheet, where, f"no table sheet '{m[2]}'; there is {', '.join(_sources(spec)) or 'none'}")
+        table, cols = known[sheet]
+        if m[3]:
+            _need(m[3] in cols, where, f"no column '{m[3]}'; there is {', '.join(map(str, cols))}")
+            return f"{table}[[#This Row],[{m[3]}]]"
+        _need(m[5] and m[4] in cols, where, f"no column '{m[4]}' in '{sheet}'; it has {', '.join(map(str, cols))}")
+        return f"{table}[{m[4]}]"
     return "".join(p if p.startswith('"') else pattern.sub(swap, p) for p in re.split(r'("[^"]*")', f))
 
 

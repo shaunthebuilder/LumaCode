@@ -5,6 +5,7 @@ bad op leaves the file as it was. Formula results come from LibreOffice; Excel r
 from __future__ import annotations
 
 import copy
+import csv
 import math
 import os
 import posixpath
@@ -26,7 +27,8 @@ WB, WB_RELS, TYPES, STYLES = "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "[
 MAX_ROW, MAX_COL = 1048576, 16384
 HOLDS = {"charts": r"xl/charts/chart\d", "images": "xl/media/", "pivot tables": "xl/pivotTables/",
          "macros": r".*vbaProject\.bin$"}
-OPS = {"set": ({"sheet", "cell"}, {"value", "formula"}), "append_rows": ({"sheet", "rows"}, {"table"}),
+OPS = {"set": ({"sheet", "cell"}, {"value", "formula"}), "append_rows": ({"sheet", "rows"}, {"table", "after"}),
+       "update_rows": ({"sheet", "where", "values"}, {"table"}), "delete_rows": ({"sheet", "where"}, {"table"}),
        "add_column": ({"sheet", "name"}, {"table", "formula", "values"}),
        "replace_text": ({"find", "replace"}, {"sheet"}), "add_sheet": ({"name", "columns", "rows"}, set())}
 BEFORE_CALC = ("fileVersion", "fileSharing", "workbookPr", "workbookProtection", "bookViews", "sheets",
@@ -35,6 +37,7 @@ _REF = re.compile(r"\$?([A-Z]{1,3})\$?([1-9]\d{0,6})")
 _SHIFT = re.compile(r""""(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\[\]]*\]"""
                     r"|(?<![\w.$])(\$?)([A-Z]{1,3})(\$?)(\d{1,7})(?![\w.(!])")
 _AT = re.compile(r'"(?:[^"]|"")*"|([A-Za-z_][\w.]*)?\[@(?:\[([^\[\]]+)\]|([^\[\]]+))\]')
+_COLUMN = re.compile(r'"(?:[^"]|"")*"|\w+\[\[[^"]*?\]\]|(?<![\w.\[\]])\[([^\[\]@#]+)\]')
 _NEWER = re.compile(r'"(?:[^"]|"")*"|(?<![\w.])(IFS|SWITCH|TEXTJOIN|CONCAT|MAXIFS|MINIFS|XLOOKUP|XMATCH)(?=\()', re.I)
 
 
@@ -414,7 +417,14 @@ def _formula(sh: _Sheet, text, columns: list, table=None, at=None) -> str:
             return _ref(at[0], at[1] + columns.index(col))
         return "%s[[#This Row],[%s]]" % (table.name, re.sub(r"(['#@])", r"'\1", col))
 
+    def whole(m):
+        if m[1] is None or m[1] not in columns:
+            return m[0]
+        need(table, f"[{m[1]}] needs an Excel table; this sheet has none, so write the cells, such as $C$2:$C$9")
+        return f"{table.name}[{m[1]}]"
+
     out = _AT.sub(this_row, text.strip().removeprefix("="))
+    out = _COLUMN.sub(whole, out)
     out = _NEWER.sub(lambda m: "_xlfn." + m[1].upper() if m[1] else m[0], out)
     bare = re.sub(r'"[^"]*"', "", out)
     need("[@" not in bare, "write this-row references as [@Column] or [@[Column name]], one column each")
@@ -454,36 +464,94 @@ def _computed(sh: _Sheet, t: _Table, last: int) -> dict[int, str]:
     return out
 
 
-def _append_rows(book, sheet, rows, table=None):
-    sh = book.sheet(sheet)
-    need, t = book.need, _find_table(sh, table)
-    need(isinstance(rows, list) and rows, "'rows' must be a list with at least one row")
+TOTAL = re.compile(r"\s*(grand |sub-?)?totals?\b", re.I)
+
+
+def _area(sh: _Sheet, table) -> tuple[_Table | None, int, int, list, int]:
+    """(table, header row, first column, column names, last row before a table's total row)."""
+    t = _find_table(sh, table)
     if t:
-        need(not t.totals, f"table {t.name} has a total row, so rows can't be added below it")
-        below = [k for k in sh.cells if k[0] > t.r2 and t.c1 <= k[1] <= t.c2 and sh.used(*k)]
-        need(not below, f"{_ref(*min(below, default=(1, 1)))} below table {t.name} is in use")
-        c1, names, head = t.c1, t.columns, t.r1 + t.head - 1
-        last = max((r for r, c in sh.cells if head < r <= t.r2 and t.c1 <= c <= t.c2 and sh.used(r, c)
-                    and sh.formula(r, c) is None), default=head)
-        auto = _computed(sh, t, last)
+        return t, t.r1 + t.head - 1, t.c1, t.columns, t.r2 - t.totals
+    head, c1, end, c2 = _plain_range(sh)
+    return None, head, c1, [sh.value(head, c) for c in range(c1, c2 + 1)], end
+
+
+def _data_end(sh: _Sheet, t, head: int, c1: int, names: list, end: int) -> tuple[int, bool]:
+    """(last row with data, whether totals follow it)."""
+    cols = range(c1, c1 + len(names))
+    if t:
+        return max((r for r, c in sh.cells if head < r <= end and c in cols and sh.used(r, c)
+                    and sh.formula(r, c) is None), default=head), bool(t.totals)
+    filled = {}
+    for r, c in sh.cells:
+        if head < r and c in cols and sh.used(r, c):
+            filled.setdefault(r, []).append(c)
+    sums = [r for r in sorted(filled) if any(TOTAL.match(str(sh.value(r, c) or "")) for c in filled[r])]
+    if not sums:
+        return end, False
+    more = [r for r in filled if r > sums[0] and r not in sums and len(filled[r]) * 2 > len(names)]
+    sh.book.need(not more, f"'{sh.name}' has totals in between its rows, so say where the new ones go with 'after'")
+    return max((r for r in filled if r < sums[0]), default=head), True
+
+
+def _same(have, want) -> bool:
+    if isinstance(have, str) and isinstance(want, str):
+        return have.strip().lower() == want.strip().lower()
+    return have == want and isinstance(have, bool) == isinstance(want, bool)
+
+
+def _find_rows(sh: _Sheet, where, names: list, head: int, c1: int, last: int) -> list[int]:
+    """Data rows whose cells match every column in where, e.g. {"Status": "Cancelled"}."""
+    need = sh.book.need
+    need(isinstance(where, dict) and where, "needs column values to match, such as {\"Order\": \"A-102\"}")
+    for k in where:
+        need(k in names, f"no column '{k}'; columns are {', '.join(map(str, names))}")
+    hits = [r for r in range(head + 1, last + 1)
+            if all(_same(sh.value(r, c1 + names.index(k)), v) for k, v in where.items())]
+    if not hits:
+        k = next(iter(where))
+        seen = list(dict.fromkeys(str(sh.value(r, c1 + names.index(k))) for r in range(head + 1, last + 1)))
+        need(False, f"no row has {', '.join(f'{k} = {v}' for k, v in where.items())}; '{k}' holds {', '.join(seen[:12])}")
+    return hits
+
+
+def _append_rows(book, sheet, rows, table=None, after=None):
+    sh = book.sheet(sheet)
+    need = book.need
+    t, head, c1, names, end = _area(sh, table)
+    if after is None:
+        last, push = _data_end(sh, t, head, c1, names, end)
     else:
-        head, c1, last, c2 = _plain_range(sh)
-        names, auto = [sh.value(head, c) for c in range(c1, c2 + 1)], {}
-        need(not any(re.match(r"\s*(grand |sub)?total", str(sh.value(last, c)), re.I) for c in range(c1, c2 + 1)),
-             f"row {last} looks like a total row, so rows can't be added below it")
+        last, push = _find_rows(sh, after, names, head, c1, end)[-1], True
+    auto = _computed(sh, t, last) if t else _plain_computed(sh, c1, len(names), head, last)
+    need(isinstance(rows, list) and rows, "'rows' must be a list with at least one row")
     free = [c for c in range(c1, c1 + len(names)) if c not in auto]
-    for i, row in enumerate(rows):
-        r = last + 1 + i
+    filled = []
+    for i, row in enumerate(rows, 1):
         if isinstance(row, dict):
             bad = [k for k in row if k not in names]
-            need(not bad, f"row {i + 1}: no column '{bad and bad[0]}'; columns are {', '.join(map(str, names))}")
+            need(not bad, f"row {i}: no column '{bad and bad[0]}'; columns are {', '.join(map(str, names))}")
             given = {c1 + names.index(k): v for k, v in row.items()}
         else:
             need(isinstance(row, list) and len(row) <= len(names),
-                 f"row {i + 1} must be a list of up to {len(names)} values or an object keyed by column")
+                 f"row {i} must be a list of up to {len(names)} values or an object keyed by column")
             given = dict(zip(free if len(row) <= len(free) else range(c1, c1 + len(names)), row))
         for c in auto:
-            need(given.get(c) is None, f"row {i + 1}: column '{names[c - c1]}' is computed, so leave it out")
+            need(given.get(c) is None, f"row {i}: column '{names[c - c1]}' is computed, so leave it out")
+        filled.append(given)
+    room = end - last if t and after is None else 0  # empty rows already in the table
+    extra = max(0, len(rows) - room)
+    if extra:
+        at = last + room + 1
+        under = [k for k in sh.cells if k[0] >= at and (not t or t.c1 <= k[1] <= t.c2) and sh.used(*k)]
+        need(not t or push or not under,
+             f"{_ref(*min(under, default=(1, 1)))} below table {t and t.name} is in use")
+        side = [x.name for x in sh.tables if x is not t and x.r1 < at <= x.r2]
+        need(not side or not push, f"table {side and side[0]} sits beside these rows, so rows can't go in between")
+        sheet_rows.move_rows(book, sh, at, extra, push, head)
+        auto = {c: _shift(sh.formula(last, c), 1) if sh.formula(last, c) else f for c, f in auto.items()}
+    for i, given in enumerate(filled):
+        r = last + 1 + i
         for c in range(c1, c1 + len(names)):
             style = sh.style(r - 1, c) if r - 1 > head else None
             v = given.get(c)
@@ -493,12 +561,55 @@ def _append_rows(book, sheet, rows, table=None):
                 sh.put(r, c, _formula(sh, v, names, t, (r, c1)), style, formula=True)
             elif v is not None or style:
                 sh.put(r, c, v, style)
+        for k in ("ht", "customHeight"):
+            if r - 1 > head and r - 1 in sh.rows and sh.rows[r - 1].get("customHeight") and sh.rows[r - 1].get(k):
+                sh.rows[r].set(k, sh.rows[r - 1].get(k))
     end = last + len(rows)
-    if t and end > t.r2:
+    if t and end > t.r2 - t.totals:
         book.touch(t.part)
-        t.grow(rows=end - t.r2)
+        t.grow(rows=end - t.r2 + t.totals)
     return f"{sheet}: {len(rows)} rows added at {_ref(last + 1, c1, end, c1 + len(names) - 1)}" + \
         (f" in table {t.name}" if t else "")
+
+
+def _plain_computed(sh: _Sheet, c1: int, count: int, head: int, last: int) -> dict[int, str]:
+    """As _computed, for a sheet without a table: columns where the last row repeats a neighbour's formula."""
+    out = {}
+    for c in range(c1, c1 + count):
+        f, up, down = sh.formula(last, c), sh.formula(last - 1, c) if last - 1 > head else None, sh.formula(last + 1, c)
+        if f and (up and f == _shift(up, 1) or down and down == _shift(f, 1)):
+            out[c] = _shift(f, 1)
+    return out
+
+
+def _update_rows(book, sheet, where, values, table=None):
+    sh = book.sheet(sheet)
+    t, head, c1, names, last = _area(sh, table)
+    book.need(isinstance(values, dict) and values, "'values' must be columns and their new values")
+    for k in values:
+        book.need(k in names, f"no column '{k}'; columns are {', '.join(map(str, names))}")
+    hits = _find_rows(sh, where, names, head, c1, last)
+    for r in hits:
+        for k, v in values.items():
+            key = "formula" if _is_formula(v) else "value"
+            _set(book, sheet, _ref(r, c1 + names.index(k)), **{key: v})
+    return f"{sheet}: {', '.join(values)} changed in {len(hits)} rows ({_list(hits)})"
+
+
+def _delete_rows(book, sheet, where, table=None):
+    sh = book.sheet(sheet)
+    t, head, c1, names, last = _area(sh, table)
+    hits = _find_rows(sh, where, names, head, c1, last)
+    book.need(len(hits) < last - head, "that would take out every row; a table keeps at least one")
+    side = [x.name for x in sh.tables if x is not t and x.r1 <= hits[-1] and x.r2 >= hits[0]]
+    book.need(not side, f"table {side and side[0]} sits beside these rows, so they can't go")
+    for r in reversed(hits):
+        sheet_rows.move_rows(book, sh, r, -1)
+    return f"{sheet}: {len(hits)} rows taken out (they were {_list(hits)})"
+
+
+def _list(rows: list[int]) -> str:
+    return "row " + ", ".join(map(str, rows[:20])) + (f" and {len(rows) - 20} more" if len(rows) > 20 else "")
 
 
 def _add_column(book, sheet, name, table=None, **kw):
@@ -620,7 +731,7 @@ def _add_sheet(book, name, columns, rows):
     return f"sheet '{name}' added with {len(rows)} rows"
 
 
-RUN = {"set": _set, "append_rows": _append_rows, "add_column": _add_column, "replace_text": _replace_text,
+RUN = {"set": _set, "append_rows": _append_rows, "update_rows": _update_rows, "delete_rows": _delete_rows, "add_column": _add_column, "replace_text": _replace_text,
        "add_sheet": _add_sheet}
 
 
@@ -683,12 +794,13 @@ def _backup(path: Path, root) -> Path:
 # ---------- public ----------
 
 def read(path, root=None, sheet=None, max_rows=50) -> dict:
-    """What a workbook holds: each sheet's size, tables and first rows (from the top left of its size)."""
+    """What a workbook holds: each sheet's size, tables and first rows, keyed by row number and starting at the first
+    column of its size."""
     book = _Book(safe(path, root))
     book.need(sheet is None or sheet in book.sheets, f"no sheet '{sheet}'; sheets are {', '.join(book.sheets)}")
     out = []
     for name in [sheet] if sheet is not None else book.sheets:
-        info = {"name": name, "size": "", "tables": [], "rows": []}
+        info = {"name": name, "size": "", "tables": [], "rows": {}}
         out.append(info)
         if not book.sheets[name].startswith("xl/worksheets/"):
             continue
@@ -697,9 +809,26 @@ def read(path, root=None, sheet=None, max_rows=50) -> dict:
         box = sh.extent()
         if box:
             info["size"] = _ref(*box)
-            info["rows"] = [[_shown(sh, r, c) for c in range(box[1], box[3] + 1)]
-                            for r in range(box[0], min(box[2], box[0] + max_rows - 1) + 1)]
+            info["rows"] = {r: [_shown(sh, r, c) for c in range(box[1], box[3] + 1)]
+                            for r in range(box[0], min(box[2], box[0] + max_rows - 1) + 1)}
     return {"sheets": out, "has": [k for k, pat in HOLDS.items() if any(re.match(pat, p) for p in book.parts)]}
+
+
+def to_csv(path, root=None) -> list[str]:
+    """Write every sheet's values (formula results, dates as YYYY-MM-DD) to <stem>.<sheet>.csv beside the workbook."""
+    src = safe(path, root)
+    book, out = _Book(src), []
+    base = Path(root).resolve() if root is not None else src.parent
+    for name, part in book.sheets.items():
+        sh = book.sheet(name) if part.startswith("xl/worksheets/") else None
+        box = sh.extent() if sh else None
+        if not box:
+            continue
+        p = src.with_name(f"{src.stem}.{re.sub(r'[^\w -]', '_', name)}.csv")
+        with p.open("w", newline="", encoding="utf-8") as fh:
+            csv.writer(fh).writerows([sh.value(r, c) for c in range(box[1], box[3] + 1)] for r in range(box[0], box[2] + 1))
+        out.append(str(p.relative_to(base)))
+    return out
 
 
 def _shown(sh: _Sheet, r, c):
@@ -735,3 +864,6 @@ def edit(path, ops, out_path=None, root=None) -> dict:
     finally:
         Path(tmp).unlink(missing_ok=True)
     return out
+
+
+from . import sheet_rows  # noqa: E402  (last, because it uses the names above)

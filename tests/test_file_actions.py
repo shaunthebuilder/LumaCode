@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from urllib.parse import quote
 
 from lumacode import daemon as dmod
+from lumacode.office import deck as office_deck
 from tests.test_preview import H, call, daemon_with
 
 APPS = {"default": {"name": "Keynote", "path": "/Applications/Keynote.app"},
@@ -43,13 +44,13 @@ def test_render(tmp_path, monkeypatch):
     assert post(d, "/sessions/s1/render", {"path": "../secret.txt"})[0] == 400
     png = proj / ".luma/render/deck/slide-01.png"
     seen = []
-    monkeypatch.setattr(dmod.office_deck, "render", lambda p, root=None, **k: seen.append(p) or {"pdf": "x", "pngs": [str(png)]})
+    monkeypatch.setattr(office_deck, "render", lambda p, root=None, **k: seen.append(p) or {"pdf": "x", "pngs": [str(png)]})
     st, j = post(d, "/sessions/s1/render", {"path": "sub dir/a b.pptx"})
     assert st == 200 and j == {"ok": True, "kind": "pptx", "pngs": [str(png)]} and len(seen) == 1
 
     def boom(*a, **k):
         raise ValueError("soffice not found")
-    monkeypatch.setattr(dmod.office_deck, "render", boom)
+    monkeypatch.setattr(office_deck, "render", boom)
     assert post(d, "/sessions/s1/render", {"path": "sub dir/a b.pptx"}) == (200, {"ok": False, "error": "soffice not found"})
 
 

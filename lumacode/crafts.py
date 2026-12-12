@@ -8,13 +8,14 @@ from pathlib import Path
 
 from lumacode import config, skills
 
-ORDER = ("deck", "doc", "study", "email", "game", "webapp", "macapp", "research")
+ORDER = ("deck", "doc", "sheet", "study", "email", "game", "webapp", "macapp", "research")
 MAX_PER_PROMPT = 2
 VOICE_CRAFTS = {"deck", "doc", "email"}
 
 _WORDS = {
     "deck": r"pptx|decks?|slides?|presentations?|pitch",
     "doc": r"docx|word document|memo|reports?|proposals?|letter|policy",
+    "sheet": r"xlsx?|excel|spreadsheets?|workbooks?|trackers?|gantt|pivot",
     "email": r"emails?|e-mails?|reply to|draft a reply|thread\.txt",
     "study": r"study page|quiz|revision|worksheet|exam prep|teach me|grade \d+",
     "game": r"games?|arcade|shooter|platformer|gameplay",
@@ -23,7 +24,7 @@ _WORDS = {
     "research": r"research|cite|sources|latest|what changed",
 }
 PATTERNS = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in _WORDS.items()}
-EXT = {".pptx": "deck", ".docx": "doc", ".eml": "email", ".html": "webapp", ".swift": "macapp"}
+EXT = {".pptx": "deck", ".docx": "doc", ".xlsx": "sheet", ".xlsm": "sheet", ".xls": "sheet", ".csv": "sheet", ".eml": "email", ".html": "webapp", ".swift": "macapp"}
 
 
 def detect(text: str, attachments=()) -> list[str]:

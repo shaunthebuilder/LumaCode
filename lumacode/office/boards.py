@@ -56,16 +56,17 @@ def roadmap(cv, spec, x, y, w, h):
     pw, head = (w - lw) / len(periods), 0.28 + 0.22 * s
     ps = min(one_line(p, pw - 0.06, 12, hi) for p in periods)
     now = _period(spec["now"], periods, "") if spec.get("now") is not None else None
+    space = gap(s) * 0.5
+    track = min(0.9 * max(s, 0.6), (h - head - space * len(lanes)) / sum(counts))
+    rest = h - head - sum(counts) * track - space * len(lanes)
+    space += min(0.45, max(0, rest) / len(lanes))
     if now is not None:
-        cv.box(x + lw + now * pw, y, pw, h, fill="tint_neutral", radius=R, name="figure now")
+        cv.box(x + lw + now * pw, y, pw, head + sum(counts) * track + space * len(lanes), fill="tint_neutral", radius=R,
+               name="figure now")
     for i, p in enumerate(periods):
         cv.text(x + lw + i * pw, y, pw, head, p, lo=ps, hi=ps, bold=True, align="c", anchor="m",
                 color="accent" if i == now else "soft")
-    space = gap(s) * 0.5
-    track = min(0.72 * max(s, 0.6), (h - head - space * len(lanes)) / sum(counts))
-    rest = h - head - sum(counts) * track - space * len(lanes)
-    space += min(0.3, max(0, rest) / len(lanes))
-    bar_h, top = track * 0.84, y + head
+    bar_h, top = min(track * 0.84, 0.62 * max(s, 0.6)), y + head
     def wide(a, z):
         return (z - a + 1) * pw - 0.08
     every = [(b, a, z) for _, bars in lanes for b, a, z, _ in bars]

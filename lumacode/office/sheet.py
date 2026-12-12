@@ -5,8 +5,8 @@ build() writes the workbook twice: LibreOffice works out the formulas of the fir
 those results, so previews and phones show real numbers. Excel still calculates everything again when it opens the file.
 
 Spec: {"title", "theme"?, "author"?, "currency"?, "sheets": [{"name", "type", ...}]}
-  table: {"title"?, "source"?, "columns": [{"name", "format"?, "formula"?: "=[@Revenue]-[@Cost]", "total"?, "rule"?}],
-          "rows": [[...]] or "csv": project path}. Rows carry the non-formula columns only, in order.
+  table: {"title"?, "source"?, "columns": [{"name", "format"?, "formula"?: "=[@Revenue]-[@Cost]", "total"?, "rule"?,
+          "source"? (its CSV header, when different)}], "rows": [[...]] or "csv": project path}. Rows carry the non-formula columns only, in order.
   notes: {"blocks": [{"heading"?, "text"?, "items"?: [str]}]}"""
 from __future__ import annotations
 
@@ -123,21 +123,22 @@ def _check_table(spec: dict, s: dict, where: str, root) -> None:
         _need(not re.search(r"[\[\]#'@\n]", n), at, f"'{n}' may not contain [ ] # ' @ or a line break")
         _need(n.lower() not in [str(x).lower() for x in names[:i]], at, f"'{n}' is used twice")
     for c in cols:
-        _check_column(c, names, f"{where}, column '{c['name']}'")
+        _check_column(c, f"{where}, column '{c['name']}'")
+        if "formula" in c:
+            sheet_views._formula(c["formula"], spec, f"{where}, column '{c['name']}', formula", s["name"])
     _need(any("formula" not in c for c in cols), f"{where}, columns", "need at least one column without a formula")
     _need(("rows" in s) != ("csv" in s), f"{where}, rows", "give either rows or csv")
     _rows(s, where, root)
 
 
-def _check_column(c: dict, names: list[str], where: str) -> None:
+def _check_column(c: dict, where: str) -> None:
     kind = c.get("format", "text")
     _need(kind in FORMATS, f"{where}, format", f"must be one of {', '.join(FORMATS)}")
+    _need(isinstance(c.get("source", ""), str), f"{where}, source", "must be a CSV header")
     if "formula" in c:
         f = c["formula"]
         _need(isinstance(f, str) and f.startswith("=") and len(f) > 1, f"{where}, formula", "must start with =")
-        for a, b in THIS_ROW.findall(f):
-            _need((a or b) in names, f"{where}, formula", f"no column '{a or b}'; there is {', '.join(names)}")
-            _need((a or b) != c["name"], f"{where}, formula", "refers to itself")
+        _need(c["name"] not in [a or b for a, b in THIS_ROW.findall(f)], f"{where}, formula", "refers to itself")
     if c.get("total") is not None:
         ok = tuple(TOTALS) if kind in NUMERIC else ("count", "min", "max") if kind == "date" else ("count",)
         _need(c["total"] in ok, f"{where}, total", f"must be one of {', '.join(ok)} for a {kind} column")
@@ -197,7 +198,8 @@ def _value(v, c: dict, where: str):
 
 
 def _csv(path: str, inputs: list[dict], where: str, root) -> list[list]:
-    """CSV rows in spec column order, numbers parsed."""
+    """CSV rows in spec column order, numbers parsed. A column reads the header of its name, or of its "source"; other
+    CSV columns are left out."""
     p = safe(path, root)
     _need(p.is_file(), where, f"not found: {path}")
     try:
@@ -205,11 +207,12 @@ def _csv(path: str, inputs: list[dict], where: str, root) -> list[list]:
             lines = [r for r in csv.reader(fh) if any(x.strip() for x in r)]
     except UnicodeDecodeError:
         raise ValueError(f"{where}: {path} is not UTF-8 text") from None
-    head, names = [h.strip() for h in lines[0]] if lines else [], [c["name"] for c in inputs]
-    _need(sorted(head) == sorted(names), where, f"header is {', '.join(head)}; the columns are {', '.join(names)}")
+    head, names = [h.strip() for h in lines[0]] if lines else [], [c.get("source", c["name"]) for c in inputs]
+    missing = [n for n in names if n not in head]
+    _need(not missing, where, f"has no column {', '.join(map(repr, missing))}; its header is {', '.join(head)}")
     for i, r in enumerate(lines[1:], 1):
         _need(len(r) == len(head), f"{where} row {i}", f"has {len(r)} values, not {len(head)}")
-    return [[_parse(r[head.index(c["name"])].strip(), c) for c in inputs] for r in lines[1:]]
+    return [[_parse(r[head.index(n)].strip(), c) for n, c in zip(names, inputs)] for r in lines[1:]]
 
 
 def _parse(v: str, c: dict):
@@ -289,8 +292,7 @@ def _table(book: Book, ws, s: dict) -> None:
     heads = [book.fmt(bold=True, font_color="on_dark", bg_color="dark", text_wrap=True,
                       indent=2 if _align(c)["align"] == "right" else 1,
                       **_align(c)) for c in cols]
-    formulas = [THIS_ROW.sub(lambda m: f"{t['table']}[[#This Row],[{m[1] or m[2]}]]", c.get("formula", ""))
-                for c in cols]
+    formulas = [sheet_views._formula(c.get("formula", ""), book.spec, "", s["name"]) for c in cols]
     specs = []
     for c, h, f in zip(cols, heads, formulas):
         specs.append({"header": c["name"], "header_format": h, **({"formula": f} if f else {}),

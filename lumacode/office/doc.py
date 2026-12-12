@@ -36,7 +36,7 @@ THEMES = tuple(k for k in theme.THEMES if k != "ink")  # ink is for dark pages, 
 PAGES = {"A4": (Cm(21.0), Cm(29.7)), "Letter": (Inches(8.5), Inches(11))}
 MARGIN = Cm(2.54)
 COVERS = ("band", "page", "none")
-TINTS = {"info": ("tint_info", "info"), "positive": ("tint_positive", "positive"), "gold": ("tint_gold", "gold"),
+TINTS = {"info": ("tint_info", "info"), "accent": ("tint_info", "info"), "positive": ("tint_positive", "positive"), "gold": ("tint_gold", "gold"),
          "negative": ("tint_negative", "negative"), "neutral": ("tint_neutral", "soft")}  # tone -> fill, strong
 TONES = {"info": "info", "note": "neutral", "success": "positive", "warn": "gold", "warning": "gold",
          "risk": "negative"}  # callout tone -> TINTS
