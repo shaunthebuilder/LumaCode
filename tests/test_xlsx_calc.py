@@ -21,3 +21,19 @@ def test_recalc_fills_in_results_and_keeps_errors(tmp_path):
     assert got["Summary", "A2"]["error"] and got["Summary", "A2"]["value"] == "#DIV/0!"
     assert got["Summary", "A3"] == {"value": "plain & <text>", "formula": None, "error": False}
     assert got["My data", "B4"]["value"] == 30
+
+
+def test_odd_but_legal_cells_read_as_empty(tmp_path):
+    """Some writers leave an empty <v/> or a text cell with no text."""
+    import zipfile
+    from lumacode.office import sheet_edit
+    a, b = tmp_path / "a.xlsx", tmp_path / "b.xlsx"
+    wb = xlsxwriter.Workbook(a)
+    wb.add_worksheet("S").write_row(0, 0, [1, 2, 3])
+    wb.close()
+    with zipfile.ZipFile(a) as z, zipfile.ZipFile(b, "w") as o:
+        for n in z.namelist():
+            o.writestr(n, z.read(n).replace(b'<c r="B1"><v>2</v></c>', b'<c r="B1"><v></v></c>')
+                       .replace(b'<c r="C1"><v>3</v></c>', b'<c r="C1" t="inlineStr"></c>'))
+    assert xlsx_calc.cells(b)["S", "A1"]["value"] == 1 and ("S", "B1") not in xlsx_calc.cells(b)
+    assert sheet_edit.read("b.xlsx", str(tmp_path))["sheets"][0]["rows"][0][0] == 1

@@ -51,6 +51,8 @@ def cells(path: str | Path) -> dict[tuple[str, str], dict]:
                 continue  # chart sheets hold no cells
             for c in xml(z.read(part)).iterfind("m:sheetData/m:row/m:c", NS):
                 v, f, kind = c.findtext("m:v", namespaces=NS), c.find("m:f", NS), c.get("t", "n")
+                if v == "" and kind != "str":
+                    v = None  # an empty <v/> is an empty cell
                 if kind == "s" and v is not None:
                     v = shared[int(v)]
                 elif kind == "inlineStr":
