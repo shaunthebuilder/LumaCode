@@ -141,7 +141,8 @@ function sessionRow(s) {
   del.setAttribute("aria-label", `Delete ${displayTitle(s)}`); del.title = "Delete";
   del.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   del.addEventListener("click", (e) => { e.stopPropagation(); deleteSession(s); });
-  wrap.append(b, del);
+  const kind = kindIcon(s.kind); kind.classList.add("row-kind"); kind.setAttribute("aria-hidden", "true");
+  wrap.append(b, del, kind);
   return wrap;
 }
 
@@ -297,7 +298,7 @@ function setHomeKind(k) {
 }
 function syncKindLabel() {
   const k = home.kind, g = k ? "" : guessKind($("h-input").value);
-  $("h-kind-ic").innerHTML = kindGlyph(k || g);
+  $("h-kind-ic").innerHTML = kindGlyph(k || g); $("h-kind-ic").className = "kind-ic " + (k || g);
   $("h-kind-label").textContent = k ? KIND_INFO[k][0] : g ? `Auto · ${KIND_INFO[g][0]}` : "Auto";
   $("h-kind-btn").setAttribute("aria-label", `Kind of task: ${$("h-kind-label").textContent}. Change`);
 }
@@ -307,7 +308,7 @@ function kindMenu(open) {
   m.replaceChildren(...Object.entries(KIND_INFO).map(([k, [label, desc]]) => {
     const x = el("button", "pop-item"); x.type = "button"; x.setAttribute("role", "menuitemradio");
     x.setAttribute("aria-checked", String(k === home.kind)); x.tabIndex = -1;
-    const ic = el("span", "kind-ic"); ic.innerHTML = kindGlyph(k);
+    const ic = el("span", "kind-ic " + k); ic.innerHTML = kindGlyph(k);
     const txt = el("span", "pi-text"); txt.append(el("span", "pi-label", label), el("span", "pi-sub", desc));
     x.append(ic, txt, el("span", "pi-check", k === home.kind ? "✓" : ""));
     x.addEventListener("click", () => { setHomeKind(k); kindMenu(false); $("h-input").focus(); });
@@ -318,8 +319,19 @@ function kindMenu(open) {
 // True when the click started inside an element with this class. Uses the path at dispatch time, because a
 // menu item can replace itself (New project turns into a name field) before the document sees the click.
 const inside = (e, cls) => e.composedPath().some((n) => n.classList?.contains(cls));
+// Keeps a home menu inside the window: upward when there is more room there, never taller than that room, nudged in from the right edge.
+function popPlace(m, anchor) {
+  if (m.closest("#composer")) return;  // the chat's menus always open upward (app.css)
+  m.classList.remove("flip"); m.style.maxHeight = m.style.transform = "";
+  const a = anchor.getBoundingClientRect(), below = innerHeight - a.bottom - 16, above = a.top - 16;
+  const up = m.offsetHeight > below && above > below;
+  m.classList.toggle("flip", up);
+  m.style.maxHeight = Math.min(360, Math.max(120, up ? above : below)) + "px";
+  const over = m.getBoundingClientRect().right - (innerWidth - 12);
+  if (over > 0) m.style.transform = `translateX(${-over}px)`;
+}
 function popOpen(m, b) {
-  m.hidden = false; b.setAttribute("aria-expanded", "true");
+  m.hidden = false; b.setAttribute("aria-expanded", "true"); popPlace(m, b);
   (m.querySelector('[aria-checked="true"]') || m.querySelector(".pop-item"))?.focus();
 }
 function popKeys(m, b, close) {
@@ -337,12 +349,7 @@ function syncHome() {
   document.querySelector(".main").classList.toggle("at-home", on);
   if (on) renderHome();
 }
-function greeting() {
-  const h = new Date().getHours();
-  return h < 5 ? "Working late" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
-}
 function renderHome() {
-  $("greeting").textContent = greeting();
   const n = state.pending.size;
   $("home-approvals").hidden = !n;
   $("home-approvals").textContent = `${n} approval${n === 1 ? "" : "s"} waiting for you. Review`;
@@ -356,7 +363,7 @@ function renderHomeChips() {
   const box = $("h-chips"); box.replaceChildren(); box.hidden = !att.pending.length;
   for (const f of att.pending) {
     const c = el("span", "chip");
-    c.append(el("span", "chip-ic", fileIcon(f.name)), el("span", "chip-name", midTrunc(f.name || "pasted.png", 28)), el("span", "chip-meta muted", fmtSize(f.size)));
+    c.append(fileIcon(f.name), el("span", "chip-name", midTrunc(f.name || "pasted.png", 28)), el("span", "chip-meta muted", fmtSize(f.size)));
     const x = el("button", "chip-x", "×"); x.type = "button"; x.setAttribute("aria-label", "Remove " + f.name);
     x.addEventListener("click", () => { att.pending = att.pending.filter((y) => y !== f); renderHomeChips(); });
     c.append(x); box.append(c);
@@ -369,7 +376,8 @@ function bootHome() {
   $("h-input").addEventListener("input", () => { if (!home.kind) syncKindLabel(); });
   $("h-attach").addEventListener("click", () => $("file-input").click());
   $("h-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); startFromHome(); }
+    // Enter starts, as in the chat; keyCode 229 is an input method (Hindi, Japanese...) still composing a word
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); if (!$("h-start").disabled) startFromHome(); }
   });
   $("h-input").addEventListener("paste", (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); addFiles(f); } });
   $("home-form").addEventListener("submit", (e) => { e.preventDefault(); startFromHome(); });
@@ -445,6 +453,8 @@ function projectNames(dirs) {
 function syncDirLabel() {
   const v = $("h-dir").value.trim(), lab = $("h-dir-label"), b = $("h-dir-btn");
   lab.textContent = v ? basename(v) : "New project";
+  const n = v ? basename(v) : "";  // a long name would have to be cut here; the button below shows it whole
+  $("greeting").textContent = n && n.length <= 30 ? `What should we make in ${n}?` : "What should we make?";
   b.title = v ? tildify(v) : "A new project folder is made from your first words";
   b.setAttribute("aria-label", v ? `Project folder: ${tildify(v)}. Change` : "Project folder: new project. Change");
 }
@@ -503,7 +513,7 @@ function newProjectForm() {
     catch (err) { msg.textContent = String(err.message || err); msg.hidden = false; go.disabled = false; }
   });
   f.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); folderMenu(false); b.focus(); } });
-  m.replaceChildren(f); m.hidden = false; b.setAttribute("aria-expanded", "true"); i.focus();
+  m.replaceChildren(f); m.hidden = false; b.setAttribute("aria-expanded", "true"); popPlace(m, b); i.focus();
 }
 function editFolder() {
   const i = $("h-dir"); $("h-dir-btn").hidden = true; i.hidden = false;
@@ -563,6 +573,7 @@ function skillMenu(ta) {
       return x;
     }));
     if (!st.items.length) m.append(el("div", "pop-empty", state.skills ? "No skill matches" : "Loading skills…"));
+    popPlace(m, wrap);
     ta.setAttribute("aria-activedescendant", `${ta.id}-sk-${st.sel}`);
     m.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   };
@@ -676,6 +687,7 @@ function setRun(p, k, on, by = "click") {
     $(p + "-loopf").hidden = !on;
     if (on && !was) setLoopMin(p, LOOP_START);
   }
+  if (p === "h") $("h-goal-note").hidden = !runOn(p, "goal") || loopOn(p);  // a loop's own note covers both
   syncLoopTime(p);
 }
 const setLoop = (p, on) => setRun(p, "loop", on);
@@ -709,14 +721,13 @@ function runLeft(r) {
   return s <= 60 ? "wrapping up" : fmtMin(s / 60) + " left";
 }
 function runLine(r) {
-  const met = r.checks.filter((c) => c.met).length, seen = r.checks.some((c) => c.met != null);
-  return [runName(r), `pass ${r.pass}`, RUN_PHASE[r.phase], runLeft(r), seen && `${met} of ${r.checks.length} checks met`].filter(Boolean).join(" \u00b7 ");
+  return [runName(r), `pass ${r.pass}`, RUN_PHASE[r.phase], runLeft(r)].filter(Boolean).join(" \u00b7 ");
 }
 const runAct = (body) => api("POST", `/sessions/${state.current.id}/run`, body);
 function renderRun() {
   const bar = $("run-bar"), v = state.view, r = state.current && v?.run, live = runLive(r);
   const over = r && !live && r.status !== "done" && !v.sinceRun;  // cut off, stopped or stuck, and nothing said since
-  bar.hidden = !r || !(live || over) || !!state.panel;
+  bar.hidden = !r || !(live || over) || !!state.panel; bar.classList.toggle("over", !!over);
   if (bar.hidden) { bar.replaceChildren(); bar.dataset.sig = ""; return; }
   const sig = JSON.stringify([r.id, r.status, r.checks]);
   if (bar.dataset.sig !== sig) {
@@ -729,8 +740,9 @@ function renderRun() {
       li.append(m, el("span", "sr-only", c.met ? "Met: " : "Not yet: "), document.createTextNode(c.text)); list.append(li);
     }
     if (r.checks.length) {
-      const t = el("button", "lf-link", open ? "Hide checklist" : "Checklist"); t.type = "button"; t.setAttribute("aria-expanded", String(open)); t.setAttribute("aria-controls", "run-checks");
-      t.addEventListener("click", () => { list.hidden = !list.hidden; t.setAttribute("aria-expanded", String(!list.hidden)); t.textContent = list.hidden ? "Checklist" : "Hide checklist"; });
+      const t = el("button", "btn quiet rb-count", r.checks.some((c) => c.met != null) ? `${r.checks.filter((c) => c.met).length} of ${r.checks.length} checks met` : "Checklist");
+      t.type = "button"; t.title = "Show or hide the checklist"; t.setAttribute("aria-expanded", String(open)); t.setAttribute("aria-controls", "run-checks");
+      t.addEventListener("click", () => { list.hidden = !list.hidden; t.setAttribute("aria-expanded", String(!list.hidden)); });
       row.append(t);
     }
     if (live) {
@@ -753,7 +765,7 @@ function passLine(ev) {
   return d;
 }
 function runEndCard(ev) {
-  const c = el("div", "msg run-end"), word = { done: ev.open?.length ? "Ended" : "Finished", stuck: "Stopped", stopped: "Stopped", failed: "Stopped", interrupted: "Paused" }[ev.status] || "Finished";
+  const c = el("div", "msg run-end" + (ev.status === "done" && !ev.open?.length ? " done" : "")), word = { done: ev.open?.length ? "Ended" : "Finished", stuck: "Stopped", stopped: "Stopped", failed: "Stopped", interrupted: "Paused" }[ev.status] || "Finished";
   c.append(el("div", "re-head", `${word} after ${fmtMin(ev.minutes)} and ${ev.passes} ${ev.passes === 1 ? "pass" : "passes"}`), el("div", "", ev.why));
   const list = (label, items) => { if (!items?.length) return; c.append(el("div", "re-label", label)); const ul = el("ul"); ul.append(...items.map((t) => el("li", "", t))); c.append(ul); };
   list("Improved along the way", ev.improved); list("Still open", ev.open);
@@ -799,12 +811,12 @@ function fuzzy(q, text) {
 }
 function palActions() {
   return [
-    { label: "New session", hint: "Home", run: goHome },
+    { label: "New task", hint: "\u2318N", run: goHome },
     { label: "Start a loop", hint: "Work for a set time", run: () => { goHome(); setLoop("h", true); $("h-input").focus(); } },
-    { label: "Open approvals", hint: "Inbox", run: () => showPanel("inbox") },
-    { label: "Open settings", hint: "Settings", run: () => showPanel("settings") },
-    { label: "Toggle preview", hint: "Pane", run: () => setPreviewOpen($("preview").hidden) },
-    { label: "Toggle theme", hint: isDark() ? "To light" : "To dark", run: () => setTheme(isDark() ? "light" : "dark") },
+    { label: "Open approvals", hint: state.pending.size ? `${state.pending.size} waiting` : "", run: () => showPanel("inbox") },
+    { label: "Open settings", hint: "", run: () => showPanel("settings") },
+    { label: "Show or hide the preview", hint: "", run: () => setPreviewOpen($("preview").hidden) },
+    { label: isDark() ? "Switch to the light theme" : "Switch to the dark theme", hint: "", run: () => setTheme(isDark() ? "light" : "dark") },
   ];
 }
 function renderPalette() {
@@ -844,11 +856,10 @@ function bootPalette() {
 function syncComposer() {
   const s = state.current;
   if (!s) return;
-  const deck = pv.items.some((x) => /\.pptx$/i.test(x.path || x));
-  const doc = pv.items.some((x) => /\.docx$/i.test(x.path || x));
-  $("input").placeholder = s.kind === "write" && deck ? "Ask for changes to the deck..." : s.kind === "write" && doc ? "Ask for changes to the document..."
-    : s.kind === "build" ? "Ask for a change or a fix..." : s.kind === "research" ? "Ask a follow-up question..." : "Reply to LumaCode...";
-  $("c-kind").textContent = s.kind ? s.kind.charAt(0).toUpperCase() + s.kind.slice(1) : "Kind not set";
+  const has = (re) => pv.items.some((x) => re.test(x.path || x));
+  $("input").placeholder = state.running ? "Add something while it works, or press Esc to stop"
+    : s.kind === "write" && has(/\.pptx$/i) ? "Ask for changes to the deck" : s.kind === "write" && has(/\.docx$/i) ? "Ask for changes to the document"
+    : s.kind === "build" ? "Ask for a change or a fix" : s.kind === "research" ? "Ask a follow-up question" : "Reply to LumaCode";
   syncModelLabel("c");
 }
 
@@ -881,7 +892,7 @@ function pickCur(p) {
 }
 function syncModelLabel(p) {
   const { model, effort } = pickCur(p), eff = EFFORT_INFO[effort]?.[0] || effort;
-  $(p + "-model-label").textContent = `${modelName(model)} · ${eff}`;
+  $(p + "-model-label").replaceChildren(modelName(model), " ", el("span", "effort", eff));
   $(p + "-model-btn").setAttribute("aria-label", `Model ${modelName(model)}, effort ${eff}. Change`);
 }
 async function setModelPref(p, patch) {
@@ -970,24 +981,21 @@ function setModelDot(m) {
 // ---- header, gauge, plan ----------------------------------------------------
 function renderHeader() {
   const s = state.current;
-  $("s-title").textContent = s ? displayTitle(s) : "No session selected";
-  $("s-dir").textContent = s ? tildify(s.dir) : "";
+  $("s-title").textContent = s ? displayTitle(s) : "";
+  $("s-dir").textContent = s ? [tildify(s.dir), KIND_INFO[s.kind]?.[0]].filter(Boolean).join(", ") : "";
   $("end-btn").hidden = !s || s.status === "ended";
   $("s-dir").title = s ? s.dir : "";
-  $("s-kind").hidden = !s || !s.kind;
-  $("s-kind").textContent = s?.kind || "";
 }
 
 function setGauge(tokens) {
   $("gauge").hidden = !tokens;
-  if (!tokens) { $("c-gauge").textContent = ""; return; }
+  if (!tokens) return;
   const pct = Math.min(100, (tokens / CONTEXT_MAX) * 100);
   const f = $("gauge-fill");
   f.style.width = pct + "%";
   f.className = "gauge-fill" + (pct > 85 ? " full" : pct > 60 ? " warn" : "");
-  $("gauge-text").textContent = `${fmtNum(tokens)} / ${fmtNum(CONTEXT_MAX)}`;
-  $("c-gauge").textContent = `${pct.toFixed(0)}% of context used`;
-  $("gauge").title = `Context used: ${pct.toFixed(0)}%`;
+  $("gauge-text").textContent = `${pct.toFixed(0)}% of context used`;
+  $("gauge").title = `${fmtNum(tokens)} of ${fmtNum(CONTEXT_MAX)} tokens`;
 }
 
 function setPlan(entries) {
@@ -1001,11 +1009,10 @@ function setPlan(entries) {
     const st = e.status || "pending";
     if (st === "completed") done++;
     const li = el("li", st);
-    const mark = st === "completed" ? "☑" : st === "in_progress" ? "▶" : "☐";
-    li.textContent = `${mark} ${e.content || ""}`;
+    li.append(el("span", "sr-only", st === "completed" ? "Done: " : st === "in_progress" ? "Now: " : "To do: "), el("span", "", e.content || ""));
     ul.append(li);
   }
-  $("plan-count").textContent = `${done}/${entries.length}`;
+  $("plan-count").textContent = `${done} of ${entries.length} done`;
 }
 
 // ---- transcript -------------------------------------------------------------
@@ -1179,7 +1186,7 @@ function toolLabel(u) {
   if (/write/.test(name)) return `Wrote ${p}`;
   if (/edit|replace/.test(name) || kind === "edit") return `Edited ${p}`;
   if (/read/.test(name) || kind === "read") return p ? `Read ${p}` : "Read files";
-  if (ri.command || /shell|bash|exec/.test(name) || kind === "execute") return "Ran `" + short(ri.command || "", 80) + "`";
+  if (ri.command || /shell|bash|exec/.test(name) || kind === "execute") return `Ran ${short(ri.command || "a command", 80)}`;
   if (/grep|glob|search|find|list|ls/.test(name) || kind === "search") return `Searched for ${short(ri.pattern || ri.query || p || "files", 60)}`;
   if (/fetch|web/.test(name) || kind === "fetch") return `Fetched ${short(ri.url || ri.query || "", 60)}`;
   return name ? `Used ${name.replace(/_/g, " ")}${p ? " on " + p : ""}` : "Tool";
@@ -1278,23 +1285,18 @@ function diffView(oldText, newText) {
 // ---- attachments ------------------------------------------------------------
 const att = { items: [], pending: [] };
 function fmtSize(n) { return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1) + " MB"; }
+const FILE_TYPES = [["image", /^(png|jpe?g|gif|webp|svg|heic|bmp)$/], ["pdf", /^pdf$/], ["sheet", /^(xlsx?|csv)$/], ["deck", /^(pptx?|key)$/]];
 function fileIcon(name) {
-  const e = (name.split(".").pop() || "").toLowerCase();
-  if (["png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "bmp"].includes(e)) return "\u{1F5BC}";
-  if (e === "pdf") return "\u{1F4D5}";
-  if (["xlsx", "xls", "csv"].includes(e)) return "\u{1F4CA}";
-  if (["pptx", "key"].includes(e)) return "\u{1F4FD}";
-  if (["docx", "doc", "md", "txt"].includes(e)) return "\u{1F4C4}";
-  return "\u{1F4CE}";
+  const ext = (name.split(".").pop() || "").toLowerCase(), s = el("span", "chip-ic " + (FILE_TYPES.find(([, re]) => re.test(ext))?.[0] || ""));
+  s.append(svgIcon("M4 2h5l3 3v9H4zM9 2v3h3")); return s;
 }
 function uploading() { return att.items.some((i) => i.state === "up"); }
-function syncSend() { $("send").disabled = !state.current || (!state.running && uploading()); }
 function renderChips() {
   const box = $("chips"); box.replaceChildren(); box.hidden = !att.items.length;
   for (const it of att.items) {
     const c = el("span", "chip " + it.state);
     c.title = it.error ? `${it.name}: ${it.error}` : it.name;
-    c.append(el("span", "chip-ic", fileIcon(it.name)), el("span", "chip-name", midTrunc(it.name, 28)),
+    c.append(fileIcon(it.name), el("span", "chip-name", midTrunc(it.name, 28)),
       el("span", "chip-meta muted", it.state === "up" ? Math.round(it.pct) + "%" : it.state === "err" ? it.error : fmtSize(it.size)));
     const x = el("button", "chip-x", "\u00D7"); x.type = "button"; x.setAttribute("aria-label", "Remove " + it.name);
     x.addEventListener("click", () => { it.xhr?.abort(); att.items = att.items.filter((y) => y !== it); renderChips(); });
@@ -1330,14 +1332,16 @@ function addFiles(files) {
 function sentChip(rel) {
   const name = rel.split("/").pop();
   const b = el("button", "chip ok"); b.type = "button"; b.title = rel;
-  b.append(el("span", "chip-ic", fileIcon(name)), el("span", "chip-name", midTrunc(name, 28)));
+  b.append(fileIcon(name), el("span", "chip-name", midTrunc(name, 28)));
   b.classList.add("sent-chip"); b.dataset.path = rel;
   b.addEventListener("click", () => pvOpenFile(rel));
   return b;
 }
 function bootAttachments() {
   $("attach-btn").addEventListener("click", () => $("file-input").click());
-  $("file-input").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
+  const back = () => $(state.current ? "input" : "h-input").focus();  // keep typing after the picker closes
+  $("file-input").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; back(); });
+  $("file-input").addEventListener("cancel", back);
   $("input").addEventListener("paste", (e) => {
     const fs = [...(e.clipboardData?.files || [])];
     if (fs.length) { e.preventDefault(); addFiles(fs); }
@@ -1357,7 +1361,7 @@ function approvalCard(ev) {
   card.append(el("div", "head", "Approval needed"), el("div", "act", short(ev.action, 400)), el("div", "why", ev.reason || ""));
   if (ev.reviewer && ev.reviewer.reason) card.append(el("div", "why", "Reviewer: " + ev.reviewer.reason));
   const buttons = el("div", "buttons");
-  const ok = el("button", "btn ok", "Approve"), no = el("button", "btn danger", "Deny");
+  const ok = el("button", "btn primary", "Approve"), no = el("button", "btn danger", "Deny");
   ok.type = no.type = "button";
   const status = el("span", "muted");
   const decide = async (decision) => {
@@ -1387,7 +1391,7 @@ function onEvent(ev) {
       closeBlocks(); settleSteps();
       { const m = el("div", "msg user", ev.text || "");
         if (ev.attachments?.length) { const row = el("div", "chips sent"); for (const a of ev.attachments) row.append(sentChip(a)); m.append(row); }
-        if (ev.run) { const row = el("div", "run-tags"); if (ev.run.goal) row.append(el("span", "", "Goal")); if (ev.run.minutes) row.append(el("span", "", `Loop, ${fmtMin(ev.run.minutes)}`)); m.append(row); }
+        if (ev.run) { const row = el("div", "run-tags"); if (ev.run.goal) row.append(el("span", "", "Goal")); if (ev.run.minutes) row.append(el("span", "loop", `Loop, ${fmtMin(ev.run.minutes)}`)); m.append(row); }
         append(m); }
       { const i = v.queued.indexOf(ev.text); if (i >= 0) { v.queued.splice(i, 1); renderQueued(); } }
       v.sinceRun = true;
@@ -1446,10 +1450,10 @@ function onEvent(ev) {
     case "turn_end": {
       closeBlocks(); settleSteps();
       if (runLive() && ev.stopReason === "end_turn") break;  // the check comes next, and its line says how it went
-      const secs = ev.seconds != null ? `${Number(ev.seconds).toFixed(1)} s` : "";
-      const bits = [secs, `${fmtNum(v.turnTokensIn)} in`, `${fmtNum(v.turnTokensOut)} out`];
+      const n = Number(ev.seconds), secs = ev.seconds == null ? "" : n < 60 ? `${n.toFixed(1)} s` : `${Math.floor(n / 60)} min ${Math.round(n % 60)} s`;
+      const bits = [secs, `${fmtNum(v.turnTokensIn)} tokens in`, `${fmtNum(v.turnTokensOut)} out`];
       if (ev.stopReason && ev.stopReason !== "end_turn") bits.push(ev.stopReason);
-      append(el("div", "msg turn-line", bits.filter(Boolean).join(" · ")));
+      append(el("div", "msg turn-line", bits.filter(Boolean).join(", ")));
       setRunning(false);
       break;
     }
@@ -1507,9 +1511,9 @@ function pvSelect(path) {
   if (!a) return;
   pv.sel = path;
   $("pv-list").replaceChildren(...pv.items.map((x) => {
-    const o = el("option", "", `${pvRel(x.path)} (${x.kind})`); o.value = x.path; o.selected = x.path === path; return o;
+    const o = el("option", "", pvRel(x.path)); o.value = x.path; o.selected = x.path === path; return o;
   }));
-  $("pv-name").textContent = pvRel(a.path);
+  $("pv-name").textContent = tildify(a.path);
   $("pv-name").title = a.path;
   $("pv-reload").hidden = a.kind !== "html";
   const body = $("pv-body");
@@ -1797,17 +1801,17 @@ function connect(id) {
 // ---- composer ---------------------------------------------------------------
 function setRunning(on) {
   state.running = on;
-  $("input").placeholder = on ? "Add something while it works (Enter sends, Esc stops)" : "Message LumaCode (Enter sends, Shift+Enter for a new line)";
+  syncComposer();
   syncSend();
 }
 // While it works the button is Stop, until there's something to send.
 const typed = () => !!$("input").value.trim() || att.items.length > 0;
 function syncSend() {
   const b = $("send"), stopping = state.running && !typed();
-  b.textContent = stopping ? "Stop" : "Send";
+  $("send-word").textContent = stopping ? "Stop" : "Send";  // the button shows an icon; this is what it's called
+  b.title = stopping ? "Stop (Esc)" : "Send (Enter)";
   b.setAttribute("aria-label", stopping ? "Stop the current work (Esc)" : state.running ? "Send, it's picked up at the next step" : "Send message");
-  b.classList.toggle("danger", stopping);
-  b.classList.toggle("primary", !stopping);
+  b.classList.toggle("stop", stopping);
   b.disabled = !state.current || (!stopping && !loopTimeOk("c"));
 }
 
@@ -1915,11 +1919,10 @@ function renderInbox() {
     card.tabIndex = 0;
     const head = el("div", "row");
     head.append(el("span", "name", s ? displayTitle(s) : "Unknown session"), el("span", "muted", ago(a.created)));
-    const tool = String(a.action || "").split(/[\s:(]/)[0];
-    card.append(head, el("div", "mono", `${tool}: ${short(a.action, 200)}`));
+    card.append(head, el("div", "act", short(a.action, 200)));
     if (a.reason) card.append(el("div", "muted", a.reason));
     const row = el("div", "row");
-    const ok = el("button", "btn ok", "Approve"), no = el("button", "btn danger", "Deny"), st = el("span", "error-text");
+    const ok = el("button", "btn primary", "Approve"), no = el("button", "btn danger", "Deny"), st = el("span", "error-text");
     ok.type = no.type = "button";
     ok.addEventListener("click", (e) => { e.stopPropagation(); decideApproval(a.id, "approve", st, [ok, no]); });
     no.addEventListener("click", (e) => { e.stopPropagation(); decideApproval(a.id, "deny", st, [ok, no]); });

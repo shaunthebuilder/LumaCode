@@ -39,7 +39,7 @@ final class MainWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
 
         overlay = NSView()
         overlay.wantsLayer = true
-        overlay.layer?.backgroundColor = canvasNS.cgColor
+        NSApp.effectiveAppearance.performAsCurrentDrawingAppearance { overlay.layer?.backgroundColor = canvasNS.cgColor }
         overlay.translatesAutoresizingMaskIntoConstraints = false
         overlayLabel = NSTextField(wrappingLabelWithString: "Starting LumaCode...")
         overlayLabel.font = NSFont(name: "Georgia", size: 20) ?? .systemFont(ofSize: 20)
@@ -164,6 +164,19 @@ final class MainWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
         a.addButton(withTitle: "OK")
         a.addButton(withTitle: "Cancel")
         present(a) { completionHandler($0 == .alertFirstButtonReturn ? f.stringValue : nil) }
+    }
+
+    // The clip. Without this, WebKit drops the click on a file input and shows nothing.
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.prompt = "Attach"
+        panel.message = parameters.allowsMultipleSelection ? "Choose one or more files to attach" : "Choose a file to attach"
+        let done: (NSApplication.ModalResponse) -> Void = { r in MainActor.assumeIsolated { completionHandler(r == .OK ? panel.urls : nil) } }
+        if let w = webWindow, w.isVisible { panel.beginSheetModal(for: w, completionHandler: done) } else { done(panel.runModal()) }
     }
 
     private func present(_ a: NSAlert, _ done: @escaping @MainActor (NSApplication.ModalResponse) -> Void) {

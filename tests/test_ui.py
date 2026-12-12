@@ -166,6 +166,9 @@ def test_loop_ui_wiring():
     assert not re.search(r"(?<![\w.])(confirm|alert|prompt)\(", js)
     swift = (ui.parent / "mac/Sources/LumaCode/MainWindow.swift").read_text()
     assert "runJavaScriptConfirmPanelWithMessage" in swift
+    # nor any file picker, so the clip did nothing in the app while it worked in a browser (2026-12-12)
+    assert "runOpenPanelWith" in swift and "allowsMultipleSelection = parameters.allowsMultipleSelection" in swift
+    assert re.search(r'id="file-input" type="file" multiple', html)
 
 
 def test_notices_reach_the_chat():
