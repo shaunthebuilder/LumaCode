@@ -421,7 +421,11 @@ def l_chart(c, cv, s, x, y, w, h):
                     fill = se.points[i].format.fill
                     fill.solid()
                     fill.fore_color.rgb = cv._rgb("accent" if i == hot else pale)
-    _axes(cv, ch, plot, kind, nf, parts, s.get("labels", True) and not (kind == "area"), len(names) * len(s["series"]) > 24)
+    several = kind == "line" and len(parts) > 1  # a label on every point of every line is a tangle
+    _axes(cv, ch, plot, kind, nf, parts, s.get("labels", True) and kind != "area" and not several,
+          len(names) * len(parts) > 24)
+    if several:
+        _end_labels(cv, plot, parts, nf)
     if kind == "waterfall" and plot.has_data_labels:
         plot.series[0].data_labels.show_value = False
 
@@ -440,6 +444,19 @@ def _pie(cv, plot, n: int) -> None:
     dl = plot.data_labels
     dl.font.size, dl.show_category_name, dl.show_percentage, dl.show_value = Pt(14), True, True, False
     dl.number_format, dl.number_format_is_linked, dl.position = "0%", False, XL_LABEL_POSITION.OUTSIDE_END
+
+
+def _end_labels(cv, plot, parts: list, nf: str) -> None:
+    """The latest value of each line, the top one above it and the rest below."""
+    top = max(range(len(parts)), key=lambda i: parts[i][1][-1])
+    for i, (se, (_, vals, role)) in enumerate(zip(plot.series, parts)):
+        lab = se.points[len(vals) - 1].data_label
+        lab.position = XL_LABEL_POSITION.ABOVE if i == top else XL_LABEL_POSITION.BELOW
+        el = lab._get_or_add_dLbl()
+        el.find(qn("c:showVal")).set("val", "1")
+        lab.font.size, lab.font.bold, lab.font.color.rgb = Pt(14), True, cv._rgb("ink")
+        fmt = el.makeelement(qn("c:numFmt"), {"formatCode": nf, "sourceLinked": "0"})
+        el.find(qn("c:idx")).addnext(fmt)  # c:idx, c:layout?, c:tx?, c:numFmt, c:spPr, c:txPr
 
 
 def _axes(cv, ch, plot, kind: str, nf, parts: list, labels: bool, crowded: bool) -> None:

@@ -141,7 +141,7 @@ def plan(spec: dict, w: float, h: float) -> dict:
     size_v, f = 9.0, 1.0
     for m in layers:
         k = sum(isinstance(s, int) for s in m)
-        a, b = _solve(room, (len(m) - k) * thin + (len(m) - 1) * space, k, 1.0 if right else 2.3, 0.25 if right else 0.6)
+        a, b = _solve(room, (len(m) - k) * thin + (len(m) - 1) * space, k, 1.25 if right else 2.6, 0.25 if right else 0.6)
         size_v, f = min(size_v, a), min(f, b)
     space, thin = space * f, thin * f
 
@@ -194,7 +194,7 @@ def plan(spec: dict, w: float, h: float) -> dict:
     lead = tail[0] if aisles[0] else 0
     word = max(text_width(t, 12, d.get("kind") == "decision") for d in nodes for t in str(d["label"]).split() or [""])
     low = max(0.6, min(1.4, word + 0.28)) if right else 0.26  # the longest word stays whole, gaps give way
-    size_u, f = _solve(along, sum(gaps) + lead, len(layers), 2.3 if right else 1.0, low)
+    size_u, f = _solve(along, sum(gaps) + lead, len(layers), 2.6 if right else 1.25, low)
     stub, tail, wide, gaps = ([t * f for t in r] for r in (stub, tail, wide, gaps))
     lead *= f
     if gaps:
@@ -296,7 +296,7 @@ def graph(cv, spec, x, y, w, h):
         def room(d):
             return nw - 2 * pad - (0.03 if d.get("kind", "step") == "step" else 0) - (
                 ic + 0.08 if icons and d.get("icon") else 0)
-        fits = [fit_size(str(d["label"]), room(d), nh - 0.06, 12, round(12 + 4 * s), d.get("kind") == "decision")
+        fits = [fit_size(str(d["label"]), room(d), nh - 0.06, 12, round(12 + 6 * s), d.get("kind") == "decision")
                 for d in nodes]
         if all(f[2] for f in fits):
             break

@@ -171,10 +171,11 @@ def pipeline(cv, spec, x, y, w, h):
             ky, col = top + under + g + j * (ch + g), next(cols)
             card(cv, cx, ky, cw, ch)
             own = stack_h([r if c else 0 for r, c in zip(hs, col)], space)
+            on = lead if any(z.get("icon") for z in st["items"]) else 0  # one column lines up with itself
             if lead and it.get("icon"):
                 cv.icon(it["icon"], cx + p, ky + (ch - isz) / 2, isz)
             inset = min(p, 0.1)
-            draw_stack(cv, col, sizes, hs, cx + p + lead, ky + max(inset, (ch - own) / 2), cw - 2 * p - lead,
+            draw_stack(cv, col, sizes, hs, cx + p + on, ky + max(inset, (ch - own) / 2), cw - 2 * p - on,
                        ky + ch - inset, space)
 
 
