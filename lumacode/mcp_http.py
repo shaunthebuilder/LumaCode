@@ -485,7 +485,7 @@ async def _visual(sess, args: dict) -> str:
         raise
     except Exception as e:
         raise ValueError(f"visual_review failed: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
-    await sess.emit("notice", {"text": f"Visual review: {r['score'] or '?'}/5"})
+    await sess.emit("notice", {"text": f"Visual review: {r['score']}/5" if r["score"] else "Visual review done, no score given"})
     return f"{r['review']}\n(reviewed {r['images']} image{'s' if r['images'] != 1 else ''})"
 
 

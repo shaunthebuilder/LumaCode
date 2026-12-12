@@ -1510,6 +1510,7 @@ function onEvent(ev) {
       break;
     case "model_wait": addStep(el("div", "msg notice", `Waiting for the model${ev.seconds ? ` (${ev.seconds}s)` : ""}`)); break;
     case "stream_guard": addStep(el("div", "msg notice", `Stream guard: ${short(ev.reason || ev.detail || ev.action || "intervened")}`)); break;
+    case "notice": if (ev.text) addStep(el("div", "msg notice", ev.text)); break;
     case "mcp_timeout": addStep(el("div", "msg notice", "Tool server was slow to start")); break;
     case "error": closeBlocks(); settleSteps(); notice(`Error: ${short(ev.error || ev.message || ev.text || "unknown", 300)}`, "error"); setRunning(false); break;
     case "turn_end": {

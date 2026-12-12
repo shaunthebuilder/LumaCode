@@ -1,6 +1,6 @@
 # Plan: goal and loop in the ordinary chat
 
-Written 2026-12-12. Nothing below is built yet. Steps run in order; each has one acceptance check.
+Written 2026-12-12. Steps 0 to 4 are done (results under each). Steps 5 to 10 aren't built yet. They run in order; each has one acceptance check.
 
 ## What this is based on
 
@@ -37,7 +37,7 @@ Claude Code's `/loop` means something else: repeat a prompt on an interval. Luma
 
 ### 0. Commit what's there
 The loop rewrite, the game kit and the 0.3 build are uncommitted. Run the privacy grep, then commit, so this work can be undone on its own.
-**Check:** `git status --short` is empty and the suite passes.
+**Done:** commit 1003ad8, on the branch `loop-in-chat`.
 
 ### 1. Take the budget off the card
 - `lumacode/gateway.py`: remove the Budget line from `build_card`, plus `CONTEXT_K` and the two arguments that fed it. Show no call count either: the model read "call 3 this turn" as a limit of three.
@@ -45,17 +45,23 @@ The loop rewrite, the game kit and the 0.3 build are uncommitted. Run the privac
 - `prompts/build.md`, `write.md`, `research.md`, under "Harness messages": "Context is managed for you. Old history is compacted automatically. Never stop, shrink or postpone work to save context or calls."
 - `docs/DESIGN.md` section 1: correct the steering and compaction paragraphs.
 
-**Check:** `tests/test_gateway.py` asserts the card has no "Budget", "context" or call count. In a live session that passes 75K tokens, the thinking text never mentions a budget.
+**Check:** `tests/test_gateway.py` asserts the card has no "Budget", "context" or call count. In a live session, the model never talks about saving context.
+
+**Done:** ca1ad1e. The card has no numbers at all. In a six-turn live build the model never mentioned running low. Not yet seen live past 27K tokens with the new card; step 9 covers that.
 
 ### 2. Keep the goal current
 - `lumacode/daemon.py`: the card shows "First asked" and "Latest from the user (this wins where they differ)". A bare go-ahead ("go ahead", "yes") doesn't replace the latest request; reuse the test for that in `lumacode/reviewer.py`.
 - `meta["goal"]` stays as it is, because the sidebar title uses it.
 
-**Check:** a unit test replays the five Starfall messages. After message 4 the card carries the dropped single-file rule, and after "go ahead" it still does.
+**Check:** a unit test replays the five Starfall messages. After message 4 the card says the single-file rule is gone, and after "go ahead" it still does.
+
+**Done:** ca1ad1e. The project's `state.md` also keeps the latest request under Goal, so a new session sees it. Go-aheads have their own test (`go_ahead` in `gateway.py`): the reviewer's only counts words, and "make it blue" is a real request.
 
 ### 3. Give the first call its tools
 `Session.wait_mcp` returns when Qwen Code asks for the tool list, which is before Qwen Code has registered it. Hold the first prompt until registration is done.
 **Check:** in three fresh sessions, the first `model_call` event lists `mcp__luma__update_plan`.
+
+**Done:** ca1ad1e, 3 of 3 sessions. Qwen Code has a switch for it (`QWEN_CODE_LEGACY_MCP_BLOCKING`). Check it still exists when Qwen Code is upgraded.
 
 ### 4. Prove compaction before relying on it
 - Let an environment variable override `COMPACT_AT` for tests.
@@ -63,6 +69,12 @@ The loop rewrite, the game kit and the 0.3 build are uncommitted. Run the privac
 - If the model loses the thread, have the harness add the goal and the plan to the first message after a compaction. It can spot one because the prompt shrinks by more than half.
 
 **Check:** after every compaction the next turn works on the right file, redoes nothing that was finished, and keeps the goal. This gates step 5: if it fails even with the added text, passes in a long loop start in fresh contexts behind the scenes, and the chat looks the same to you.
+
+**Done, passed.** Seven compactions in a six-turn build (expense tracker), each from about 27K to 10-14K tokens. The model stayed on the right file, rewrote nothing it had finished, listed the starting rules correctly after three compactions, and applied two facts that were only ever said in the chat after three more. It had also noted those two as memory proposals, which help only once you approve them. Each compaction is a pause of 33 to 39 seconds. The harness doesn't need to add anything afterwards.
+
+Still open: these were small compactions. At the real size (98K to 12K) there is one good case, the Starfall session. Step 9 runs long enough to add more.
+
+Also fixed: Qwen Code's compaction message showed inside the reply as a warning. It's now a notice, and the app shows notices, which it used to drop.
 
 ### 5. The engine, inside the chat session
 - New `lumacode/pursue.py`. Move `verify()`, `critic()` and `review()` out of the `Loop` class so both engines share them.

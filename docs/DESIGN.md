@@ -56,7 +56,7 @@ The daemon owns every session, so closing the app never stops a run. The app is 
 - **Sampling.** Use the official values. No lower temperature (it makes thinking run away) and no repetition penalty. Effort is medium by day and high overnight, where time is cheap and quality scales with reasoning.
 - **Tool calls.** Set `parallel_tool_calls: false` for grammar-exact calls. Validate every argument in code. Text that looks like a tool call, or an empty `stop` reply, gets an automatic retry with a one-line correction.
 - **Constraints in code.** Counts, lengths, "no em dashes" and formats are checked by scripts, never trusted to the model.
-- **Compaction.** Qwen Code compacts a session by itself at about 98K: the 131K window less the 33K it keeps free for the summary. The prompts tell the model that this happens, so it never saves context by doing less. `LUMA_COMPACT_AT` lowers the trigger for tests.
+- **Compaction.** Qwen Code compacts a session by itself at about 98K: the 131K window less the 33K it keeps free for the summary. The prompts tell the model that this happens, so it never saves context by doing less. A test build went through seven compactions without losing the thread (2026-12-12); each is a pause of 33 to 39 seconds. `LUMA_COMPACT_AT` lowers the trigger for tests.
 - **Splash settings (done in Phase 0).** Pinned at 1.7.8 (1.8.0 would switch Qwen to a 41 GB n-gram table), `--strict-thinking` on (20 of 20 clean replies against 11 of 20), vision on, idle release at 5 minutes. Use the `:IQ3_XXS-ngram-Q8_0` spec if we ever upgrade.
 
 ## 2. Tools for the work

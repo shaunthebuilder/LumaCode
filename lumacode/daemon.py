@@ -33,6 +33,8 @@ CONTEXT_WINDOW = 131072  # the model's real limit
 VISION_MODELS = {"qwen4-35b-a3b"}  # Splash /v1/models: vision true, input text+image+pdf
 # A ceiling, not the trigger: Qwen Code keeps 33K free for its summary, so it compacts at about 98K. Tests lower it.
 COMPACT_AT = float(os.environ.get("LUMA_COMPACT_AT", "0.85"))
+COMPACTED = re.compile(r"IMPORTANT: This conversation .{0,200}?A compressed context will be sent for future messages"
+                       r"(?: \(compressed from: (?P<sizes>[^)]*)\))?", re.S)
 from .gateway import GW_HOST, GW_PORT, Gateway, build_card, go_ahead
 from .judge import judge
 from .reviewer import review
@@ -281,6 +283,12 @@ class Session:
             pass  # the plan comes from the luma update_plan MCP tool
         if k == "available_commands_update":
             return  # large and static; not useful in the event log
+        if k == "agent_message_chunk" and (c := COMPACTED.match((u.get("content") or {}).get("text") or "")):
+            # Qwen Code says this inside the reply, worded like a warning. It's routine, and not the model talking.
+            sizes = [f"{round(int(n) / 1000)}K" for n in re.findall(r"~?(\d+)", c["sizes"] or "")]
+            await self.emit("notice", {"text": "Made room by summarising older history"
+                                               + (f" ({sizes[0]} to {sizes[1]})" if len(sizes) == 2 else "") + ". The work carries on."})
+            return
         if k == "tool_call" or (k == "agent_message_chunk" and (u.get("content") or {}).get("text", "").strip()):
             self.last_deny = None  # the model moved on after a refusal, so the turn didn't end on it
         if k == "tool_call":

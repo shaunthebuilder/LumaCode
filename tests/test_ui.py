@@ -168,3 +168,10 @@ def test_loop_ui_wiring():
     assert "-webkit-line-clamp" in css
     swift = (ui.parent / "mac/Sources/LumaCode/MainWindow.swift").read_text()
     assert "runJavaScriptConfirmPanelWithMessage" in swift
+
+
+def test_notices_reach_the_chat():
+    """The daemon sends them ("Visual review: 2/5", a compaction); the app used to drop every one."""
+    from lumacode import daemon
+    js = (daemon.HARNESS / "ui" / "app.js").read_text()
+    assert 'case "notice":' in js
