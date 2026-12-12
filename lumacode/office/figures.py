@@ -378,8 +378,22 @@ def png(spec: dict, theme_name: str | None, path, w: float, h: float | None = No
     validate(spec)
     if h is None:
         each = 0.56 if any(i.get("text") for i in spec.get("items", [])) else 0.36
-        h = max(0.41 * w, each * len(spec["items"]) + 0.3 if spec["kind"] == "bars" else 0)
+        rows = {"bars": ("items", each, 0.3), "layers": ("layers", 0.62, 0), "swimlane": ("lanes", 0.5, 0.5)}
+        key, each, extra = rows.get(spec["kind"], ("", 0, 0))
+        h = max(0.41 * w, each * len(spec.get(key, [])) + extra)
+        if spec["kind"] == "chart" and spec.get("type") == "bar":
+            h = max(h, 0.3 * len(spec["categories"]) * max(1, 0.6 * len(spec["series"])) + 0.5)
     cv = HtmlCanvas(themes.get(theme_name), w, h)
     draw(cv, spec, 0, 0, w, h)
     cv.png(path)
     return cv.warnings
+
+
+from . import diagrams as _d  # noqa: E402
+
+KINDS.update(_d.KINDS)
+CHECKS.update(_d.CHECKS)
+
+
+from . import graph as _g  # noqa: E402
+KINDS.update(_g.KINDS); CHECKS.update(_g.CHECKS)  # noqa: E702
