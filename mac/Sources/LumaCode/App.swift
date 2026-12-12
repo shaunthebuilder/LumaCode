@@ -4,9 +4,16 @@ import WebKit
 import Carbon
 import UserNotifications
 
-let terracotta = Color(red: 0xC2/255, green: 0x62/255, blue: 0x3F/255)
-let canvasNS = NSColor(red: 0xF7/255, green: 0xF3/255, blue: 0xEC/255, alpha: 1)
-let inkNS = NSColor(red: 0x2B/255, green: 0x26/255, blue: 0x22/255, alpha: 1)
+// The same brick, stone and ink as ui/app.css, following light and dark.
+private func pair(_ light: Int, _ dark: Int) -> NSColor {
+    NSColor(name: nil) { look in
+        let v = look.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+        return NSColor(red: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
+    }
+}
+let terracotta = Color(nsColor: pair(0xA8432B, 0xE88D70))
+let canvasNS = pair(0xF3F0E9, 0x1D1C1A)
+let inkNS = pair(0x2A2825, 0xECE9E2)
 
 @main
 struct LumaCodeApp: App {

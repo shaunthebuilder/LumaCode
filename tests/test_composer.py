@@ -97,6 +97,75 @@ def test_words_and_buttons_switch_goal_and_loop(kit, serve, page):  # noqa: F811
     assert page.errors == []
 
 
+def test_new_task_row_and_menus_fit_the_window(kit, serve, page):  # noqa: F811
+    """The send button once wrapped to a row of its own (2026-12-12): seven controls shared one wrapping line."""
+    s, _ = kit([], Judge({}))
+    page.goto(serve(s.d))
+    page.locator("#h-input").wait_for()
+    page.evaluate("""() => { state.status = { model: { models: ["a-model-with-quite-a-long-name-35b-a3b"] } };
+        localStorage.setItem("luma-model", '{"effort":"xhigh"}'); setDir("/x/A project folder with a long name that keeps going"); syncModelLabel("h"); }""")
+    for w, h in ((1200, 800), (900, 600), (480, 700)):  # the app's default and smallest windows, and a narrow browser
+        page.set_viewport_size({"width": w, "height": h})
+        box = {i: page.locator("#" + i).bounding_box() for i in ("home-form", "h-attach", "h-goal", "h-loop", "h-model-btn", "h-start", "h-dir-btn", "h-kind-btn")}
+        mid = {i: b["y"] + b["height"] / 2 for i, b in box.items()}
+        card = box["home-form"]
+        assert max(mid[i] for i in ("h-attach", "h-goal", "h-loop", "h-model-btn", "h-start")) - mid["h-attach"] < 2, (w, mid)
+        assert 0 < card["x"] + card["width"] - box["h-start"]["x"] - box["h-start"]["width"] < 20, w
+        assert box["h-model-btn"]["x"] + box["h-model-btn"]["width"] <= box["h-start"]["x"], w
+        assert box["h-kind-btn"]["x"] + box["h-kind-btn"]["width"] <= card["x"] + card["width"], w
+        for b, m in (("h-dir-btn", "h-dir-menu"), ("h-kind-btn", "h-kind-menu"), ("h-model-btn", "h-model-menu")):
+            page.locator("#" + b).click()
+            at = page.locator("#" + m).bounding_box()
+            assert at["y"] >= 0 and at["y"] + at["height"] <= h and at["x"] >= 0 and at["x"] + at["width"] <= w, (w, m, at)
+            page.keyboard.press("Escape")
+    assert page.errors == []
+
+
+def test_chat_composer_fits_the_window(kit, serve, page):  # noqa: F811
+    """The chat's message box was 95 px wide in the app's smallest window (2026-12-12)."""
+    s, _ = kit([], Judge({}))
+    page.goto(serve(s.d))
+    page.evaluate("openSession('s1')")
+    page.wait_for_function("!document.getElementById('input').disabled")
+    page.evaluate("""() => { state.status = { model: { models: ["a-model-with-quite-a-long-name-35b-a3b"] } }; state.current.effort = "xhigh"; syncModelLabel("c"); }""")
+    for w, h, preview in ((1200, 800, False), (1200, 800, True), (900, 600, False), (480, 700, False)):
+        page.set_viewport_size({"width": w, "height": h})
+        page.evaluate(f"setPreviewOpen({str(preview).lower()})")
+        box = {i: page.locator("#" + i).bounding_box() for i in ("composer", "input", "attach-btn", "c-goal", "c-loop", "c-model-btn", "send")}
+        mid = [box[i]["y"] + box[i]["height"] / 2 for i in ("attach-btn", "c-goal", "c-loop", "c-model-btn", "send")]
+        assert max(mid) - min(mid) < 2, (w, preview, mid)
+        assert box["input"]["width"] > box["composer"]["width"] * .8, (w, preview, box)
+        assert box["c-model-btn"]["x"] + box["c-model-btn"]["width"] <= box["send"]["x"], (w, preview)
+        page.locator("#c-model-btn").click()
+        at = page.locator("#c-model-menu").bounding_box()
+        assert at["y"] >= 0 and at["x"] >= 0 and at["x"] + at["width"] <= w, (w, preview, at)
+        page.keyboard.press("Escape")
+        # the loop's settings open above the buttons, so Loop stays under the pointer
+        y = page.locator("#c-loop").bounding_box()["y"]
+        page.locator("#c-loop").click()
+        assert page.locator("#c-loopf").is_visible() and abs(page.locator("#c-loop").bounding_box()["y"] - y) < 2
+        page.locator("#c-loop").click()
+    assert page.errors == []
+
+
+def test_enter_starts_a_new_task(kit, serve, page):  # noqa: F811
+    s, _ = kit([], Judge({}))
+    page.goto(serve(s.d))
+    page.evaluate("window.started = 0; startFromHome = async () => { started++; }; null")
+    box = page.locator("#h-input")
+    box.type("one")
+    box.press("Shift+Enter")
+    box.type("two")
+    assert box.input_value() == "one\ntwo" and page.evaluate("started") == 0
+    # Enter that only finishes a word in an input method doesn't start anything
+    page.evaluate("""document.getElementById("h-input").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }))""")
+    assert page.evaluate("started") == 0
+    box.press("Enter")
+    box.press("Meta+Enter")
+    assert page.evaluate("started") == 2 and box.input_value() == "one\ntwo"
+    assert page.errors == []
+
+
 def test_slash_menu_offers_goal_and_loop(kit, serve, page):  # noqa: F811
     s, _ = kit([], Judge({}))
     page.goto(serve(s.d))

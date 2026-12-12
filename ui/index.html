@@ -27,22 +27,18 @@
     <button id="inbox-btn" class="side-link" type="button" hidden><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 2.5l5.5 10h-11z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.5v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg> Approvals <span id="inbox-count" class="badge" hidden>0</span></button>
     <div class="side-h">Projects</div>
     <nav id="session-list" class="session-list" aria-label="Projects and sessions"><div class="skel"></div><div class="skel"></div><div class="skel short"></div><div class="skel"></div></nav>
-    <button id="settings-btn" class="side-link settings-link" type="button" aria-label="Settings"><span aria-hidden="true">&#9881;</span> Settings</button>
+    <button id="settings-btn" class="side-link settings-link" type="button" aria-label="Settings"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2.5 5h6M12 5h1.5M2.5 11H4M7.5 11h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="10.2" cy="5" r="1.7" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5.7" cy="11" r="1.7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg> Settings</button>
   </aside>
 
   <main class="main">
     <header class="main-head">
-      <button id="toggle-sidebar" class="btn icon only-narrow" type="button" aria-label="Show sessions" aria-expanded="false">&#9776;</button>
+      <button id="toggle-sidebar" class="icon-btn only-narrow" type="button" aria-label="Show sessions" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
       <div class="head-text">
-        <h1 id="s-title">No session selected</h1>
-        <div class="head-meta"><span id="s-dir"></span> <span id="s-kind" class="kind-tag" hidden></span></div>
+        <h1 id="s-title"></h1>
+        <div id="s-dir" class="head-meta"></div>
       </div>
       <button id="preview-toggle" class="btn" type="button" aria-controls="preview" aria-expanded="false" hidden>Preview</button>
-      <button id="end-btn" class="btn" type="button" hidden>End session</button>
-      <div id="gauge" class="gauge" hidden title="Context used">
-        <div class="gauge-bar"><div id="gauge-fill" class="gauge-fill"></div></div>
-        <span id="gauge-text" class="gauge-text"></span>
-      </div>
+      <button id="end-btn" class="btn quiet" type="button" hidden>End session</button>
     </header>
 
     <details id="plan" class="plan" open hidden>
@@ -60,13 +56,29 @@
       <div class="home-inner">
         <h2 id="greeting" class="greeting">Hello</h2>
         <button id="home-approvals" class="banner" type="button" hidden></button>
-        <form id="home-form" class="home-card">
-          <label for="h-input" class="sr-only">What should we make?</label>
-          <div class="ta-wrap">
-            <textarea id="h-input" rows="3" placeholder="What should we make? Type / to use a skill"></textarea>
+        <form id="home-form" class="home-box">
+          <div class="cmp-card">
+            <label for="h-input" class="sr-only">What should we make?</label>
+            <div class="ta-wrap">
+              <textarea id="h-input" rows="3" placeholder="Describe a task, or type / for skills"></textarea>
+            </div>
+            <div id="h-chips" class="chips" aria-label="Files to attach" hidden></div>
+            <div class="cbar">
+            <button id="h-attach" class="icon-btn" type="button" aria-label="Attach files" title="Attach files. You can also drop or paste them"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 01-7-7L14 4.5a3.5 3.5 0 015 5L10.5 18a2 2 0 01-3-3L15 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+            <button id="h-goal" class="pill loop-toggle" type="button" aria-label="Goal" aria-pressed="false" title="Keep working until everything you asked for is there (2 hours at most)"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/></svg><span class="lt-word">Goal</span></button>
+            <button id="h-loop" class="pill loop-toggle" type="button" aria-label="Loop" aria-pressed="false" aria-controls="h-loopf" title="Keep working for as long as you say"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.6M13 2.5v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="lt-word">Loop</span></button>
+            <span class="spacer"></span>
+            <div class="h-model pop-anchor">
+              <button id="h-model-btn" class="pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="h-model-menu"><span id="h-model-label" class="pill-label">Model</span><svg class="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+              <div id="h-model-menu" class="pop" role="menu" aria-label="Model and effort" hidden></div>
+            </div>
+            <button id="h-start" class="send-btn" type="submit" aria-label="Start (Enter)" title="Start (Enter)"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            </div>
+            <div id="h-loopf" class="loop-fields" role="group" aria-label="Loop settings" hidden></div>
+            <p id="h-goal-note" class="lf-note goal-note" hidden>Keeps working until everything you asked for is there, for 2 hours at most.</p>
+            <p id="h-error" class="error-text" role="alert" hidden></p>
           </div>
-          <div id="h-chips" class="chips" aria-label="Files to attach" hidden></div>
-          <div class="cbar">
+          <div class="home-tray">
             <div class="h-folder pop-anchor">
               <button id="h-dir-btn" class="pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="h-dir-menu"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 014.5 5H9l2 2.5h8.5A1.5 1.5 0 0121 9v8.5a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 17.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg><span id="h-dir-label" class="pill-label">New project</span><svg class="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
               <div id="h-dir-menu" class="pop" role="menu" aria-label="Project folder" hidden></div>
@@ -77,54 +89,56 @@
               <button id="h-kind-btn" class="pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="h-kind-menu"><span id="h-kind-ic" class="kind-ic"></span><span id="h-kind-label" class="pill-label">Auto</span><svg class="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
               <div id="h-kind-menu" class="pop" role="menu" aria-label="Kind of task" hidden></div>
             </div>
-            <button id="h-attach" class="icon-btn" type="button" aria-label="Attach files" title="Attach files"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 01-7-7L14 4.5a3.5 3.5 0 015 5L10.5 18a2 2 0 01-3-3L15 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
-            <div class="h-model pop-anchor">
-              <button id="h-model-btn" class="pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="h-model-menu"><span id="h-model-label" class="pill-label">Model</span><svg class="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-              <div id="h-model-menu" class="pop" role="menu" aria-label="Model and effort" hidden></div>
-            </div>
             <span class="spacer"></span>
-            <button id="h-goal" class="pill loop-toggle" type="button" aria-pressed="false" title="Keep working until everything you asked for is there (2 hours at most)"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/></svg> Goal</button>
-            <button id="h-loop" class="pill loop-toggle" type="button" aria-pressed="false" aria-controls="h-loopf" title="Keep working for as long as you say"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.6M13 2.5v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> Loop</button>
-            <button id="h-start" class="send-btn" type="submit" aria-label="Start (Cmd+Enter)" title="Start (Cmd+Enter)"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            <span class="tray-hint muted">Enter starts, Shift+Enter for a new line</span>
           </div>
-          <div id="h-loopf" class="loop-fields" role="group" aria-label="Loop settings" hidden></div>
-          <p id="h-error" class="error-text" role="alert" hidden></p>
         </form>
-        <p class="home-hint muted"><kbd>&#8984;&#9166;</kbd> to start &middot; <kbd>/</kbd> or <kbd>@</kbd> for skills &middot; drop or paste files to attach</p>
       </div>
     </section>
 
     <div id="run-bar" class="run-bar" role="region" aria-label="Goal and loop" hidden></div>
     <form id="composer" class="composer">
-      <div id="queued" class="queued" aria-live="polite" hidden></div>
-      <div id="chips" class="chips" aria-label="Attachments" hidden></div>
-      <label for="file-input" class="sr-only">Attach files</label>
-      <input id="file-input" type="file" multiple hidden>
-      <button id="attach-btn" class="btn icon" type="button" aria-label="Attach files" title="Attach files">&#128206;</button>
-      <label for="input" class="sr-only">Message</label>
-      <textarea id="input" rows="1" placeholder="Message LumaCode (Enter sends, Shift+Enter for a new line)" disabled></textarea>
-      <div class="c-model pop-anchor">
-        <button id="c-model-btn" class="pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="c-model-menu"><span id="c-model-label" class="pill-label">Model</span><svg class="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-        <div id="c-model-menu" class="pop up" role="menu" aria-label="Model and effort" hidden></div>
+      <div class="cmp-in">
+        <div id="queued" class="queued" aria-live="polite" hidden></div>
+        <div class="cmp-card">
+          <label for="file-input" class="sr-only">Attach files</label>
+          <input id="file-input" type="file" multiple hidden>
+          <label for="input" class="sr-only">Message</label>
+          <div class="ta-wrap">
+            <textarea id="input" rows="1" placeholder="Reply to LumaCode" disabled></textarea>
+          </div>
+          <div id="chips" class="chips" aria-label="Attachments" hidden></div>
+          <div id="c-loopf" class="loop-fields" role="group" aria-label="Loop settings" hidden></div>
+          <div class="cbar">
+            <button id="attach-btn" class="icon-btn" type="button" aria-label="Attach files" title="Attach files. You can also drop or paste them"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 01-7-7L14 4.5a3.5 3.5 0 015 5L10.5 18a2 2 0 01-3-3L15 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+            <button id="c-goal" class="pill loop-toggle" aria-label="Goal" type="button" aria-pressed="false" title="Keep working until everything you asked for is there (2 hours at most)"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/></svg><span class="lt-word">Goal</span></button>
+            <button id="c-loop" class="pill loop-toggle" aria-label="Loop" type="button" aria-pressed="false" aria-controls="c-loopf" title="Keep working for as long as you say"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.6M13 2.5v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="lt-word">Loop</span></button>
+            <span class="spacer"></span>
+            <div class="c-model pop-anchor">
+              <button id="c-model-btn" class="pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="c-model-menu"><span id="c-model-label" class="pill-label">Model</span><svg class="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+              <div id="c-model-menu" class="pop up" role="menu" aria-label="Model and effort" hidden></div>
+            </div>
+            <button id="send" class="send-btn" type="submit" disabled><svg class="i-send" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><svg class="i-stop" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></svg><span id="send-word" class="sr-only">Send</span></button>
+          </div>
+        </div>
+        <div id="c-meta" class="c-meta muted">
+          <div id="gauge" class="gauge" hidden><div class="gauge-bar"><div id="gauge-fill" class="gauge-fill"></div></div><span id="gauge-text"></span></div>
+          <span class="c-hint">Enter sends, Shift+Enter for a new line</span>
+        </div>
       </div>
-      <button id="c-goal" class="btn loop-toggle" type="button" aria-pressed="false" title="Keep working until everything you asked for is there (2 hours at most)"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/></svg> Goal</button>
-      <button id="c-loop" class="btn loop-toggle" type="button" aria-pressed="false" aria-controls="c-loopf" title="Keep working for as long as you say"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.6M13 2.5v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> Loop</button>
-      <button id="send" class="btn primary" type="submit" disabled>Send</button>
-      <div id="c-loopf" class="loop-fields" role="group" aria-label="Loop settings" hidden></div>
-      <div id="c-meta" class="c-meta muted"><span id="c-kind"></span><span id="c-gauge"></span><span class="c-hint">Enter sends, Shift+Enter for a new line</span></div>
     </form>
     <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true">Drop files to attach</div>
   </main>
   <aside id="preview" class="preview" aria-label="Preview" hidden>
     <div class="pv-head">
-      <h2 class="pv-title">Preview</h2>
-      <button id="pv-close" class="btn icon" type="button" aria-label="Close preview">&times;</button>
+      <h2 class="sr-only">Preview</h2>
+      <label for="pv-list" class="sr-only">File to preview</label>
+      <select id="pv-list" class="pv-list"></select>
+      <button id="pv-close" class="icon-btn" type="button" aria-label="Close preview" title="Close preview"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
     </div>
-    <label for="pv-list" class="sr-only">Artifacts</label>
-    <select id="pv-list" class="pv-list" aria-label="Artifacts"></select>
     <div class="pv-bar">
       <span id="pv-name" class="pv-name mono" tabindex="0" aria-haspopup="menu"></span>
-      <button id="pv-reload" class="btn icon" type="button" aria-label="Reload page" hidden>&#8635;</button>
+      <button id="pv-reload" class="icon-btn" type="button" aria-label="Reload page" title="Reload page" hidden><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.6M13 2.5v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       <button id="pv-open" class="btn" type="button">Open</button>
       <button id="pv-reveal" class="btn" type="button">Reveal in Finder</button>
     </div>
