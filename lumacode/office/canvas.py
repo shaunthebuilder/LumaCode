@@ -7,6 +7,7 @@ from __future__ import annotations
 import functools
 import html
 import io
+import difflib
 import json
 import math
 import os
@@ -29,7 +30,17 @@ ALIASES = {
     "done": "circle-check-big",
     "goal": "target", "speed": "zap", "data": "database", "company": "building-2", "location": "map-pin",
     "chat": "message-square", "edit": "pencil", "process": "workflow", "ai": "cpu", "filter": "funnel",
-    "sync": "refresh-cw", "delete": "trash-2", "web": "globe", "api": "code",
+    "sync": "refresh-cw", "delete": "trash-2", "web": "globe", "api": "code", "payment": "dollar-sign",
+    "credit-card": "dollar-sign", "pay": "dollar-sign", "bank": "building-2", "calendar": "clock", "date": "clock",
+    "phone": "smartphone", "storage": "hard-drive", "store": "database", "table": "table", "spreadsheet": "table",
+    "contract": "file-text", "report": "file-text", "inbox": "mail", "fast": "zap", "legal": "shield-check",
+    "compliance": "shield-check", "audit": "eye", "review": "eye", "plan": "target", "robot": "cpu", "agent": "cpu",
+    "model": "cpu", "factory": "building-2", "home": "building-2", "train": "train-front", "cart": "package",
+    "product": "package", "delivery": "truck", "shipping": "ship", "logistics": "ship", "flight": "plane",
+    "integration": "link", "connect": "link", "network": "network", "support": "message-square", "star": "target",
+    "award": "target", "handshake": "users", "customer": "user", "supplier": "truck", "start": "play",
+    "stop": "x", "error": "x", "book": "file-text", "training": "lightbulb", "brain": "cpu", "percent": "chart-column",
+    "pie-chart": "chart-column", "trend": "trending-up", "layers": "layers", "tool": "settings", "gear": "settings",
 }
 
 
@@ -105,13 +116,16 @@ def _brands() -> dict:
 
 
 def icon_name(name) -> str | None:
-    """The bundled icon a name stands for: Lucide name, plain alias, then brand slug."""
+    """The bundled icon a name stands for: Lucide name, plain alias, brand slug, then the closest spelling."""
     n = re.sub(r"[\s_]+", "-", str(name).strip().lower())
     for c in (n, ALIASES.get(n, "")):
         if re.fullmatch(r"[a-z0-9-]+", c) and (ICONS / f"{c}.svg").is_file():
             return c
-    n = n if n in _brands() else n.replace("-", "")
-    return n if n in _brands() else None
+    if n in _brands() or n.replace("-", "") in _brands():
+        return n if n in _brands() else n.replace("-", "")
+    names = {**{p.stem: p.stem for p in ICONS.glob("*.svg")}, **ALIASES}
+    near = difflib.get_close_matches(n, names, 1, 0.8) or [w for w in n.split("-") if w in names]
+    return names[near[0]] if near else None
 
 
 def icon_svg(name: str, hexc: str) -> str | None:
@@ -238,12 +252,16 @@ class PptxCanvas(_Canvas):
         return sh
 
     def text(self, x, y, w, h, paras, lo=12, hi=18, color="ink", font="body", bold=False, italic=False, align="l",
-             anchor="t", pad=0.0):
+             anchor="t", pad=0.0, into=None, name="figure text"):
+        """into: an existing shape to fill, such as the title placeholder, instead of a new text box."""
         from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
         from pptx.util import Inches, Pt
         ps, size = self._fit(paras, w - 2 * pad, h - 2 * pad, lo, hi, bold)
-        tb = self.slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
-        tb.name, tf = "figure text", tb.text_frame
+        box = [Inches(v) for v in (x, y, w, h)]
+        tb = into if into is not None else self.slide.shapes.add_textbox(*box)
+        tb.left, tb.top, tb.width, tb.height = box
+        self._plain(tb, name)
+        tf = tb.text_frame
         tf.word_wrap, tf.auto_size = True, MSO_AUTO_SIZE.NONE
         tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = Inches(pad)
         tf.vertical_anchor = {"t": MSO_ANCHOR.TOP, "m": MSO_ANCHOR.MIDDLE, "b": MSO_ANCHOR.BOTTOM}[anchor]

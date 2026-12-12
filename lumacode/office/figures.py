@@ -378,7 +378,8 @@ def png(spec: dict, theme_name: str | None, path, w: float, h: float | None = No
     validate(spec)
     if h is None:
         each = 0.56 if any(i.get("text") for i in spec.get("items", [])) else 0.36
-        rows = {"bars": ("items", each, 0.3), "layers": ("layers", 0.62, 0), "swimlane": ("lanes", 0.5, 0.5)}
+        rows = {"bars": ("items", each, 0.3), "layers": ("layers", 0.62, 0), "swimlane": ("lanes", 0.5, 0.5),
+                "roadmap": ("lanes", 0.55, 0.5)}
         key, each, extra = rows.get(spec["kind"], ("", 0, 0))
         h = max(0.41 * w, each * len(spec.get(key, [])) + extra)
         if spec["kind"] == "chart" and spec.get("type") == "bar":
@@ -389,11 +390,8 @@ def png(spec: dict, theme_name: str | None, path, w: float, h: float | None = No
     return cv.warnings
 
 
-from . import diagrams as _d  # noqa: E402
+from . import boards as _b, diagrams as _d, graph as _g  # noqa: E402 - they use the helpers above
 
-KINDS.update(_d.KINDS)
-CHECKS.update(_d.CHECKS)
-
-
-from . import graph as _g  # noqa: E402
-KINDS.update(_g.KINDS); CHECKS.update(_g.CHECKS)  # noqa: E702
+for _m in (_d, _g, _b):
+    KINDS.update(_m.KINDS)
+    CHECKS.update(_m.CHECKS)

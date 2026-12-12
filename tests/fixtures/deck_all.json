@@ -366,6 +366,413 @@
    ],
    "highlight_col": 2,
    "notes": "Scorecard."
+  },
+  {
+   "layout": "flow",
+   "title": "Five steps replace fourteen hand-offs",
+   "steps": [
+    {
+     "label": "Receive",
+     "text": "Mailbox and portal",
+     "icon": "mail",
+     "state": "done"
+    },
+    {
+     "label": "Read",
+     "text": "Fields pulled with 98% accuracy",
+     "icon": "file",
+     "state": "done"
+    },
+    {
+     "label": "Match",
+     "text": "Order, receipt, price",
+     "icon": "link",
+     "state": "active"
+    },
+    {
+     "label": "Approve",
+     "text": "Only exceptions reach people",
+     "icon": "check"
+    },
+    {
+     "label": "Pay",
+     "text": "On the discount date",
+     "icon": "credit-card"
+    }
+   ],
+   "notes": "Say it plainly."
+  },
+  {
+   "layout": "layers",
+   "title": "The platform reuses what we already run",
+   "side": "Security and audit",
+   "layers": [
+    {
+     "label": "Channels",
+     "items": [
+      "Email",
+      "Portal",
+      "EDI"
+     ]
+    },
+    {
+     "label": "Agents",
+     "items": [
+      "Reader",
+      "Matcher",
+      "Resolver",
+      "Notifier"
+     ]
+    },
+    {
+     "label": "Data",
+     "items": [
+      "Lakehouse",
+      "Supplier master",
+      "Contracts"
+     ]
+    }
+   ],
+   "notes": "Say it plainly."
+  },
+  {
+   "layout": "roadmap",
+   "title": "Rollout reaches every region by December",
+   "periods": [
+    "Q2",
+    "Q3",
+    "Q4",
+    "Q1"
+   ],
+   "now": "Q2",
+   "lanes": [
+    {
+     "label": "Product",
+     "bars": [
+      {
+       "text": "Matcher v1",
+       "from": "Q2",
+       "to": "Q2",
+       "tone": "accent"
+      },
+      {
+       "text": "Resolver and alerts",
+       "from": "Q3",
+       "to": "Q4"
+      }
+     ]
+    },
+    {
+     "label": "Rollout",
+     "bars": [
+      {
+       "text": "Nordics",
+       "from": "Q2"
+      },
+      {
+       "text": "Europe",
+       "from": "Q3"
+      },
+      {
+       "text": "Asia and Americas",
+       "from": "Q4",
+       "to": "Q1"
+      }
+     ]
+    },
+    {
+     "label": "Data",
+     "bars": [
+      {
+       "text": "Supplier clean-up",
+       "from": "Q2",
+       "to": "Q3",
+       "tone": "gold"
+      },
+      {
+       "text": "Contract sync",
+       "from": "Q3",
+       "to": "Q4",
+       "tone": "positive"
+      }
+     ]
+    }
+   ],
+   "notes": "Say it plainly."
+  },
+  {
+   "layout": "matrix",
+   "title": "Start with matching: high value, low effort",
+   "x": "Effort",
+   "y": "Value",
+   "quadrants": [
+    "Do first",
+    "Plan",
+    "Later",
+    "Skip"
+   ],
+   "items": [
+    {
+     "label": "Three-way match",
+     "x": 25,
+     "y": 88,
+     "highlight": true
+    },
+    {
+     "label": "Query routing",
+     "x": 38,
+     "y": 70
+    },
+    {
+     "label": "Contract reading",
+     "x": 78,
+     "y": 82
+    },
+    {
+     "label": "Tax coding",
+     "x": 66,
+     "y": 48
+    },
+    {
+     "label": "Credit notes",
+     "x": 22,
+     "y": 30
+    },
+    {
+     "label": "Archive search",
+     "x": 80,
+     "y": 18
+    }
+   ],
+   "notes": "Say it plainly."
+  },
+  {
+   "layout": "chart",
+   "title": "Savings build from 1.1M to 2.3M a year",
+   "type": "waterfall",
+   "categories": [
+    "Today",
+    "Matching",
+    "Queries",
+    "Discounts",
+    "Run cost",
+    "Year 2"
+   ],
+   "series": [
+    {
+     "name": "Saving",
+     "values": [
+      1.1,
+      0.7,
+      0.4,
+      0.5,
+      -0.4,
+      2.3
+     ]
+    }
+   ],
+   "unit": "M",
+   "number_format": "0.0",
+   "notes": "Walk the bars left to right."
+  },
+  {
+   "layout": "hero",
+   "title": "One change saves eight days on every invoice",
+   "value": "73%",
+   "label": "faster invoices",
+   "text": "Median cycle time, pilot region",
+   "stats": [
+    {
+     "value": "4,200",
+     "label": "invoices a week",
+     "icon": "file"
+    },
+    {
+     "value": "0.4M",
+     "label": "saved each quarter",
+     "delta": "+12%",
+     "good": true
+    }
+   ],
+   "notes": "Keep it short."
+  },
+  {
+   "layout": "before_after",
+   "title": "Invoices now clear in three days, not eleven",
+   "before": {
+    "value": "11 days",
+    "label": "Before",
+    "text": "Fourteen hand-offs"
+   },
+   "after": {
+    "value": "3 days",
+    "label": "After",
+    "text": "Five steps"
+   },
+   "change": "-73%",
+   "notes": "Keep it short."
+  },
+  {
+   "layout": "bars",
+   "title": "Two regions are ready to start now",
+   "items": [
+    {
+     "label": "Nordics",
+     "value": 92,
+     "target": 80
+    },
+    {
+     "label": "Europe",
+     "value": 81,
+     "target": 80
+    },
+    {
+     "label": "Asia",
+     "value": 54,
+     "target": 80
+    }
+   ],
+   "max": 100,
+   "unit": "%",
+   "notes": "Keep it short."
+  },
+  {
+   "layout": "donut",
+   "title": "Price differences cause half of all exceptions",
+   "parts": [
+    {
+     "label": "Price",
+     "value": 52
+    },
+    {
+     "label": "Missing order",
+     "value": 28
+    },
+    {
+     "label": "Duplicate",
+     "value": 20
+    }
+   ],
+   "center": "600",
+   "center_label": "a week",
+   "notes": "Keep it short."
+  },
+  {
+   "layout": "pipeline",
+   "title": "Data moves through four checked stages",
+   "stages": [
+    {
+     "label": "Collect",
+     "items": [
+      {
+       "label": "Invoices",
+       "text": "Every 5 minutes",
+       "icon": "mail"
+      }
+     ]
+    },
+    {
+     "label": "Clean",
+     "items": [
+      {
+       "label": "Rules",
+       "text": "40 checks"
+      }
+     ]
+    },
+    {
+     "label": "Match",
+     "items": [
+      {
+       "label": "Orders"
+      },
+      {
+       "label": "Receipts"
+      }
+     ]
+    }
+   ],
+   "notes": "Keep it short."
+  },
+  {
+   "layout": "swimlane",
+   "title": "People only step in when a rule fails",
+   "stages": [
+    "Receive",
+    "Match",
+    "Pay"
+   ],
+   "lanes": [
+    {
+     "label": "Agent",
+     "cells": [
+      "Read",
+      {
+       "text": "Match",
+       "tone": "accent"
+      },
+      "Post"
+     ]
+    },
+    {
+     "label": "Finance",
+     "cells": [
+      null,
+      {
+       "text": "Fix exceptions",
+       "tone": "gold"
+      },
+      null
+     ]
+    }
+   ],
+   "notes": "Keep it short."
+  },
+  {
+   "layout": "graph",
+   "title": "Every failed match goes back with a reason",
+   "nodes": [
+    {
+     "id": "a",
+     "label": "Invoice in",
+     "kind": "start"
+    },
+    {
+     "id": "b",
+     "label": "Match order"
+    },
+    {
+     "id": "c",
+     "label": "Within 2%?",
+     "kind": "decision"
+    },
+    {
+     "id": "d",
+     "label": "Pay",
+     "kind": "end"
+    }
+   ],
+   "edges": [
+    {
+     "from": "a",
+     "to": "b"
+    },
+    {
+     "from": "b",
+     "to": "c"
+    },
+    {
+     "from": "c",
+     "to": "d",
+     "label": "Yes"
+    },
+    {
+     "from": "c",
+     "to": "b",
+     "label": "No"
+    }
+   ],
+   "notes": "Keep it short."
   }
  ]
 }

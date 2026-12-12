@@ -7,11 +7,12 @@ from pathlib import Path
 
 import pytest
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from pptx import Presentation
 
 from lumacode import mcp_http
-from lumacode.office import deck, doc
+from lumacode.office import deck, doc, theme as themes
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -44,15 +45,15 @@ def call(s, method, params=None):
     return asyncio.run(mcp_http.handle(s, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}))
 
 
-@pytest.mark.parametrize("theme", ["warm", "cool", "mono"])
+@pytest.mark.parametrize("theme", ["blue", "warm", "cool", "mono"])
 def test_every_block_every_theme(tmp_path, theme):
     spec = project(tmp_path, theme)
     r = doc.build("memo.json", "memo.docx", tmp_path)
     assert r["blocks"] == len(spec["blocks"])
     d = Document(str(tmp_path / "memo.docx"))
-    styles = [p.style.name for p in d.paragraphs]
+    styles = [p.style.name for p, _ in doc._all_paras(d)]
     assert {"Title", "Heading 1", "Heading 2", "Heading 3", "List Bullet", "List Number", "Quote"} <= set(styles)
-    assert len(d.tables) == 2 and len(d.inline_shapes) == 1
+    assert len(d.tables) == 3 and len(d.inline_shapes) == 1
     xml = d.element.xml
     assert "TOC \\o" in xml and "NUMPAGES" in d.sections[0].footer._element.xml
 
@@ -157,8 +158,7 @@ def test_numbered_lists_restart_and_styling(tmp_path):
     num = d.part.numbering_part.element
     for g in groups:
         assert num.xpath(f'string(./w:num[@w:numId="{g}"]/w:lvlOverride/w:startOverride/@w:val)') == "1"
-    accent = doc.THEMES["warm"]["accents"][0].lstrip("#")
-    assert d.styles["Title"].element.xpath("string(./w:pPr/w:pBdr/w:bottom/@w:color)") == accent
+    assert not d.styles["Title"].element.xpath("./w:pPr/w:pBdr")
     foot = d.sections[0].footer.paragraphs[0]._p
     assert all(r.xpath("string(./w:rPr/w:sz/@w:val)") == "18" for r in foot.xpath("./w:r"))
     assert any(t._tbl.tblPr.xpath("string(./w:tblBorders/w:insideH/@w:sz)") == "4" for t in d.tables)
@@ -204,3 +204,208 @@ def test_table_rows_keep_together_and_widths(tmp_path):
     h = [p for p in paras if p.style.name.startswith("Heading")]
     assert h and all(p.paragraph_format.keep_with_next for p in h)
     assert [p for p in paras if p.text == "Intro."][0].paragraph_format.keep_with_next
+
+
+# ---------- themed blocks, covers, contents ----------
+
+FLOW = {"kind": "flow", "steps": [{"label": "Collect"}, {"label": "Match"}, {"label": "Post"}]}
+CHART = {"type": "chart", "chart": "bar",
+         "categories": ["North", "South"], "series": [{"name": "Days", "values": [4, 6]}]}
+
+
+def make(tmp_path, blocks, **top):
+    (tmp_path / "s.json").write_text(json.dumps({"title": "Plan", "blocks": blocks, **top}))
+    r = doc.build("s.json", "s.docx", tmp_path)
+    return Document(str(tmp_path / "s.docx")), r
+
+
+def fill(cell):
+    return cell._tc.xpath("string(./w:tcPr/w:shd/@w:fill)")
+
+
+def role(name, theme="blue"):
+    return themes.get(theme)[name].lstrip("#")
+
+
+def color(run):
+    return str(run.font.color.rgb)
+
+
+def text_block(t="Body."):
+    return {"type": "para", "text": t}
+
+
+@pytest.mark.parametrize("cover", ["band", "page", "none"])
+def test_covers(tmp_path, cover):
+    d, _ = make(tmp_path, [text_block()], cover=cover, kicker="Decision", subtitle="Sub", author="Ops", date="Today")
+    title = [p for p, _ in doc._all_paras(d) if p.style.name == "Title"]
+    assert [p.text for p in title] == ["Plan"] and len(d.tables) == (cover != "none")
+    assert ("PAGE" in d.sections[0].first_page_footer._element.xml) == (cover != "page")
+    assert d.sections[0].different_first_page_header_footer and d.sections[0].header.paragraphs[0].text == "Plan"
+    if cover != "none":
+        assert fill(d.tables[0].cell(0, 0)) == role("dark") and color(title[0].runs[0]) == role("on_dark")
+    if cover == "page":
+        assert d.tables[0].rows[0].height / d.sections[0].page_height == pytest.approx(0.6, abs=0.01)
+        assert d.element.body.xpath('.//w:br[@w:type="page"]') and title[0].runs[0].font.size.pt == 34
+    assert doc.check("s.docx", tmp_path)["issues"] == []
+
+
+def test_cover_default(tmp_path):
+    heads = [{"type": "heading", "text": f"H{i}"} for i in range(4)]
+    assert len(make(tmp_path, heads)[0].tables) == 1
+    assert len(make(tmp_path, heads[:3])[0].tables) == 0
+    assert len(make(tmp_path, heads[:1], subtitle="s")[0].tables) == 1
+
+
+def test_kpis(tmp_path):
+    d, _ = make(tmp_path, [{"type": "kpis", "items": [
+        {"value": "42%", "label": "Auto", "delta": "+3", "good": True},
+        {"value": 7, "label": "Days", "delta": "+1", "good": False},
+        {"value": "9", "label": "Teams", "delta": "flat"}]}])
+    cells = d.tables[0].rows[0].cells
+    assert len(cells) == 5 and [fill(c) for c in cells] == [role("card"), "", role("card"), "", role("card")]
+    assert [color(c.paragraphs[2].runs[0]) for c in cells[::2]] == [role("positive"), role("negative"), role("muted")]
+    v = cells[0].paragraphs[0].runs[0]
+    assert v.text == "42%" and v.font.size.pt == 22 and v.bold
+    assert cells[0]._tc.xpath("string(./w:tcPr/w:tcBorders/w:top/@w:sz)") == "12"
+
+
+def test_figures_captions_and_alt_text(tmp_path):
+    png(tmp_path / "p.png")
+    d, _ = make(tmp_path, [{"type": "figure", **FLOW, "caption": "How it runs"}, {**CHART, "width_in": 4},
+                           {"type": "image", "path": "p.png", "caption": "Figure 9: A photo"}])
+    alt = [x.get("descr") for x in d.element.body.iter(qn("wp:docPr"))]
+    assert alt == ["How it runs", "chart figure: North, South, Days", "Figure 9: A photo"]
+    caps = [p for p in d.paragraphs if p.style.name == "Caption"]
+    assert [p.text for p in caps] == ["Figure 1: How it runs", "Figure 2: A photo"]
+    assert "SEQ Figure" in caps[0]._p.xml
+    assert d.paragraphs[[p.text for p in d.paragraphs].index(caps[0].text) - 1].paragraph_format.keep_with_next
+    assert d.inline_shapes[1].width.inches == pytest.approx(4, abs=0.01)
+    assert not [f for f in tmp_path.rglob("*.png") if f.name != "p.png"]
+
+
+def test_alt_text_is_capped(tmp_path):
+    steps = [{"label": f"Step {i} " + "word " * 20} for i in range(4)]
+    assert len(", ".join(doc._labels({"steps": steps}))) > 250
+    png(tmp_path / "p.png")
+    d, _ = make(tmp_path, [{"type": "image", "path": "p.png", "caption": "long " * 90}])
+    assert len(next(d.element.body.iter(qn("wp:docPr"))).get("descr")) == 250
+
+
+def test_columns_and_code(tmp_path):
+    d, _ = make(tmp_path, [
+        {"type": "columns", "left": {"heading": "For", "items": ["a", "b"]}, "right": {"text": "Against"}},
+        {"type": "code", "lang": "python", "text": "def f():\n    return  1\n"}])
+    left, _, right = d.tables[0].rows[0].cells
+    assert [p.text for p in left.paragraphs] == ["For", "a", "b"] and right.text == "Against"
+    assert color(left.paragraphs[0].runs[0]) == role("accent") and fill(left) == fill(right) == role("card")
+    run = d.tables[1].cell(0, 0).paragraphs[1].runs[0]
+    assert run.text == "def f():\n    return  1" and run.font.size.pt == 9 and run.font.name == "Menlo"
+    assert fill(d.tables[1].cell(0, 0)) == role("tint_neutral")
+
+
+def test_table_tones_total_alignment(tmp_path):
+    d, _ = make(tmp_path, [{"type": "table", "caption": "Costs", "columns": ["Team", "Cost", "State"], "total": True,
+                            "rows": [["A", "1,200", {"text": "Late", "tone": "negative"}], ["B", 800, "Fine"],
+                                     ["All", "2,000", ""]]}])
+    tb = d.tables[0]
+    late = tb.cell(1, 2)
+    assert fill(late) == role("tint_negative") and color(late.paragraphs[0].runs[0]) == role("negative")
+    assert [tb.cell(r, 1).paragraphs[0].alignment for r in (0, 1)] == [WD_ALIGN_PARAGRAPH.RIGHT] * 2
+    assert tb.cell(0, 0).paragraphs[0].alignment is None and tb.cell(3, 0).paragraphs[0].runs[0].bold
+    assert tb.cell(3, 0)._tc.xpath("string(./w:tcPr/w:tcBorders/w:top/@w:color)") == role("ink")
+    assert tb._tbl.tblPr.xpath("string(./w:tblBorders/w:insideV/@w:val)") == "nil" and fill(tb.cell(0, 0)) == ""
+    cap = next(p for p in d.paragraphs if p.style.name == "Caption")
+    assert cap.text == "Table 1: Costs" and cap._p.getnext() is tb._tbl
+
+
+def test_callout_tones_and_nested_lists(tmp_path):
+    tones = {"info": "info", "note": "neutral", "success": "positive", "warning": "gold",
+             "warn": "gold", "risk": "negative"}
+    d, _ = make(tmp_path, [{"type": "callout", "tone": t, "title": "T", "text": "x"} for t in tones]
+                + [{"type": k, "items": ["a", {"text": "b", "sub": ["c"]}]} for k in ("bullets", "numbered")])
+    assert [fill(t.cell(0, 0)) for t in d.tables] == [role("tint_" + v) for v in tones.values()]
+    assert [p.text for p in d.paragraphs if p.style.name == "List Bullet 2"] == ["c", "c"]
+    assert doc.check("s.docx", tmp_path)["issues"] == []
+
+
+TOC = [{"type": "toc"}, {"type": "heading", "text": "First"}, text_block(),
+       {"type": "heading", "level": 2, "text": "Detail"},
+       text_block(), {"type": "pagebreak"}, {"type": "heading", "text": "Second"},
+       {"type": "heading", "level": 2, "text": "Deep"},
+       {"type": "heading", "level": 3, "text": "Hidden"}, text_block()]
+
+
+def test_toc_has_page_numbers_and_links(tmp_path):
+    d, r = make(tmp_path, TOC)
+    lines = [p for p in d.paragraphs if p.style.name.startswith("toc ")]
+    assert [p.text for p in lines] == ["First\t1", "Detail\t1", "Second\t2", "Deep\t2"] and r["warnings"] == []
+    anchors = [a for p in lines for a in p._p.xpath("./w:hyperlink/@w:anchor")]
+    assert anchors == d.element.body.xpath(".//w:bookmarkStart/@w:name") and len(set(anchors)) == 4
+    kinds = d.element.body.xpath(".//w:fldChar/@w:fldCharType")
+    assert kinds == ["begin", "separate", "end"] and "updateFields" not in d.settings.element.xml
+    got = json.loads(Path(doc.doc_import("s.docx", tmp_path)["path"]).read_text())
+    assert [b["type"] for b in got["blocks"]] == [b["type"] for b in TOC]
+
+
+def test_toc_without_renderer(tmp_path, monkeypatch):
+    def broken(*a, **k):
+        raise ValueError("no renderer")
+    monkeypatch.setattr(doc, "_render", broken)
+    d, r = make(tmp_path, TOC)
+    assert [p.text for p in d.paragraphs if p.style.name.startswith("toc ")] == ["First", "Detail", "Second", "Deep"]
+    assert len(r["warnings"]) == 1 and "page numbers" in r["warnings"][0]
+
+
+def test_typography_and_properties(tmp_path):
+    d, _ = make(tmp_path, [text_block()], author="Ops")
+    n, h = d.styles["Normal"], d.styles["Heading 1"]
+    assert (n.font.size.pt, n.paragraph_format.line_spacing, n.paragraph_format.space_after.pt) == (10.5, 1.15, 6)
+    assert (h.font.size.pt, h.paragraph_format.space_before.pt, h.paragraph_format.keep_with_next) == (17, 18, True)
+    rf = h.element.rPr.rFonts
+    assert {rf.get(qn(f"w:{a}")) for a in ("ascii", "hAnsi", "eastAsia", "cs")} == {themes.get("blue")["fonts"]["head"]}
+    assert d.styles.element.xpath("string(.//w:rPrDefault//w:lang/@w:val)") == "en-GB"
+    assert (d.core_properties.title, d.core_properties.author) == ("Plan", "Ops")
+
+
+PPR = ["pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "suppressLineNumbers",
+       "pBdr", "shd", "tabs", "spacing", "ind", "contextualSpacing", "jc", "outlineLvl", "rPr"]
+RPR = ["rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "noProof", "color", "spacing", "kern", "sz", "szCs", "lang"]
+
+
+def test_element_order(tmp_path):
+    """Word refuses a file whose property elements are out of schema order."""
+    everything = json.loads((FIX / "doc_all.json").read_text())["blocks"] + [
+        {"type": "kpis", "items": [{"value": "1", "label": "a"}, {"value": "2", "label": "b"}]},
+        {"type": "columns", "left": {"items": ["a"]}, "right": {"heading": "h", "text": "b"}},
+        {"type": "code", "text": "x"},
+        {"type": "table", "columns": ["a", "b"], "rows": [[{"text": "x", "tone": "gold"}, 1], ["t", 2]], "total": True}]
+    png(tmp_path / "chart.png")
+    d, _ = make(tmp_path, everything, cover="page", kicker="k", subtitle="s")
+    seen = {}
+    for tag, order in (("tcPr", doc.TCPR), ("tblPr", doc.TBLPR), ("pPr", PPR), ("rPr", RPR)):
+        for el in [*d.element.body.iter(qn(f"w:{tag}"))]:
+            names = [k.tag.split("}")[1] for k in el]
+            assert names == sorted(names, key=list(order).index) and len(set(names)) == len(names), (tag, names)
+            seen[tag] = seen.get(tag, 0) + 1
+    assert len(seen) == 4
+
+
+@pytest.mark.parametrize("block,where", [
+    ({"type": "kpis", "items": [{"value": "1", "label": "a"}]}, r"block 1 \(kpis\)"),
+    ({"type": "figure", "kind": "nope"}, r"block 1 \(figure\)"),
+    ({**CHART, "chart": "pie"}, r"block 1 \(chart\)"),
+    ({"type": "columns", "left": {"text": "a"}}, r"block 1 \(columns\): 'right'"),
+    ({"type": "code"}, r"block 1 \(code\)"),
+    ({"type": "table", "columns": ["a"], "rows": [[{"text": "x", "tone": "pink"}]]}, r"block 1 \(table\): row 1: tone"),
+    ({"type": "callout", "text": "x", "tone": "loud"}, r"block 1 \(callout\): tone"),
+    ({"type": "bullets", "items": [{"text": "a", "sub": "b"}]}, r"block 1 \(bullets\): item 1")])
+def test_bad_blocks_are_named(tmp_path, block, where):
+    with pytest.raises(ValueError, match=where):
+        make(tmp_path, [block])
+
+
+def test_bad_theme_and_cover(tmp_path):
+    for bad in ({"theme": "ink"}, {"cover": "huge"}):
+        with pytest.raises(ValueError, match="spec: "):
+            make(tmp_path, [text_block()], **bad)

@@ -1,4 +1,5 @@
-"""JSON spec -> .xlsx with XlsxWriter. Sheet types here: table and notes.
+"""JSON spec -> .xlsx with XlsxWriter. Sheet types here: table and notes;
+dashboard and tracker are in sheet_views.py.
 
 build() writes the workbook twice: LibreOffice works out the formulas of the first copy, and the second copy stores
 those results, so previews and phones show real numbers. Excel still calculates everything again when it opens the file.
@@ -26,7 +27,8 @@ from . import theme, xlsx_calc
 from .deck import _need, safe
 from .deck import render as _render
 
-NUM = {"int": "#,##0", "number": "#,##0.0", "percent": "0.0%", "date": "d mmm yyyy", "text": "General"}
+NUM = {"int": "#,##0", "number": "#,##0.0", "percent": "0.0%", "date": "d mmm yyyy", "text": "General",
+       "progress": "0%"}
 FORMATS = ("text", "int", "number", "money", "percent", "date")
 NUMERIC = ("int", "number", "money", "percent")
 TOTALS = {"sum": ("sum", 109), "avg": ("average", 101), "count": ("count", 103),
@@ -237,9 +239,11 @@ def _register(book: Book) -> None:
     """Place every table before any sheet is written, so a first tab can refer to later ones."""
     used: set[str] = set()
     for s in book.spec["sheets"]:
-        if s["type"] != "table":
+        if s["type"] not in ("table", "tracker"):
             continue
-        rows, header = _rows(s, f"sheet '{s['name']}'", book.root), 3 if s.get("source") else 2
+        strip = 3 if s["type"] == "tracker" else 0  # the rows of counts above a tracker
+        s = sheet_views.plain(s) if strip else s
+        rows, header = _rows(s, f"sheet '{s['name']}'", book.root), (3 if s.get("source") else 2) + strip
         book.tables[s["name"]] = {
             "table": _table_name(s["name"], used), "cols": [c["name"] for c in s["columns"]],
             "formats": {c["name"]: c.get("format", "text") for c in s["columns"]},
@@ -283,7 +287,7 @@ def _table(book: Book, ws, s: dict) -> None:
     has_total = any(c.get("total") for c in cols)
     widths = [_width(book, ws, c, i, t) for i, c in enumerate(cols)]
     heads = [book.fmt(bold=True, font_color="on_dark", bg_color="dark", text_wrap=True,
-                      indent=2 * (_align(c)["align"] == "right"),
+                      indent=2 if _align(c)["align"] == "right" else 1,
                       **_align(c)) for c in cols]
     formulas = [THIS_ROW.sub(lambda m: f"{t['table']}[[#This Row],[{m[1] or m[2]}]]", c.get("formula", ""))
                 for c in cols]
@@ -330,7 +334,8 @@ def _column(book: Book, ws, c: dict, i: int, t: dict, formula: str) -> None:
     kind = t["formats"][c["name"]]
     typed = kind in NUMERIC and not formula and c.get("rule") != "bars"  # blue on blue is hard to read
     fmt = book.fmt(num_format=_pad(book.num(kind)), font_color="info" if typed else "ink",
-                   bottom=1, bottom_color="line", text_wrap=kind == "text", **_align(c))
+                   bottom=1, bottom_color="line", text_wrap=kind == "text",
+                   indent=int(_align(c)["align"] == "left"), **_align(c))
     for n, r in enumerate(t["rows"]):
         row, v = t["first"] + n, r[i]
         if formula:
@@ -465,6 +470,7 @@ def check(path, root=None) -> dict:
     for (sheet, a1), c in cells.items():
         issues += [{"sheet": sheet, "cell": a1, "kind": k, "detail": d}
                    for k, d in _cell_issues(c, a1 in heads.get(sheet, ()))]
+    issues += sheet_views.chart_issues(cells)
     stats = {"sheets": len(heads), "cells": len(cells), "recalculated": fresh is not None,
              "formulas": sum(c["formula"] is not None for c in cells.values())}
     return {"ok": not issues, "issues": issues, "stats": stats}
@@ -520,3 +526,6 @@ def _col(letters: str) -> int:
 
 def render(path, root=None) -> dict:
     return _render(path, root, prefix="page")
+
+
+from . import sheet_views  # noqa: E402  (last, because it uses the names above and adds its sheet types to them)

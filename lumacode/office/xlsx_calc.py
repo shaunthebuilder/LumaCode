@@ -1,7 +1,8 @@
 """Work out a workbook's formulas with headless LibreOffice and hand back the values.
 
 Writers like XlsxWriter store no results, so previews show 0. LibreOffice also trusts stored results when the file says
-Excel made it, so the copy it opens claims to come from LumaCode, which makes it calculate everything again."""
+Excel made it, and always when it holds charts. So the copy it opens claims to come from LumaCode and carries no
+results, which makes it calculate everything again."""
 from __future__ import annotations
 
 import re
@@ -16,6 +17,7 @@ from lxml import etree
 NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
       "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
 ERRORS = ("#REF!", "#NAME?", "#DIV/0!", "#VALUE!", "#N/A", "#NUM!", "#NULL!")
+STORED = re.compile(rb"(<f(?:>|\s[^>]*>)(?:[^<]*</f>)?)<v>[^<]*</v>")  # a formula's stored result
 _PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True)
 
 
@@ -80,7 +82,7 @@ def recalc(path: str | Path, timeout: int = 90) -> dict[tuple[str, str], dict] |
                 b = z.read(n)
                 if n == "docProps/app.xml":
                     b = re.sub(rb"<Application>[^<]*</Application>", b"<Application>LumaCode</Application>", b)
-                o.writestr(n, b)
+                o.writestr(n, STORED.sub(rb"\1", b) if n.startswith("xl/worksheets/") else b)
         try:
             subprocess.run([exe, f"-env:UserInstallation={(Path(tmp) / 'lo').as_uri()}", "--headless", "--convert-to",
                             "xlsx:Calc MS Excel 2007 XML", "--outdir", str(out), str(src)],

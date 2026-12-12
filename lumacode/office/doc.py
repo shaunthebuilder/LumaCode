@@ -1,21 +1,27 @@
 """JSON spec -> Word document (python-docx), plus lint, render, import and tracked-change revision.
 
-Built-in styles (Title, Heading 1-3, List Bullet, List Number, Quote, Table Grid) are restyled with the
-deck themes so Word's navigation pane and TOC work. Fonts: Georgia headings, Calibri 11 pt body."""
+Built-in styles (Title, Heading 1-3, List Bullet, List Number, Quote, Caption) are restyled from theme.py, so
+Word's navigation pane and contents list work. A document with a toc is built twice: the first pass is rendered
+to learn each heading's page, the second writes those numbers into the contents field."""
 from __future__ import annotations
 
+import io
 import json
 import math
 import re
 import shutil
 import subprocess
+import tempfile
+import unicodedata
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
 from docx import Document
-from docx.enum.section import WD_ORIENT  # noqa: F401  (kept for callers that want landscape later)
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_ROW_HEIGHT_RULE, WD_TABLE_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING, WD_TAB_ALIGNMENT, WD_TAB_LEADER
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Inches, Pt, RGBColor
@@ -23,16 +29,25 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
-from .deck import EM, col_shares, pick_row, THEMES as _DECK_THEMES, render as _render, safe
+from . import figures, theme
+from .deck import _need, col_shares, EM, pick_row, render as _render, safe
 
-HEAD, BODY = "Georgia", "Calibri"
-THEMES = {k: _DECK_THEMES[k] for k in ("warm", "cool", "mono")}
+THEMES = tuple(k for k in theme.THEMES if k != "ink")  # ink is for dark pages, which paper is not
 PAGES = {"A4": (Cm(21.0), Cm(29.7)), "Letter": (Inches(8.5), Inches(11))}
 MARGIN = Cm(2.54)
-BLOCKS = ("heading", "para", "bullets", "numbered", "table", "callout", "quote", "image", "pagebreak", "toc")
-TONES = {"info": 2, "note": 1, "success": 1, "warn": 0, "warning": 0, "risk": 0}
+COVERS = ("band", "page", "none")
+TINTS = {"info": ("tint_info", "info"), "positive": ("tint_positive", "positive"), "gold": ("tint_gold", "gold"),
+         "negative": ("tint_negative", "negative"), "neutral": ("tint_neutral", "soft")}  # tone -> fill, strong
+TONES = {"info": "info", "note": "neutral", "success": "positive", "warn": "gold", "warning": "gold",
+         "risk": "negative"}  # callout tone -> TINTS
+NUMERIC = re.compile(r"^[\s$€£₹%+\-.,:/0-9xX()kKmMbB]*\d[\s$€£₹%+\-.,:/0-9xX()kKmMbB]*$")
 PLACEHOLDER = re.compile(r"TODO|XXX|lorem|\[to confirm", re.I)
 INLINE = re.compile(r"(\*\*[^*]+\*\*|\*[^*\s][^*]*\*)")
+CODE_FONT, CODE_ALT = "Menlo", "Consolas,Courier New"
+PAGE_MARK = "9999"  # stands in for every contents page number while the first pass is measured
+# Word refuses files whose children are out of schema order; LibreOffice does not notice
+TCPR = ("tcW", "gridSpan", "vMerge", "tcBorders", "shd", "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign")
+TBLPR = ("tblStyle", "tblW", "jc", "tblBorders", "shd", "tblLayout", "tblCellMar", "tblLook")
 
 
 def _rgb(h: str) -> RGBColor:
@@ -41,284 +56,692 @@ def _rgb(h: str) -> RGBColor:
 
 # ---------- validation ----------
 
-def _need(cond, where, msg):
-    if not cond:
-        raise ValueError(f"{where}: {msg}")
+def _is_text(v):
+    return isinstance(v, str) and bool(v.strip())
+
+
+def _is_value(v):
+    return _is_text(v) or (isinstance(v, (int, float)) and not isinstance(v, bool))
+
+
+def _txt(v) -> str:
+    """The words of a table cell or list item, whichever way it was written."""
+    v = v.get("text") if isinstance(v, dict) else v
+    return "" if v is None else str(v)
+
+
+def _v_text(b, where):
+    _need(_is_text(b.get("text")), where, "'text' must be text")
+
+
+def _v_heading(b, where):
+    _v_text(b, where)
+    _need(b.get("level", 1) in (1, 2, 3), where, "level must be 1, 2 or 3")
+
+
+def _v_callout(b, where):
+    _v_text(b, where)
+    _need(b.get("tone", "info") in TONES, where, f"tone must be one of {', '.join(TONES)}")
+
+
+def _v_list(b, where):
+    items = b.get("items")
+    _need(isinstance(items, list) and items, where, "'items' must be a non-empty list of text")
+    for j, it in enumerate(items, 1):
+        _need(_is_text(_txt(it) if isinstance(it, dict) else it), where, f"item {j} must be text or {{text, sub}}")
+        sub = it.get("sub", []) if isinstance(it, dict) else []
+        _need(isinstance(sub, list) and all(_is_text(x) for x in sub), where, f"item {j}: 'sub' must be a list of text")
+
+
+def _v_table(b, where):
+    cols, rows = b.get("columns"), b.get("rows")
+    _need(isinstance(cols, list) and cols, where, "'columns' must be a non-empty list")
+    _need(isinstance(rows, list) and rows, where, "'rows' must be a non-empty list")
+    for j, r in enumerate(rows, 1):
+        _need(isinstance(r, list) and len(r) == len(cols), where,
+              f"row {j} has {len(r) if isinstance(r, list) else '?'} cells for {len(cols)} columns")
+        for v in r:
+            if isinstance(v, dict):
+                _need(_is_value(v.get("text")), where, f"row {j}: a cell object needs 'text'")
+                _need(v.get("tone") in (None, *TINTS), where, f"row {j}: tone must be one of {', '.join(TINTS)}")
+    pick_row(b.get("highlight_row"), [_txt(r[0]) for r in rows], where)
+
+
+def _v_kpis(b, where):
+    items = b.get("items")
+    _need(isinstance(items, list) and 2 <= len(items) <= 4, where, "'items' must be a list of 2 to 4")
+    for j, k in enumerate(items, 1):
+        _need(isinstance(k, dict) and _is_value(k.get("value")) and _is_value(k.get("label")), where,
+              f"item {j} needs 'value' and 'label'")
+        _need(k.get("delta") is None or _is_value(k["delta"]), where, f"item {j}: 'delta' must be text")
+        _need(k.get("good") in (None, True, False), where, f"item {j}: 'good' must be true or false")
+
+
+def _v_columns(b, where):
+    for side in ("left", "right"):
+        d = b.get(side)
+        _need(isinstance(d, dict), where, f"'{side}' must be an object with 'text' or 'items'")
+        if "items" in d:
+            _need(isinstance(d["items"], list) and d["items"] and all(_is_text(x) for x in d["items"]), where,
+                  f"{side}: 'items' must be a non-empty list of text")
+        else:
+            _need(_is_text(d.get("text")), where, f"{side} needs 'text' or 'items'")
+
+
+def _v_width(b, where):
+    w = b.get("width_in")
+    _need(w is None or (isinstance(w, (int, float)) and not isinstance(w, bool) and w > 0), where,
+          "'width_in' must be a number above 0")
+
+
+def _v_image(b, where):
+    _need(_is_text(b.get("path")), where, "'path' must be text")
+    _v_width(b, where)
+
+
+def _v_figure(b, where):
+    _v_width(b, where)
+    figures.validate(_fig_spec(b), where)
 
 
 def validate(spec: dict) -> None:
     _need(isinstance(spec, dict), "spec", "must be a JSON object")
-    _need(isinstance(spec.get("title"), str) and spec["title"].strip(), "spec", "needs a 'title'")
-    _need(spec.get("theme", "warm") in THEMES, "spec", f"theme must be one of {', '.join(THEMES)}")
+    _need(_is_text(spec.get("title")), "spec", "needs a 'title'")
+    _need((spec.get("theme") or theme.DEFAULT) in THEMES, "spec", f"theme must be one of {', '.join(THEMES)}")
     _need(spec.get("page", "A4") in PAGES, "spec", "page must be A4 or Letter")
+    _need(spec.get("cover") in (None, *COVERS), "spec", f"cover must be one of {', '.join(COVERS)}")
+    for k in ("subtitle", "kicker", "author", "date"):
+        _need(spec.get(k) is None or isinstance(spec[k], str), "spec", f"'{k}' must be text")
     bl = spec.get("blocks")
     _need(isinstance(bl, list) and bl, "spec", "'blocks' must be a non-empty list")
     for i, b in enumerate(bl, 1):
         t = b.get("type") if isinstance(b, dict) else None
+        _need(isinstance(t, str) and t in BLOCKS, f"block {i}", f"type must be one of {', '.join(BLOCKS)}")
         where = f"block {i} ({t})"
-        _need(t in BLOCKS, f"block {i}", f"type must be one of {', '.join(BLOCKS)}")
-        def txt(k):
-            _need(isinstance(b.get(k), str) and b[k].strip(), where, f"'{k}' must be text")
-        if t == "heading":
-            txt("text")
-            _need(b.get("level", 1) in (1, 2, 3), where, "level must be 1, 2 or 3")
-        elif t in ("para", "callout", "quote"):
-            txt("text")
-        elif t in ("bullets", "numbered"):
-            it = b.get("items")
-            _need(isinstance(it, list) and it and all(isinstance(x, str) for x in it), where,
-                  "'items' must be a non-empty list of text")
-        elif t == "table":
-            cols, rows = b.get("columns"), b.get("rows")
-            _need(isinstance(cols, list) and cols, where, "'columns' must be a non-empty list")
-            _need(isinstance(rows, list) and rows, where, "'rows' must be a non-empty list")
-            for j, r in enumerate(rows, 1):
-                _need(isinstance(r, list) and len(r) == len(cols), where,
-                      f"row {j} has {len(r) if isinstance(r, list) else '?'} cells for {len(cols)} columns")
-            pick_row(b.get("highlight_row"), [r[0] for r in rows], where)
-        elif t == "image":
-            txt("path")
+        _need(b.get("caption") is None or isinstance(b["caption"], str), where, "'caption' must be text")
+        BLOCKS[t][0](b, where)
+    _need(sum(b["type"] == "toc" for b in bl) < 2, "spec", "only one toc block is allowed")
 
 
-# ---------- styling helpers ----------
+# ---------- XML helpers ----------
+
+def _el(tag, **attrs):
+    e = OxmlElement(f"w:{tag}")
+    for k, v in attrs.items():
+        e.set(qn(f"w:{k}"), str(v).lstrip("#"))
+    return e
+
+
+def _put(parent, el, order):
+    """Insert el where the schema wants it, replacing any earlier one."""
+    for old in parent.findall(el.tag):
+        parent.remove(old)
+    name = el.tag.split("}")[1]
+    parent.insert_element_before(el, *(f"w:{t}" for t in order[order.index(name) + 1:]))
+
 
 def _font(style, name, size=None, color=None, bold=None, italic=None):
     f = style.font
     f.name = name
     rf = style.element.get_or_add_rPr().find(qn("w:rFonts"))
-    if rf is not None:  # theme fonts override explicit ones; drop them
-        for a in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
-            rf.attrib.pop(qn(a), None)
-    if size:
-        f.size = Pt(size)
+    for a in ("asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme"):  # theme fonts would override ours
+        rf.attrib.pop(qn(f"w:{a}"), None)
+    for a in ("eastAsia", "cs"):
+        rf.set(qn(f"w:{a}"), name)
+    for el in style.element.rPr.findall(qn("w:spacing")):  # the stock Title and Subtitle are letter-spaced
+        style.element.rPr.remove(el)
+    f.size = Pt(size) if size else f.size
+    f.bold = f.bold if bold is None else bold
+    f.italic = f.italic if italic is None else italic
     if color is not None:
         f.color.rgb = color
-    if bold is not None:
-        f.bold = bold
-    if italic is not None:
-        f.italic = italic
 
 
-def _shade(cell, hexcolor):
-    tcPr = cell._tc.get_or_add_tcPr()
-    shd = OxmlElement("w:shd")
-    shd.set(qn("w:val"), "clear"), shd.set(qn("w:color"), "auto"), shd.set(qn("w:fill"), hexcolor.lstrip("#"))
-    tcPr.append(shd)
+def _space(p, before=0, after=0, line=None, keep=None):
+    """Paragraph spacing in points, on a paragraph or a style."""
+    f = p.paragraph_format
+    f.space_before, f.space_after = Pt(before), Pt(after)
+    if line is not None:
+        f.line_spacing = line
+    if keep is not None:
+        f.keep_with_next = keep
+    return p
 
 
-def _borders(cell, left_hex):
-    tcPr = cell._tc.get_or_add_tcPr()
-    b = OxmlElement("w:tcBorders")
-    for side in ("top", "left", "bottom", "right"):
-        e = OxmlElement(f"w:{side}")
-        if side == "left":
-            e.set(qn("w:val"), "single"), e.set(qn("w:sz"), "24"), e.set(qn("w:color"), left_hex.lstrip("#"))
-        else:
-            e.set(qn("w:val"), "nil")
-        b.append(e)
-    tcPr.append(b)
+def _run(p, text, size=None, color=None, bold=None, font=None):
+    r = p.add_run(str(text))
+    r.font.size = Pt(size) if size else None
+    r.bold = bold
+    if color is not None:
+        r.font.color.rgb = color
+    if font:
+        r.font.name = font
+        for a in ("eastAsia", "cs"):
+            r._r.rPr.rFonts.set(qn(f"w:{a}"), font)
+    return r
 
 
 def _inline(p, text, bold=False, color=None):
+    """Text with **bold** and *italic* marks."""
     for part in INLINE.split(text):
         if not part:
             continue
-        if part.startswith("**") and part.endswith("**") and len(part) > 4:
-            r = p.add_run(part[2:-2]); r.bold = True
-        elif part.startswith("*") and part.endswith("*") and len(part) > 2:
-            r = p.add_run(part[1:-1]); r.italic = True
-        else:
-            r = p.add_run(part)
-        if bold:
-            r.bold = True
-        if color is not None:
-            r.font.color.rgb = color
+        strong = part.startswith("**") and part.endswith("**") and len(part) > 4
+        slanted = not strong and part.startswith("*") and part.endswith("*") and len(part) > 2
+        r = _run(p, part[2:-2] if strong else part[1:-1] if slanted else part, color=color,
+                 bold=True if strong or bold else None)
+        if slanted:
+            r.italic = True
 
 
-def _rpr(size=None, color=None):
-    rp = OxmlElement("w:rPr")
-    if color is not None:
-        e = OxmlElement("w:color"); e.set(qn("w:val"), str(color)); rp.append(e)
-    if size is not None:
-        for tag in ("w:sz", "w:szCs"):
-            e = OxmlElement(tag); e.set(qn("w:val"), str(int(size * 2))); rp.append(e)
-    return rp
+def _field(p, instr, cached="1", size=None, color=None):
+    """A complex field with its last known result, so it reads right before Word updates it."""
+    for kind, text in (("begin", None), (None, instr), ("separate", None), ("t", cached), ("end", None)):
+        r = _run(p, cached if kind == "t" else "", size, color)
+        if kind is None:
+            it = _el("instrText")
+            it.set(qn("xml:space"), "preserve")
+            it.text = f" {text} "
+            r._r.append(it)
+        elif kind != "t":
+            r._r.append(_el("fldChar", fldCharType=kind))
 
 
-def _field(p, instr, placeholder="1", size=None, color=None):
-    """A complex field; size/color style every run so the field matches its surrounding text."""
-    def fc(kind):
-        r = OxmlElement("w:r")
-        if size is not None or color is not None:
-            r.append(_rpr(size, color))
-        e = OxmlElement("w:fldChar"); e.set(qn("w:fldCharType"), kind); r.append(e)
-        return r
-    def run():
-        r = OxmlElement("w:r")
-        if size is not None or color is not None:
-            r.append(_rpr(size, color))
-        return r
-    p._p.append(fc("begin"))
-    r = run(); it = OxmlElement("w:instrText"); it.set(qn("xml:space"), "preserve"); it.text = instr
-    r.append(it); p._p.append(r)
-    p._p.append(fc("separate"))
-    r = run(); t = OxmlElement("w:t"); t.text = placeholder; r.append(t); p._p.append(r)
-    p._p.append(fc("end"))
+def _shade(cell, hexcolor):
+    _put(cell._tc.get_or_add_tcPr(), _el("shd", val="clear", color="auto", fill=hexcolor), TCPR)
+
+
+def _edges(cell, **sides):
+    """Cell borders: side=(eighths of a point, colour)."""
+    b = _el("tcBorders")
+    for side in ("top", "left", "bottom", "right"):
+        if side in sides:
+            b.append(_el(side, val="single", sz=sides[side][0], space=0, color=sides[side][1]))
+    _put(cell._tc.get_or_add_tcPr(), b, TCPR)
+
+
+def _margins(tag, top, side):
+    m = _el(tag)
+    for name, tw in (("top", top), ("left", side), ("bottom", top), ("right", side)):
+        m.append(_el(name, w=tw, type="dxa"))
+    return m
+
+
+def _grid(doc, widths, rows=1, style=None, pad=(80, 120)):
+    """A fixed-width table across the text area. Centred, so Word does not hang it out by the cell padding."""
+    tb = doc.add_table(rows=rows, cols=len(widths))
+    if style:
+        tb.style = doc.styles[style]
+    tb.autofit, tb.alignment = False, WD_TABLE_ALIGNMENT.CENTER
+    pr = tb._tbl.tblPr
+    _put(pr, _el("tblW", w=round(sum(widths) / 635), type="dxa"), TBLPR)
+    _put(pr, _margins("tblCellMar", *pad), TBLPR)
+    for k, w in enumerate(widths):
+        tb.columns[k].width = w
+    for row in tb.rows:
+        for k, cell in enumerate(row.cells):
+            cell.width = widths[k]
+            _space(cell.paragraphs[0], line=1.0)
+    return tb
+
+
+def _split(usable, n, gap=Inches(0.12)):
+    """Widths of n equal cells with gap columns between them."""
+    w = int((usable - gap * (n - 1)) / n)
+    return [gap if i % 2 else w for i in range(2 * n - 1)]
+
+
+def _next_para(cell, first):
+    return _space(cell.paragraphs[0] if first else cell.add_paragraph(), line=1.0)
+
+
+def _spacer(doc):
+    """The small gap after a table."""
+    f = _space(doc.add_paragraph(), after=6).paragraph_format
+    f.line_spacing_rule, f.line_spacing = WD_LINE_SPACING.EXACTLY, Pt(4)
+
+
+def _keep_last(doc):
+    """Keep the paragraph just above with whatever comes next."""
+    if doc.paragraphs:
+        doc.paragraphs[-1].paragraph_format.keep_with_next = True
 
 
 class Ctx:
+    """What one build carries between blocks; pictures are drawn once and reused by the second pass."""
+
     def __init__(self, spec, root):
         self.spec, self.root = spec, Path(root)
-        self.t = THEMES[spec.get("theme", "warm")]
+        self.t = theme.get(spec.get("theme"))
+        self.fonts = self.t["fonts"]
+        w, h = PAGES[spec.get("page", "A4")]
+        self.usable, self.tall = w - 2 * MARGIN, h - 2 * MARGIN
+        self.warnings, self.pngs, self.counts = [], {}, {}
+        self.heads = [(b.get("level", 1), b["text"]) for b in spec["blocks"]
+                      if b["type"] == "heading" and b.get("level", 1) < 3]
+        self.has_toc = any(b["type"] == "toc" for b in spec["blocks"])
+        self.pages, self.marked = None, 0
 
-    def c(self, k):
-        return _rgb(self.t[k])
-
-    def acc(self, i):
-        a = self.t["accents"]
-        return a[i % len(a)]
+    def c(self, role):
+        return _rgb(self.t[role])
 
 
-def _setup(doc, c, spec):
+# ---------- page setup and styles ----------
+
+def _setup(doc, c, cover):
     sec = doc.sections[0]
-    sec.page_width, sec.page_height = PAGES[spec.get("page", "A4")]
+    sec.page_width, sec.page_height = PAGES[c.spec.get("page", "A4")]
     sec.left_margin = sec.right_margin = sec.top_margin = sec.bottom_margin = MARGIN
-    st = doc.styles
-    _font(st["Normal"], BODY, 11, c.c("ink"))
-    st["Normal"].paragraph_format.widow_control = True
-    _font(st["Title"], HEAD, 26, c.c("ink"))
-    _font(st["Subtitle"], BODY, 13, c.c("muted"), italic=False)
-    for lvl, size, col in ((1, 16, _rgb(c.acc(0))), (2, 13, c.c("ink")), (3, 11.5, c.c("muted"))):
-        _font(st[f"Heading {lvl}"], HEAD, size, col, bold=True)
-    for n in ("List Bullet", "List Number", "Caption"):
-        _font(st[n], BODY, 11 if n != "Caption" else 9, c.c("ink") if n != "Caption" else c.c("muted"))
-    _font(st["Quote"], HEAD, 12, c.c("ink"), italic=True)
-    fp = sec.footer.paragraphs[0]
-    fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    muted = c.c("muted")
-    for part in ("Page ", "PAGE", " of ", "NUMPAGES"):
-        if part.isupper():
-            _field(fp, part, size=9, color=str(muted))
-        else:
-            r = fp.add_run(part); r.font.size = Pt(9); r.font.color.rgb = muted
-    _title_rule(st["Title"], c.acc(0))
-    upd = OxmlElement("w:updateFields"); upd.set(qn("w:val"), "true")  # Word refreshes TOC/fields on open
-    doc.settings.element.append(upd)
+    _styles(doc, c)
+    _props(doc, c.spec)
+    sec.different_first_page_header_footer = True
+    _run(sec.header.paragraphs[0], c.spec["title"], 9, c.c("muted"))
+    for foot in (sec.footer, *(() if cover == "page" else (sec.first_page_footer,))):
+        p = foot.paragraphs[0]
+        p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        for text, code in (("Page ", "PAGE"), (" of ", "NUMPAGES")):
+            _run(p, text, 9, c.c("muted"))
+            _field(p, code, size=9, color=c.c("muted"))
 
 
-def _title_rule(style, hexcolor):
-    """Recolour the Title style's bottom rule (Word's default is blue 4F81BD) to the theme accent."""
-    pPr = style.element.get_or_add_pPr()
-    bdr = pPr.find(qn("w:pBdr"))
-    if bdr is None:
-        bdr = OxmlElement("w:pBdr"); pPr.append(bdr)
-    bot = bdr.find(qn("w:bottom"))
-    if bot is None:
-        bot = OxmlElement("w:bottom"); bdr.append(bot)
-    bot.set(qn("w:val"), "single"), bot.set(qn("w:sz"), "8"), bot.set(qn("w:space"), "4")
-    bot.set(qn("w:color"), hexcolor.lstrip("#"))
+def _props(doc, spec):
+    cp = doc.core_properties
+    cp.title, cp.author, cp.comments, cp.language = spec["title"], spec.get("author") or "", "", "en-GB"
+    cp.created = cp.modified = datetime.now(timezone.utc)
+    for lang in doc.styles.element.iter(qn("w:lang")):
+        lang.set(qn("w:val"), "en-GB")
 
 
-def _tint(hexcolor, k=0.45):
-    """Mix a colour toward white; k is how much of the colour is kept."""
-    h = hexcolor.lstrip("#")
-    return "".join(f"{round(int(h[i:i + 2], 16) * k + 255 * (1 - k)):02X}" for i in (0, 2, 4))
+def _styles(doc, c):
+    st, head, body, strong = doc.styles, c.fonts["head"], c.fonts["body"], c.t["head_bold"]
+    _font(st["Normal"], body, 10.5, c.c("ink"))
+    _space(st["Normal"], after=6, line=1.15).paragraph_format.widow_control = True
+    _font(st["Title"], head, 26, c.c("ink"), bold=strong)
+    _space(st["Title"], after=6, line=1.05)
+    rule = st["Title"].element.pPr.find(qn("w:pBdr"))
+    if rule is not None:
+        rule.getparent().remove(rule)
+    _font(st["Subtitle"], body, 13, c.c("muted"), italic=False)
+    for lvl, size, role, before, after in ((1, 17, "accent", 18, 6), (2, 13, "ink", 12, 4), (3, 11, "soft", 8, 3)):
+        _font(st[f"Heading {lvl}"], head, size, c.c(role), bold=strong or lvl == 3)
+        _space(st[f"Heading {lvl}"], before, after, keep=True)
+    _font(st["Caption"], body, 9, c.c("muted"), bold=False)
+    _font(st["Quote"], head, 12, c.c("ink"), italic=True)
+    for n in ("List Bullet", "List Number", "List Bullet 2"):
+        _space(st[n], after=3)
+        for e in st[n].element.pPr.findall(qn("w:contextualSpacing")):
+            st[n].element.pPr.remove(e)
+    for lvl in (1, 2, 3):
+        s = st.add_style(f"toc {lvl}", WD_STYLE_TYPE.PARAGRAPH, builtin=True)
+        s.base_style = st["Normal"]
+        _space(s, after=3).paragraph_format.left_indent = Inches(0.2 * (lvl - 1))
+        s.paragraph_format.tab_stops.add_tab_stop(c.usable, WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)
+    _code_fallback(doc)
+
+
+def _code_fallback(doc):
+    """Name stand-ins for the code font, for machines that do not have it."""
+    part = doc.part.part_related_by(RT.FONT_TABLE)
+    entry = (f'<w:font w:name="{CODE_FONT}"><w:altName w:val="{CODE_ALT}"/><w:family w:val="modern"/>'
+             '<w:pitch w:val="fixed"/></w:font></w:fonts>')
+    part._blob = part.blob.replace(b"</w:fonts>", entry.encode())
+
+
+# ---------- cover ----------
+
+def _cover_kind(spec) -> str:
+    if spec.get("cover"):
+        return spec["cover"]
+    tops = sum(b["type"] == "heading" and b.get("level", 1) == 1 for b in spec["blocks"])
+    return "band" if tops >= 4 or spec.get("subtitle") else "none"
+
+
+def _cover(doc, c, kind):
+    s = c.spec
+    meta = " | ".join(x for x in (s.get("author"), s.get("date")) if x)
+    if kind == "none":
+        doc.add_paragraph(s["title"], style="Title")
+        if s.get("subtitle"):
+            doc.add_paragraph(s["subtitle"], style="Subtitle")
+        if meta:
+            _run(doc.add_paragraph(), meta, 10, c.c("muted"))
+        return
+    tb = _grid(doc, [c.usable], pad=(280, 280))
+    cell = tb.cell(0, 0)
+    _shade(cell, c.t["dark"])
+    p = cell.paragraphs[0]
+    if s.get("kicker"):
+        _run(_space(p, after=6), s["kicker"], 10, c.c("dark_accent"), True).font.all_caps = True
+        p = cell.add_paragraph()
+    p.style = doc.styles["Title"]
+    _run(_space(p, line=1.05), s["title"], 34 if kind == "page" else None, c.c("on_dark"))
+    if s.get("subtitle"):
+        p = _space(cell.add_paragraph(style="Subtitle"), before=6, line=1.1)
+        _run(p, s["subtitle"], 13, c.c("on_dark_muted"))
+    if meta:
+        _run(_space(cell.add_paragraph(), before=10, line=1.0), meta, 10, c.c("on_dark_muted"))
+    if kind == "page":
+        cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.BOTTOM
+        tb.rows[0].height = int(0.6 * PAGES[s.get("page", "A4")][1])
+        tb.rows[0].height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+        doc.add_page_break()
+    else:
+        _spacer(doc)
+
+
+# ---------- blocks ----------
+
+def _heading(doc, c, b, i):
+    p = doc.add_paragraph(b["text"], style=f"Heading {b.get('level', 1)}")
+    p.paragraph_format.keep_with_next = True
+    if c.has_toc and b.get("level", 1) < 3:
+        c.marked += 1
+        p._p.insert(1, _el("bookmarkStart", id=c.marked, name=_mark(c.marked)))
+        p._p.append(_el("bookmarkEnd", id=c.marked))
+
+
+def _para(doc, c, b, i):
+    _inline(doc.add_paragraph(), b["text"])
+
+
+def _restart_numbering(doc):
+    """A fresh list on List Number's numbering, starting at 1. Returns its id, or None."""
+    numbering = doc.part.numbering_part.element
+    used = doc.styles["List Number"].element.xpath("./w:pPr/w:numPr/w:numId/@w:val")
+    abs_id = numbering.xpath(f'./w:num[@w:numId="{used[0]}"]/w:abstractNumId/@w:val') if used else None
+    if not abs_id:
+        return None
+    num = numbering.add_num(int(abs_id[0]))
+    num.add_lvlOverride(ilvl=0).add_startOverride(1)
+    return num.numId
+
+
+def _list(doc, c, b, i):
+    numbered = b["type"] == "numbered"
+    num_id = _restart_numbering(doc) if numbered else None
+    for it in b["items"]:
+        p = doc.add_paragraph(style="List Number" if numbered else "List Bullet")
+        if num_id is not None:
+            pr = p._p.get_or_add_pPr().get_or_add_numPr()
+            pr.get_or_add_ilvl().val, pr.get_or_add_numId().val = 0, num_id
+        _inline(p, _txt(it))
+        for s in it.get("sub", []) if isinstance(it, dict) else []:
+            _inline(doc.add_paragraph(style="List Bullet 2"), s)
+
+
+def _caption(doc, c, word, text, above=False):
+    """'Figure 1: ...' with a live SEQ number. A number already typed in front is dropped."""
+    c.counts[word] = n = c.counts.get(word, 0) + 1
+    p = _space(doc.add_paragraph(style="Caption"), 6 if above else 3, 4 if above else 10, keep=above)
+    p.add_run(f"{word} ")
+    _field(p, f"SEQ {word} \\* ARABIC", str(n))
+    p.add_run(": " + re.sub(rf"^{word} \d+:\s*", "", text.strip()))
 
 
 def _table_look(tb, line_hex):
-    """Light theme-coloured grid (4 eighth-points) and roomy cell padding."""
-    tblPr = tb._tbl.tblPr
-    for tag in ("w:tblBorders", "w:tblCellMar"):
-        old = tblPr.find(qn(tag))
-        if old is not None:
-            tblPr.remove(old)
-    b = OxmlElement("w:tblBorders")
+    """Hairlines between rows, nothing vertical."""
+    b = _el("tblBorders")
     for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
-        e = OxmlElement(f"w:{side}")
-        e.set(qn("w:val"), "single"), e.set(qn("w:sz"), "4"), e.set(qn("w:space"), "0")
-        e.set(qn("w:color"), line_hex.lstrip("#"))
-        b.append(e)
-    tblPr.append(b)
-    m = OxmlElement("w:tblCellMar")
-    for side, tw in (("top", 60), ("left", 100), ("bottom", 60), ("right", 100)):
-        e = OxmlElement(f"w:{side}"); e.set(qn("w:w"), str(tw)); e.set(qn("w:type"), "dxa"); m.append(e)
-    tblPr.append(m)
+        on = side in ("bottom", "insideH")
+        b.append(_el(side, val="single", sz=4, space=0, color=line_hex) if on else _el(side, val="nil"))
+    _put(tb._tbl.tblPr, b, TBLPR)
 
 
-def _restart_numbering(doc, para):
-    """Give this list a fresh w:num on the List Number abstract numbering, starting at 1. Returns numId."""
-    numbering = doc.part.numbering_part.element
-    style_num = doc.styles["List Number"].element.xpath("./w:pPr/w:numPr/w:numId/@w:val")
-    abs_id = None
-    if style_num:
-        abs_id = numbering.xpath(f'./w:num[@w:numId="{style_num[0]}"]/w:abstractNumId/@w:val')
-    if not abs_id:
-        return None
-    ids = [int(x) for x in numbering.xpath("./w:num/@w:numId")]
-    new_id = max(ids + [0]) + 1
-    num = OxmlElement("w:num"); num.set(qn("w:numId"), str(new_id))
-    a = OxmlElement("w:abstractNumId"); a.set(qn("w:val"), abs_id[0]); num.append(a)
-    ov = OxmlElement("w:lvlOverride"); ov.set(qn("w:ilvl"), "0")
-    so = OxmlElement("w:startOverride"); so.set(qn("w:val"), "1"); ov.append(so); num.append(ov)
-    numbering.append(num)
-    return new_id
+def _is_numeric(vals) -> bool:
+    vals = [v for v in vals if v.strip() not in ("", "-", "n/a")]
+    return bool(vals) and all(NUMERIC.match(v) for v in vals)
 
 
-def _set_num(para, num_id):
-    pPr = para._p.get_or_add_pPr()
-    numPr = OxmlElement("w:numPr")
-    il = OxmlElement("w:ilvl"); il.set(qn("w:val"), "0"); numPr.append(il)
-    ni = OxmlElement("w:numId"); ni.set(qn("w:val"), str(num_id)); numPr.append(ni)
-    pPr.append(numPr)
-
-
-def _table(doc, c, b, usable):
-    cols, rows = b["columns"], b["rows"]
-    tb = doc.add_table(rows=len(rows) + 1, cols=len(cols))
-    tb.style = doc.styles["Table Grid"]
-    tb.autofit = False
+def _table(doc, c, b, i):
+    cols, rows = [_txt(x) for x in b["columns"]], [[_txt(v) for v in r] for r in b["rows"]]
+    _keep_last(doc)
+    if b.get("caption"):
+        _caption(doc, c, "Table", b["caption"], above=True)
+    ws = [int(c.usable * s) for s in col_shares(cols, rows)]
+    ws[-1] = int(c.usable) - sum(ws[:-1])
+    tb = _grid(doc, ws, len(rows) + 1, "Table Grid", (70, 100))
     _table_look(tb, c.t["line"])
-    shares = col_shares(cols, rows)
-    ws = [int(usable * s) for s in shares]
-    ws[-1] = int(usable) - sum(ws[:-1])
-    for k, col in enumerate(tb.columns):
-        col.width = ws[k]
-    for k, gc in enumerate(tb._tbl.tblGrid.findall(qn("w:gridCol"))):
-        gc.set(qn("w:w"), str(int(ws[k] / 635)))
-    hl = pick_row(b.get("highlight_row"), [r[0] for r in rows])
+    right = [_is_numeric([r[k] for r in rows]) for k in range(len(cols))]
+    hot = pick_row(b.get("highlight_row"), [r[0] for r in rows])
     for ri, row in enumerate(tb.rows):
-        trPr = row._tr.get_or_add_trPr()
-        trPr.append(OxmlElement("w:cantSplit"))
+        row._tr.get_or_add_trPr().append(_el("cantSplit"))
         if ri == 0:
-            trPr.append(OxmlElement("w:tblHeader"))
+            row._tr.trPr.append(_el("tblHeader"))
+        last = b.get("total") is True and ri == len(rows)
         for k, cell in enumerate(row.cells):
-            cell.width = ws[k]
             p = cell.paragraphs[0]
+            p.alignment = WD_ALIGN_PARAGRAPH.RIGHT if right[k] else None
+            p.paragraph_format.keep_with_next = ri < (len(rows) if len(rows) <= 8 else 1)
             if ri == 0:
-                _shade(cell, c.acc(0))
-                _inline(p, str(cols[k]), bold=True, color=RGBColor(0xFF, 0xFF, 0xFF))
+                _edges(cell, bottom=(12, c.t["accent"]))
+                _inline(p, cols[k], bold=True, color=c.c("ink"))
             else:
-                if ri % 2 == 0:
-                    _shade(cell, _tint(c.t["line"], 0.7))
-                hot = hl == ri - 1
-                _inline(p, str(rows[ri - 1][k]), bold=hot, color=_rgb(c.acc(0)) if hot else None)
-    doc.add_paragraph()
+                _body_cell(c, cell, b["rows"][ri - 1][k], hot == ri - 1, last)
+    _spacer(doc)
 
 
-def _callout(doc, c, b, usable):
-    tb = doc.add_table(rows=1, cols=1)
-    tb.autofit = False
+def _body_cell(c, cell, v, hot, total):
+    fill, strong = TINTS[v["tone"]] if isinstance(v, dict) and v.get("tone") else (None, None)
+    if total:
+        _edges(cell, top=(8, c.t["ink"]))
+    if fill or hot:
+        _shade(cell, c.t[fill or "tint_accent"])
+    _inline(cell.paragraphs[0], _txt(v), bold=bool(hot or total or fill), color=c.c(strong) if strong else None)
+
+
+def _callout(doc, c, b, i):
+    fill, strong = TINTS[TONES[b.get("tone", "info")]]
+    tb = _grid(doc, [c.usable], pad=(120, 180))
+    tb.rows[0]._tr.get_or_add_trPr().append(_el("cantSplit"))
     cell = tb.cell(0, 0)
-    cell.width = usable
-    col = c.acc(TONES.get(b.get("tone", "info"), 0))
-    _borders(cell, col)
-    _shade(cell, c.t["card"])
-    p = cell.paragraphs[0]
+    _edges(cell, left=(24, c.t[strong]))
+    _shade(cell, c.t[fill])
     if b.get("title"):
-        r = p.add_run(b["title"]); r.bold = True; r.font.color.rgb = _rgb(col)
-        p = cell.add_paragraph()
-    _inline(p, b["text"])
-    doc.add_paragraph()
+        _run(_space(cell.paragraphs[0], after=3), b["title"], color=c.c(strong), bold=True)
+    _inline(_space(_next_para(cell, not b.get("title")), line=1.15), b["text"])
+    _spacer(doc)
+
+
+def _quote(doc, c, b, i):
+    _inline(doc.add_paragraph(style="Quote"), b["text"])
+    if b.get("by"):
+        _keep_last(doc)
+        p = doc.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        _run(p, b["by"], 10, c.c("muted"))
+
+
+def _kpis(doc, c, b, i):
+    items = b["items"]
+    ws = _split(c.usable, len(items))
+    room = ws[0] / 12700 - 12  # points inside the cell padding
+    size = max(13, min(22, int(room / (0.6 * max(len(str(k["value"])) for k in items)))))
+    tb = _grid(doc, ws)
+    tb.rows[0]._tr.get_or_add_trPr().append(_el("cantSplit"))
+    for k, cell in zip(items, tb.rows[0].cells[::2]):
+        _edges(cell, top=(12, c.t["accent"]))
+        _shade(cell, c.t["card"])
+        _run(_next_para(cell, True), k["value"], size, c.c("accent"), True, c.fonts["num"])
+        _run(_next_para(cell, False), k["label"], 10, c.c("soft"))
+        if k.get("delta") is not None:
+            role = {True: "positive", False: "negative"}.get(k.get("good"), "muted")
+            _run(_space(_next_para(cell, False), before=2), k["delta"], 10, c.c(role), True)
+    _spacer(doc)
+
+
+def _columns(doc, c, b, i):
+    tb = _grid(doc, _split(c.usable, 2), pad=(120, 160))
+    tb.rows[0]._tr.get_or_add_trPr().append(_el("cantSplit"))
+    for side, cell in zip(("left", "right"), tb.rows[0].cells[::2]):
+        d, first = b[side], True
+        _shade(cell, c.t["card"])
+        if d.get("heading"):
+            _run(_space(_next_para(cell, True), after=4), d["heading"], 11, c.c("accent"), True, c.fonts["head"])
+            first = False
+        for x in d.get("items") or [d["text"]]:
+            p = _space(_next_para(cell, first), after=3, line=1.1)
+            first = False
+            if "items" in d:
+                p.style = doc.styles["List Bullet"]
+            _inline(p, x)
+    _spacer(doc)
+
+
+def _code(doc, c, b, i):
+    cell = _grid(doc, [c.usable], pad=(120, 160)).cell(0, 0)
+    _shade(cell, c.t["tint_neutral"])
+    if b.get("lang"):
+        _run(_space(cell.paragraphs[0], after=3), b["lang"], 8, c.c("soft"), True)
+    r = _run(_next_para(cell, not b.get("lang")), b["text"].strip("\n"), 9, c.c("ink"), font=CODE_FONT)
+    r.font.no_proof = True
+    _spacer(doc)
+
+
+def _fig_spec(b) -> dict:
+    """The figure's own fields. A chart's style is written as "chart", because "type" names the block."""
+    s = {k: v for k, v in b.items() if k not in ("type", "caption", "width_in", "chart")}
+    if b["type"] == "chart":
+        s["kind"] = "chart"
+    if s.get("kind") == "chart":
+        s["type"] = b.get("chart", "column")
+    return s
+
+
+def _labels(v) -> list[str]:
+    """The words a reader would see first in a figure, in order."""
+    if isinstance(v, dict):
+        return [x for k, w in v.items() for x in
+                ([w] if k in ("title", "label", "name") and isinstance(w, str) else
+                 [str(n) for n in w] if k == "categories" else _labels(w))]
+    return [x for w in v for x in _labels(w)] if isinstance(v, list) else []
+
+
+def _picture(doc, c, src, width, alt, caption):
+    pic = doc.add_picture(src, width=int(width))
+    if pic.height > 0.85 * c.tall:
+        k = 0.85 * c.tall / pic.height
+        pic.width, pic.height = int(pic.width * k), int(pic.height * k)
+    pic._inline.docPr.set("descr", (caption or alt)[:250])
+    for side in "TBLR":
+        pic._inline.set(f"dist{side}", "0")  # without these some readers add a margin and clip the right edge
+    p = _space(doc.paragraphs[-1], before=6, after=6)
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    if caption:
+        _space(p, before=6, keep=True)
+        _caption(doc, c, "Figure", caption)
+
+
+def _figure(doc, c, b, i):
+    spec = _fig_spec(b)
+    w = min(Inches(b["width_in"]) if b.get("width_in") else c.usable, c.usable)
+    if i not in c.pngs:
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "figure.png"
+            c.warnings += [f"block {i} ({b['type']}): {x}" for x in figures.png(spec, c.t["name"], f, w / 914400)]
+            c.pngs[i] = f.read_bytes()
+    _picture(doc, c, io.BytesIO(c.pngs[i]), w, f"{spec['kind']} figure: {', '.join(_labels(spec))}", b.get("caption"))
+
+
+def _image(doc, c, b, i):
+    p = safe(b["path"], c.root)
+    _need(p.is_file(), f"block {i} (image)", f"file not found: {b['path']}")
+    _picture(doc, c, str(p), min(Inches(float(b.get("width_in") or 6)), c.usable), f"image: {p.stem}",
+             b.get("caption"))
+
+
+def _pagebreak(doc, c, b, i):
+    doc.add_page_break()
+
+
+# ---------- contents ----------
+
+def _mark(n) -> str:
+    return f"_Toc{n:06d}"
+
+
+def _toc(doc, c, b, i):
+    """The contents field, with a linked line per heading as its result."""
+    if not c.heads:
+        c.warnings.append(f"block {i} (toc): no level 1 or 2 headings to list")
+        return
+    for n, (lvl, text) in enumerate(c.heads, 1):
+        p = doc.add_paragraph(style=f"toc {lvl}")
+        if n == 1:
+            for kind in ("begin", None, "separate"):
+                r = p.add_run()._r
+                if kind:
+                    r.append(_el("fldChar", fldCharType=kind))
+                else:
+                    it = _el("instrText")
+                    it.text = 'TOC \\o "1-2" \\h \\z \\u'
+                    r.append(it)
+        page = c.pages[n - 1] if c.pages else None
+        link = _el("hyperlink", anchor=_mark(n), history=1)
+        link.append(p.add_run(text + (f"\t{page}" if page else ""))._r)
+        p._p.append(link)
+    p.add_run()._r.append(_el("fldChar", fldCharType="end"))
+
+
+def _pdf_text(doc) -> str | None:
+    """The document as laid out, pages split on form feeds, or None when it cannot be rendered."""
+    tool = shutil.which("pdftotext") or "/opt/homebrew/bin/pdftotext"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "toc.docx"
+            doc.save(f)
+            pdf = _render(f, None, pngs=False)["pdf"]
+            out = subprocess.run([tool, "-layout", pdf, "-"], capture_output=True, text=True, timeout=60, check=True)
+        return unicodedata.normalize("NFKC", out.stdout)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def _find_pages(c, text) -> list:
+    """Page of each heading, searching in document order and stepping over the contents list itself."""
+    types = [(b["type"], b.get("level", 1)) for b in c.spec["blocks"]]
+    at = [t for t, _ in types].index("toc")
+    before = sum(t == "heading" and lvl < 3 for t, lvl in types[:at])
+    ends = [m.end() for m in re.finditer(rf"\.{{2,}}[ .]*{PAGE_MARK}", text)]
+    pages, pos = [], 0
+    for n, (_, head) in enumerate(c.heads):
+        if n == before and ends:
+            pos = max(pos, ends[-1])
+        words = r"\s+".join(re.escape(w) for w in unicodedata.normalize("NFKC", head).split())
+        m = re.compile(rf"^\s*({words})\s*$", re.M).search(text, pos)
+        pages.append(text.count("\f", 0, m.start(1)) + 1 if m else None)
+        pos = m.end(1) if m else pos
+    return pages
+
+
+def _measure(c) -> None:
+    """First pass: lay the document out with stand-in numbers and read where the headings landed."""
+    c.pages = [PAGE_MARK] * len(c.heads)
+    text = _pdf_text(_compose(c))
+    c.pages = _find_pages(c, text) if text is not None else None
+    if text is None:
+        c.warnings.append("toc: could not render the document, so the contents list has no page numbers")
+    elif None in c.pages:
+        c.warnings.append(f"toc: no page found for '{c.heads[c.pages.index(None)][1]}'")
+
+
+# ---------- build ----------
+
+BLOCKS = {"heading": (_v_heading, _heading), "para": (_v_text, _para), "bullets": (_v_list, _list),
+          "numbered": (_v_list, _list), "table": (_v_table, _table), "callout": (_v_callout, _callout),
+          "quote": (_v_text, _quote), "image": (_v_image, _image), "pagebreak": (lambda b, w: None, _pagebreak),
+          "toc": (lambda b, w: None, _toc), "kpis": (_v_kpis, _kpis), "figure": (_v_figure, _figure),
+          "chart": (_v_figure, _figure), "columns": (_v_columns, _columns), "code": (_v_text, _code)}
+
+
+def _compose(c):
+    """One full pass over the spec."""
+    c.counts, c.marked = {}, 0
+    doc, cover = Document(), _cover_kind(c.spec)
+    _setup(doc, c, cover)
+    _cover(doc, c, cover)
+    for i, b in enumerate(c.spec["blocks"], 1):
+        BLOCKS[b["type"]][1](doc, c, b, i)
+    return doc
 
 
 def build(spec_path, out_path, root=None) -> dict:
@@ -334,63 +757,12 @@ def build(spec_path, out_path, root=None) -> dict:
     if out.suffix.lower() != ".docx":
         raise ValueError("out_path must end in .docx")
     c = Ctx(spec, root if root is not None else sp.parent)
-    doc = Document()
-    _setup(doc, c, spec)
-    sec = doc.sections[0]
-    usable = sec.page_width - 2 * MARGIN
-    doc.core_properties.title = spec["title"]
-    if spec.get("author"):
-        doc.core_properties.author = spec["author"]
-    doc.add_paragraph(spec["title"], style="Title")
-    if spec.get("subtitle"):
-        doc.add_paragraph(spec["subtitle"], style="Subtitle")
-    meta = " | ".join(x for x in (spec.get("author"), spec.get("date")) if x)
-    if meta:
-        r = doc.add_paragraph().add_run(meta); r.font.color.rgb = c.c("muted"); r.font.size = Pt(10)
-    warnings = []
-    for i, b in enumerate(spec["blocks"], 1):
-        t = b["type"]
-        if t == "heading":
-            doc.add_paragraph(b["text"], style=f"Heading {b.get('level', 1)}").paragraph_format.keep_with_next = True
-        elif t == "para":
-            _inline(doc.add_paragraph(), b["text"])
-        elif t in ("bullets", "numbered"):
-            num_id = _restart_numbering(doc, None) if t == "numbered" else None
-            for it in b["items"]:
-                p = doc.add_paragraph(style="List Bullet" if t == "bullets" else "List Number")
-                if num_id is not None:
-                    _set_num(p, num_id)
-                _inline(p, it)
-        elif t == "table":
-            if doc.paragraphs:
-                doc.paragraphs[-1].paragraph_format.keep_with_next = True
-            _table(doc, c, b, usable)
-        elif t == "callout":
-            _callout(doc, c, b, usable)
-        elif t == "quote":
-            _inline(doc.add_paragraph(style="Quote"), b["text"])
-            if b.get("by"):
-                p = doc.add_paragraph(); p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-                r = p.add_run(b["by"]); r.font.color.rgb = c.c("muted"); r.font.size = Pt(10)
-        elif t == "image":
-            p = safe(b["path"], c.root)
-            if not p.is_file():
-                raise ValueError(f"block {i} (image): file not found: {b['path']}")
-            w = min(Inches(float(b.get("width_in") or 6)), usable)
-            doc.add_picture(str(p), width=w)
-            doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
-            if b.get("caption"):
-                doc.add_paragraph(b["caption"], style="Caption")
-        elif t == "pagebreak":
-            doc.add_page_break()
-        elif t == "toc":
-            p = doc.add_paragraph()
-            _field(p, 'TOC \\o "1-3" \\h \\z \\u', "Table of contents: Word fills this in when the file opens.")
-            r = doc.add_paragraph().add_run("If the contents look empty, right-click and choose Update Field.")
-            r.italic = True; r.font.size = Pt(9); r.font.color.rgb = c.c("muted")
+    if c.has_toc and c.heads:
+        _measure(c)
+    doc = _compose(c)
     out.parent.mkdir(parents=True, exist_ok=True)
     doc.save(out)
-    return {"path": str(out), "blocks": len(spec["blocks"]), "warnings": warnings}
+    return {"path": str(out), "blocks": len(spec["blocks"]), "warnings": c.warnings}
 
 
 # ---------- check ----------
@@ -439,6 +811,8 @@ def check(path, root=None) -> dict:
         txt = p_.text
         words += len(txt.split())
         lvl = _level(p_)
+        if (above := p_._p.getprevious()) is not None and above.tag == qn("w:tbl"):
+            empties = 0  # the gap after a table is not a blank line
         if not txt.strip() and not p_._p.xpath(".//w:drawing|.//w:br|.//w:fldChar"):
             empties += 1
             if empties == 2:
@@ -449,7 +823,7 @@ def check(path, root=None) -> dict:
             if lvl > prev + 1:
                 issues.append(f"para {i}: heading level {lvl} after level {prev} skips a level: '{txt[:40]}'")
             prev = lvl
-        elif txt.strip() and p_.runs and all(r.bold for r in p_.runs if r.text.strip()) and len(txt) < 80 \
+        elif any(r.text.strip() for r in p_.runs) and all(r.bold for r in p_.runs if r.text.strip()) and len(txt) < 80 \
                 and not txt.rstrip().endswith((".", ":")):
             issues.append(f"para {i}: bold body text that looks like a heading; use a heading style: '{txt[:40]}'")
     for k, (p_, intable) in enumerate(_all_paras(doc), 1):
@@ -508,6 +882,12 @@ def doc_import(path, root=None) -> dict:
     for el in doc.element.body.iterchildren():
         if el.tag == qn("w:tbl"):
             t = Table(el, doc)
+            inside = {pp.style.name: pp.text.strip() for r in t.rows for c in r.cells for pp in c.paragraphs}
+            if "Title" in inside:  # the cover, already read as title and author
+                spec["title"] = spec["title"] or inside["Title"]
+                if inside.get("Subtitle"):
+                    spec["subtitle"] = inside["Subtitle"]
+                continue
             cells = [[c.text.strip() for c in r.cells] for r in t.rows]
             if len(cells) == 1 and len(cells[0]) == 1:
                 lines = [x for x in cells[0][0].split("\n") if x.strip()]
@@ -539,6 +919,8 @@ def doc_import(path, root=None) -> dict:
         if el.xpath('.//w:instrText[contains(., "TOC")]'):
             bl.append({"type": "toc"})
             continue
+        if name.lower().startswith("toc "):
+            continue  # the rest of the contents list
         if el.xpath('.//w:br[@w:type="page"]'):
             bl.append({"type": "pagebreak"})
         if not txt:

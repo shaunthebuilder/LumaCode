@@ -180,3 +180,20 @@ def test_calc_chain_goes_and_macros_and_shared_formulas_stay(tmp_path, monkeypat
     changed = {n for n in new if new[n] != old[n]}
     assert changed == {"xl/worksheets/sheet3.xml", "xl/workbook.xml", "xl/_rels/workbook.xml.rels",
                        "[Content_Types].xml"}
+
+
+def test_results_refresh_in_a_workbook_with_a_chart(tmp_path):
+    """LibreOffice trusts stored results when a workbook has charts, so an edit used to leave old totals behind."""
+    import xlsxwriter
+    from lumacode.office import sheet_edit, xlsx_calc
+    wb = xlsxwriter.Workbook(str(tmp_path / "c.xlsx"))
+    ws = wb.add_worksheet("Data")
+    for i, v in enumerate((10, 20, 30)):
+        ws.write_number(i, 0, v)
+    ws.write_formula(3, 0, "=SUM(A1:A3)", None, 60)
+    ch = wb.add_chart({"type": "column"})
+    ch.add_series({"values": "=Data!$A$1:$A$3"})
+    ws.insert_chart("C2", ch)
+    wb.close()
+    sheet_edit.edit("c.xlsx", [{"op": "set", "sheet": "Data", "cell": "A1", "value": 100}], root=tmp_path)
+    assert xlsx_calc.cells(tmp_path / "c.xlsx")["Data", "A4"]["value"] == 150

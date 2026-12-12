@@ -51,7 +51,7 @@ def test_check_flags_bad_spec(tmp_path):
         spec["slides"][2]["notes"] = "Big pause — then go"
     project(tmp_path, mutate=bad)
     r = deck.build("deck.json", "bad.pptx", root=tmp_path)
-    assert any("bullet list" in w for w in r["warnings"])
+    assert any(w.startswith("slide 4 (bullets)") for w in r["warnings"])
     issues = deck.check("bad.pptx", root=tmp_path)["issues"]
     got = {(i["slide"], i["kind"]) for i in issues}
     assert (3, "em_dash") in got and (4, "overflow") in got and (6, "weak_title") in got
@@ -102,7 +102,7 @@ def test_mcp_deck_build_and_refusals(tmp_path):
     project(tmp_path)
     s = Sess(tmp_path, "write")
     r = call(s, "tools/call", {"name": "deck_build", "arguments": {"spec_path": "deck.json", "out_path": "d.pptx"}})
-    assert not r["result"]["isError"] and json.loads(r["result"]["content"][0]["text"])["slides"] == 19
+    assert not r["result"]["isError"] and json.loads(r["result"]["content"][0]["text"])["slides"] == 31
     assert s.events[0][0] == "artifact"
     r = call(s, "tools/call", {"name": "deck_check", "arguments": {"path": "../../etc/passwd"}})
     assert r["result"]["isError"] and "outside" in r["result"]["content"][0]["text"]
