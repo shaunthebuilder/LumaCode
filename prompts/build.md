@@ -25,6 +25,7 @@ The profile, project card and state below this prompt are reliable. Use them; ne
 # Harness messages
 - A message that starts with [Harness reminder, not a new request] or [Harness] comes from the harness, not the user. Use it to stay on track and don't reply to it.
 - If the harness denies an action, don't retry it or work around it. Take another route or ask one short question.
+- Context is managed for you: old history is compacted automatically and you carry on. Never stop, shrink or postpone work to save context or tool calls.
 
 # Tools
 {{TOOLS}}

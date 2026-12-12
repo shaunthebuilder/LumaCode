@@ -28,19 +28,18 @@ from .office import deck as office_deck, doc as office_doc
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
-from .focus import focus_card
 from . import kinds, mcp_http, webproxy
 CONTEXT_WINDOW = 131072  # the model's real limit
 VISION_MODELS = {"qwen4-35b-a3b"}  # Splash /v1/models: vision true, input text+image+pdf
-COMPACT_AT = 0.85
-from .gateway import GW_HOST, GW_PORT, Gateway, build_card
+# A ceiling, not the trigger: Qwen Code keeps 33K free for its summary, so it compacts at about 98K. Tests lower it.
+COMPACT_AT = float(os.environ.get("LUMA_COMPACT_AT", "0.85"))
+from .gateway import GW_HOST, GW_PORT, Gateway, build_card, go_ahead
 from .judge import judge
 from .reviewer import review
 from .policy import Ctx, Decision, decide_tool, load_policy
 
 STANDBY_AFTER = 10  # seconds of quiet after a finished turn before the model is released (a stopped turn: at once)
 log = logging.getLogger("lumad")
-MAX_TURNS = 50
 UNATTENDED_WAIT = 60  # seconds a loop's step waits for an approval before it carries on without
 MAX_FOLLOW_UPS = 3  # notes the harness may send to keep one turn going
 EFFORTS = ("low", "medium", "high", "xhigh")  # Splash maps medium to high
@@ -190,7 +189,6 @@ class Session:
             mp.setdefault("generationConfig", {})["contextWindowSize"] = CONTEXT_WINDOW
             if mp.get("id") in VISION_MODELS:  # Qwen Code can't tell from the name, so read_file refused images
                 mp["generationConfig"]["modalities"] = {"image": True}
-        # Qwen's own summary is a last resort: compact only near 0.85 of the real window
         s["model"]["chatCompression"] = {"contextPercentageThreshold": COMPACT_AT}
         s.setdefault("context", {})["autoCompactThreshold"] = COMPACT_AT
         s["mcpServers"] = {mcp_http.MCP_NAME: {"httpUrl": f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/mcp",
@@ -253,6 +251,8 @@ class Session:
         promoted = memory.promote_auto(self.meta["dir"])
         qh = self._qwen_home()
         env = dict(os.environ, QWEN_HOME=str(qh), LUMA_PROJECT=self.meta["dir"], QWEN_SYSTEM_MD=str(qh / "system.md"),
+                   # Wait for our MCP tools at start-up; otherwise the first model call goes out without them.
+                   QWEN_CODE_LEGACY_MCP_BLOCKING="1",
                    **skills.project_env(self.meta["dir"], self.meta.get("kind", "build"), named=self.meta.get("named", [])))
         self.acp = AcpClient(self.on_request, self.on_notify)
         await self.acp.start(self._argv(), self.meta["dir"], env, str(self.dir / "qwen.stderr.log"))
@@ -311,19 +311,12 @@ class Session:
         raise NotImplementedError(method)
 
     # -- prompts
-    def focus(self) -> str:
-        goal = self.meta.get("title") or memory.section_first(self.meta["dir"], "Goal") or self.last_request
-        step = memory.section_first(self.meta["dir"], "Now") or "the user's message above"
-        turns = self.meta.get("turns", 0)
-        budget = f"turn {turns}/{MAX_TURNS}, context {self.used_tokens // 1000}K of 128K"
-        return focus_card(goal, step, None, budget)
-
     def gateway_card(self) -> str:
         """Focus card the gateway appends to agent-loop model calls."""
         goal = self.meta.get("goal") or self.meta.get("title") or self.last_request
-        now_ = next((e.get("content", "") for e in getattr(self, "plan", []) if e.get("status") == "in_progress"),
-                    "") or self.meta.get("step") or self.last_request
-        return build_card(goal, now_, getattr(self, "calls_this_turn", 1), self.used_tokens)
+        step = next((e.get("content", "") for e in getattr(self, "plan", []) if e.get("status") == "in_progress"),
+                    "") or self.meta.get("step") or ""
+        return build_card(goal, step, self.meta.get("latest", ""))
 
     async def submit(self, text: str, attachments: list | None = None) -> int:
         await self.queue.put((text, attachments or []) if attachments else text)
@@ -367,7 +360,9 @@ class Session:
         self.last_request = text
         self.meta["last_request"] = text
         self.meta.pop("error", None)
-        self.meta.setdefault("goal", text)
+        # The first message is the goal; a later request is what counts now. A loop's steps aren't the user talking.
+        if self.meta.setdefault("goal", text) != text and not self.meta.get("loop") and not go_ahead(text):
+            self.meta["latest"] = text
         self.calls_this_turn = 0
         self.last_deny = None
         self.refused, self.follow_ups, self.sent_back = 0, 0, False
@@ -409,7 +404,8 @@ class Session:
         memory.log(self.meta["dir"], f"[{self.id}] turn ended: {stop} in {secs}s")
         try:
             memory.write_turn_state(self.meta["dir"], self.meta.get("goal", text), stop, self.reply,
-                                    self.turn_files, getattr(self, "plan", []), since=wall0)
+                                    self.turn_files, getattr(self, "plan", []), since=wall0,
+                                    latest=self.meta.get("latest", ""))
         except OSError as e:
             log.info("state: could not write: %s", e)
         await self.emit("turn_end", {"stopReason": stop, "seconds": secs})

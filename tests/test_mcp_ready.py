@@ -57,3 +57,28 @@ def test_gateway_start_stop_start_frees_port():
             assert time.monotonic() - t0 < 2
             s = socket.socket(); s.bind(("127.0.0.1", port)); s.close()  # port is free now
     asyncio.run(go())
+
+
+def test_qwen_code_waits_for_our_tools_before_the_first_call(tmp_path, monkeypatch):
+    """tools/list being served isn't the same as registered: the first call used to go out without update_plan."""
+    from lumacode import daemon, memory
+    monkeypatch.setattr(daemon, "SESSIONS", tmp_path / "s")
+    monkeypatch.setattr(memory, "PROFILE", tmp_path / "profile.md")
+    (tmp_path / "s").mkdir()
+    got = {}
+
+    class Acp:
+        def __init__(self, *a):
+            self.alive = True
+
+        async def start(self, argv, cwd, env, err):
+            got.update(env)
+
+        async def request(self, method, *a, **k):
+            return {"sessionId": "x"}
+    monkeypatch.setattr(daemon, "AcpClient", Acp)
+    monkeypatch.setattr(Session, "_qwen_home", lambda self: tmp_path)
+    monkeypatch.setattr(Session, "_argv", lambda self: [])
+    s = daemon.Daemon().create(str(tmp_path / "p"), "t")
+    asyncio.run(s.ensure_acp())
+    assert got["QWEN_CODE_LEGACY_MCP_BLOCKING"] == "1"

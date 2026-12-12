@@ -29,9 +29,8 @@ log = logging.getLogger("lumad.gateway")
 
 UPSTREAM = "http://127.0.0.1:8002/v1"
 GW_HOST, GW_PORT = "127.0.0.1", int(os.environ.get("LUMA_GW_PORT", "7789"))
-CONTEXT_K = 72
 CARD_HEAD = "[Harness reminder, not a new request]"
-CARD_MAX = 120
+CARD_MAX = 180
 RULES = ["No em dashes in prose.", "Stay inside the project folder; verify with a tool before saying done."]
 
 FORWARD, HOLD, ABORT = "forward", "hold", "abort"
@@ -108,17 +107,28 @@ class Gate:
         self.busy -= 1
 
 
-def build_card(goal: str, now: str, calls: int, used_tokens: int, rules: list[str] | None = None) -> str:
+def build_card(goal: str, now: str = "", latest: str = "", rules: list[str] | None = None) -> str:
+    """The reminder at the end of every model call. No call count and no context size: the model reads any number
+    here as a cap and cuts the work to fit it (it stopped at 75K of 131K, session 1212-50f259, 2026-12-12)."""
     rules = (rules or RULES)[:3]
-    glen, nlen = 160, 100
+    glen, llen, nlen = (110, 260, 100) if latest else (220, 0, 100)
     while True:
-        card = (f"{CARD_HEAD}\nGoal: {_clip(goal, glen) or 'the user request'}\n"
-                f"Now: {_clip(now, nlen) or 'the latest user message'}\n"
-                "Rules: " + " ".join(rules) + "\n"
-                f"Budget: call {calls} this turn, context {used_tokens // 1000}K of {CONTEXT_K}K")
-        if est_tokens(card) < CARD_MAX or glen <= 30:
+        card = "\n".join([CARD_HEAD, f"Goal: {_clip(goal, glen) or 'the user request'}",
+                          *([f"Latest from the user, which wins where the two differ: {_clip(latest, llen)}"] if latest else []),
+                          *([f"Now: {_clip(now, nlen)}"] if now else []),
+                          "Rules: " + " ".join(rules)])
+        if est_tokens(card) < CARD_MAX or (glen <= 30 and llen <= 60):
             return card
-        glen, nlen = glen - 20, max(30, nlen - 10)
+        glen, llen, nlen = max(30, glen - 20), max(60, llen - 20), max(30, nlen - 10)
+
+
+_GO_AHEAD = re.compile(r"(?:(?:yes|yeah|yep|ok|okay|sure|please|pls|go ahead|go on|go|continue|carry on|keep going|proceed|"
+                       r"do it|do that|next|great|good|perfect|thanks|thank you|now|and|then|with it|with that)\b[\s,.!]*)+", re.I)
+
+
+def go_ahead(text: str) -> bool:
+    """A message that only says yes ("ok, go ahead"), so the request before it still stands."""
+    return not text.strip() or bool(_GO_AHEAD.fullmatch(text.strip()))
 
 
 def prepare_request(body: dict, card: str | None, effort: str | None = None) -> dict:

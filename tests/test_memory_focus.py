@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from lumacode import focus, memory
+from lumacode import memory
 
 
 @pytest.fixture
@@ -54,24 +54,6 @@ def test_context_order(proj):
     assert ctx.index("User profile") < ctx.index("Project card") < ctx.index("Task state")
 
 
-@pytest.mark.parametrize("goal,step", [
-    ("Create app.py printing 2+2 and run it", "write app.py"),
-    ("x" * 2000, "y" * 1000),
-    ("short", "x"),
-    ("a very long goal " * 40, "an equally long current step description " * 20),
-    ("", ""),
-])
-def test_focus_card_length(goal, step):
-    card = focus.focus_card(goal, step, None, "turn 3/50, context 14K of 128K")
-    assert focus.est_tokens(card) < focus.MAX_TOKENS
-    assert "em dashes" in card and "Goal:" in card and "Budget:" in card
-
-
-def test_focus_card_forces_em_dash_rule():
-    card = focus.focus_card("g", "s", ["Rule A.", "Rule B.", "Rule C."], "b")
-    assert "No em dashes" in card
-
-
 def test_gateway_parks_and_resumes(tmp_path, monkeypatch):
     """Judge unreachable -> fail closed -> parked; approve via the daemon resolves it."""
     from lumacode import config, daemon
@@ -82,6 +64,7 @@ def test_gateway_parks_and_resumes(tmp_path, monkeypatch):
     monkeypatch.setattr(memory, "PROFILE", tmp_path / "profile.md")
     d = daemon.Daemon()
     d.policy["judge"]["url"] = "http://127.0.0.1:9/v1/judgments"   # nothing listens: judge fails
+    d.policy["reviewer"] = {"enabled": False}  # or it asks the live model, and fails whenever that's busy
     (tmp_path / "sessions").mkdir()
     s = d.create(str(tmp_path / "proj"), "t")
     params = {"toolCall": {"kind": "execute", "_meta": {"toolName": "run_shell_command"},

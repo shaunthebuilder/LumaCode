@@ -200,6 +200,7 @@ def section_first(project: str | Path, section: str) -> str:
 OUTCOME = {"end_turn": "Finished", "cancelled": "Stopped by the user", "max_turn_requests": "Hit the step limit",
            "max_tokens": "Ran out of room in one reply", "refusal": "Refused"}
 PLAN_TAG = "plan: "
+LATEST_TAG = "Latest request: "
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -254,10 +255,14 @@ def changed_since(project: str | Path, since: float, limit: int = 5000) -> list[
 
 
 def write_turn_state(project: str | Path, goal: str, stop, reply: str = "", files=(), plan=(),
-                     since: float | None = None) -> None:
-    """End of a turn: set Goal if empty, overwrite Now with what happened, refresh Next from the unfinished plan."""
+                     since: float | None = None, latest: str = "") -> None:
+    """End of a turn: set Goal if empty and keep the latest request under it, overwrite Now with what happened,
+    refresh Next from the unfinished plan."""
     if not section_first(project, "Goal") and goal:
         _set_section(project, "Goal", [_one_line(goal, 280)])
+    if latest:
+        _set_section(project, "Goal", [_one_line(LATEST_TAG + latest, MAX_LINE - 1)],
+                     keep=lambda l: not l.strip().lstrip("- ").startswith(LATEST_TAG))
     root = Path(project).resolve()
     rel = []
     for f in (changed_since(project, since) if since else []) + list(files):
