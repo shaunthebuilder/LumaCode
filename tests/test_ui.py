@@ -155,7 +155,16 @@ def test_loop_ui_wiring():
     from pathlib import Path
     ui = Path(__file__).resolve().parent.parent / "ui"
     js, html = (ui / "app.js").read_text(), (ui / "index.html").read_text()
-    for i in ("h-loop", "h-loopf", "h-hours", "h-check", "c-loop", "c-loopf", "c-hours", "c-check", "loop-list", "h-dir-btn", "h-dir-menu"):
+    for i in ("h-loop", "h-loopf", "c-loop", "c-loopf", "loop-list", "h-dir-btn", "h-dir-menu"):
         assert f'id="{i}"' in html
-    for f in ("startLoop", "renderLoop", "renderLoops", "openLoop", "outcomeStrip", "folderMenu", '"Start a loop"', "Loop: ", "/stop`", "min:"):
+    for f in ("startLoop", "renderLoop", "renderLoops", "openLoop", "folderMenu", '"Start a loop"', "Loop: ", "/stop`", "/resume`", "minutes"):
         assert f in js
+    css = (ui / "app.css").read_text()
+    # the round send button holds an icon; putting words in it broke it (2026-12-12)
+    assert '$("h-start").innerHTML' not in js
+    # the Mac app's web view showed no dialog for these, so anything behind one never ran (2026-12-12: Stop)
+    import re
+    assert not re.search(r"(?<![\w.])(confirm|alert|prompt)\(", js)
+    assert "-webkit-line-clamp" in css
+    swift = (ui.parent / "mac/Sources/LumaCode/MainWindow.swift").read_text()
+    assert "runJavaScriptConfirmPanelWithMessage" in swift

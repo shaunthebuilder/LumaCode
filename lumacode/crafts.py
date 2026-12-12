@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 
 from lumacode import config, skills
 
-ORDER = ("deck", "doc", "study", "email", "webapp", "macapp", "research")
+ORDER = ("deck", "doc", "study", "email", "game", "webapp", "macapp", "research")
 MAX_PER_PROMPT = 2
 VOICE_CRAFTS = {"deck", "doc", "email"}
 
@@ -16,7 +17,8 @@ _WORDS = {
     "doc": r"docx|word document|memo|reports?|proposals?|letter|policy",
     "email": r"emails?|e-mails?|reply to|draft a reply|thread\.txt",
     "study": r"study page|quiz|revision|worksheet|exam prep|teach me|grade \d+",
-    "webapp": r"web app|webpage|html|game|artifact|dashboard",
+    "game": r"games?|arcade|shooter|platformer|gameplay",
+    "webapp": r"web app|webpage|html|artifact|dashboard",
     "macapp": r"swiftui|mac app|menu-bar|menubar|macos app",
     "research": r"research|cite|sources|latest|what changed",
 }
@@ -32,6 +34,10 @@ def detect(text: str, attachments=()) -> list[str]:
             hits.add("email")
         elif Path(name).suffix in EXT:
             hits.add(EXT[Path(name).suffix])
+    if "game" in hits:  # the game guide covers the page itself; the web guide's forms and columns work against it
+        hits.discard("webapp")
+        if "macapp" in hits:
+            hits.discard("game")
     return [k for k in ORDER if k in hits]
 
 
@@ -41,6 +47,9 @@ def body(name: str, home: Path | None = None, project: str | None = None) -> str
         src = (home or config.DATA) / "skills" / name / "SKILL.md"
     _, b = skills.parse_frontmatter(src.read_text())
     b = b.strip()
+    kit = src.parent / "kit"
+    if project and kit.is_dir():  # tested starter files the guide tells the model to copy
+        shutil.copytree(kit, Path(project) / ".luma" / "kit", dirs_exist_ok=True)
     hv = skills.home_vars(src.parent) if project else {}
     if hv:
         copied = skills.seed_home(hv.values(), project)
@@ -79,6 +88,11 @@ def named_skills(text: str, home: Path | None = None) -> list[str]:
         n = m.group(1).rstrip(".")
         if n in reg and n not in out and (home / "skills" / n / "SKILL.md").is_file():
             out.append(n)
+    # A hyphenated skill name is distinctive enough to count bare ("make learning-material for ...").
+    for n in reg:
+        if "-" in n and n not in out and re.search(rf"(?<![\w/@-]){re.escape(n)}(?![\w-])", text or "") \
+                and (home / "skills" / n / "SKILL.md").is_file():
+            out.append(n)
     return out
 
 
@@ -86,7 +100,9 @@ def preamble(text: str, kind: str, done: list[str], home: Path | None = None, at
              project: str | None = None) -> tuple[str, list[str]]:
     """Return (prefix, newly injected crafts). done is the session's already-injected list."""
     named = [c for c in named_skills(text, home) if c not in done]
-    auto = [c for c in detect(text, attachments) if c not in done and c not in named and skills.enabled(c, kind, home)]
+    # A skill the user names replaces the guides keyword detection would add (/learning-material, not study).
+    auto = [] if any(c not in skills.BUILTIN_KINDS for c in named) else [c for c in detect(text, attachments)
+                             if c not in done and c not in named and skills.enabled(c, kind, home)]
     picked = (named + auto)[:MAX_PER_PROMPT]
     if not picked:
         return "", []

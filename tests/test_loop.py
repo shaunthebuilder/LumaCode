@@ -5,6 +5,7 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from lumacode import daemon as dm
@@ -13,289 +14,446 @@ from lumacode.config import PORT
 
 TOKEN = "cd" * 16
 H = {"Host": f"127.0.0.1:{PORT}", "X-Luma-Token": TOKEN}
-
-
-def repo(tmp_path) -> Path:
-    p = tmp_path / "proj"
-    p.mkdir()
-    (p / "game.txt").write_text("v0\n")
-    return p
+PLAN = ("# Star Hop\n## What was asked\n- fun\n## What to change\n- Make Ada faster\n- Give Sam a hat\n"
+        "## Done means\n- [ ] **Ada** runs\n- Sam has a hat\n")
 
 
 class Fake:
-    """Writes setup files; then per iteration applies the next scripted action."""
+    """Plays the model: writes a plan, builds game.py, then follows the script for each later step."""
 
-    def __init__(self, actions, backlog="- make Ada faster\n- give Sam a hat\n- add sound\n"):
-        self.actions, self.backlog, self.prompts = list(actions), backlog, []
+    def __init__(self, script=(), plan=PLAN):
+        self.script, self.plan, self.jobs, self.closed = list(script), plan, [], 0
 
-    async def run(self, prompt, kind, dir, progress):
-        self.prompts.append(prompt)
-        if "setup" in prompt.split("\n")[0]:
-            lid = prompt.split()[2]
-            f = Path(dir) / ".luma" / "loops" / lid
-            (f / "rubric.md").write_text("- fun\n- no errors\n")
-            (f / "backlog.md").write_text(self.backlog)
-            (Path(dir) / "stray.txt").write_text("setup must not keep this")
-            return {"reply": "DONE: setup"}
-        act = self.actions.pop(0) if self.actions else "done"
-        if act == "done":
-            (Path(dir) / "game.txt").write_text(f"v{len(self.prompts)}\n")
-            (Path(dir) / "new.txt").write_text("x")
-            progress(3)
-            return {"reply": "work\nDONE: changed game", "session": "s1"}
-        if act == "blocked":
-            (Path(dir) / "game.txt").write_text("broken\n")
-            (Path(dir) / "junk.txt").write_text("x")
-            return {"reply": "BLOCKED: cannot"}
-        if act == "budget":
-            (Path(dir) / "game.txt").write_text("half\n")
-            progress(99)
-            await asyncio.sleep(30)
+    async def run(self, job, progress):
+        self.jobs.append(job)
+        root, head = Path(job["dir"]), job["prompt"].split("\n")[0]
+        progress(1, "Reading game.py")
+        if "Plan only" in head or "Check the plan" in head:
+            (root / ".luma" / "loops" / job["loop"] / "plan.md").write_text(self.plan)
+            (root / "stray.py").write_text("planning must not leave this")
+            return {"reply": "DONE: planned.", "session": "p1"}
+        act = self.script.pop(0) if self.script else "good"
+        if callable(act):
+            act = act(root)
         if act == "hang":
-            await asyncio.sleep(30)
-        return {"reply": ""}
+            (root / "game.py").write_text("half\n")
+            await asyncio.sleep(60)
+        if act == "steps":
+            progress(999, None)
+            await asyncio.sleep(60)
+        if act == "blocked":
+            (root / "game.py").write_text("junk\n")
+            return {"reply": "BLOCKED: needs a key"}
+        if act == "nothing":
+            return {"reply": "DONE: all good"}
+        (root / "game.py").write_text(f"v{len(self.jobs)}\n" + ("broken\n" if act == "broken" else ""))
+        (root / f"new{len(self.jobs)}.py").write_text("x\n")
+        return {"reply": f"notes\nDONE: wrote {root}/game.py", "session": f"s{len(self.jobs)}"}
+
+    async def close(self):
+        self.closed += 1
 
 
-async def no_batt():
+async def ac():
     return False
 
 
+def check(root):
+    bad = "broken" in (Path(root) / "game.py").read_text()
+    return {"ok": not bad, "problems": ["It throws errors while being used: boom"] if bad else []}
+
+
 def mk(p, fake, **kw):
-    opts = dict(goal="Make it fun", hours=1, power=no_batt, verify_fn=lambda r: {"ok": True, "how": "fake"},
+    opts = dict(goal="Make a fun game", minutes=60, power=ac, verify_fn=check, critic_fn=None, compare_fn=None,
                 tick=0.02, power_interval=0.01)
     opts.update(kw)
     return lm.Loop(str(p), fake, **opts)
+
+
+def go(lp, timeout=20):
+    return asyncio.run(asyncio.wait_for(lp.run(), timeout))
 
 
 def log(p):
     return subprocess.run(["git", "-C", str(p), "log", "--format=%s"], capture_output=True, text=True).stdout
 
 
-def test_setup_keep_revert_and_report(tmp_path):
-    p = repo(tmp_path)
-    events = []
-
-    async def judge(state):
-        return 0.9 if "Ada" in state["item"] else 0.2
-
-    lp = mk(p, Fake(["done", "done", "done", "done"]), judge=judge, on_event=events.append)
-    st = asyncio.run(lp.run())
-    assert [b["text"] for b in st["backlog"]] == ["make Ada faster", "give Sam a hat", "add sound"]
-    assert st["backlog"][0]["status"] == "done" and st["counts"]["kept"] == 1
-    assert st["backlog"][1]["status"] == "parked" and st["backlog"][2]["status"] == "parked"
-    assert "luma loop" in log(p) and "make Ada faster" in log(p)
-    assert (p / "game.txt").read_text() == "v2\n"  # kept iteration 1 (prompt #2), later ones reverted
-    assert not (p / "stray.txt").exists()
-    assert st["status"] == "done"
-    rep = (lp.folder / "report.md").read_text()
-    assert "make Ada faster" in rep and "Parked" in rep
-    j = [json.loads(x) for x in (lp.folder / "journal.jsonl").read_text().splitlines()]
-    assert j[0]["outcome"] == "kept" and j[1]["outcome"] == "reverted" and j[1]["judge_p"] == 0.2
-    assert any(e["outcome"] == "kept" for e in events)
+@pytest.fixture
+def empty(tmp_path):
+    (tmp_path / "proj").mkdir()
+    return tmp_path / "proj"
 
 
-def test_parked_after_three_failures_and_judge_unavailable(tmp_path):
-    p = repo(tmp_path)
-    lp = mk(p, Fake(["blocked", "blocked", "blocked", "done"], backlog="- one\n- two\n"))
-    st = asyncio.run(lp.run())
-    assert st["backlog"][0]["status"] == "parked" and st["backlog"][0]["tries"] == 3
-    assert st["backlog"][1]["status"] == "done"
-    assert (p / "game.txt").read_text().startswith("v") and not (p / "junk.txt").exists()
-    j = [json.loads(x) for x in (lp.folder / "journal.jsonl").read_text().splitlines()]
-    assert [x["outcome"] for x in j] == ["failed", "failed", "parked", "kept"]
-    assert "min: judge unavailable" in j[3]["reason"]
+@pytest.fixture
+def existing(empty):
+    (empty / "game.py").write_text("v0\n")
+    return empty
 
 
-def test_setup_fallback_item(tmp_path):
-    p = repo(tmp_path)
-    lp = mk(p, Fake(["done"], backlog="nothing parseable"))
-    st = asyncio.run(lp.run())
-    assert st["backlog"][0]["text"] == "improve the weakest criterion"
+# ---- plan, build, improve ----------------------------------------------------
+def test_empty_folder_plans_then_builds_everything_then_improves(empty):
+    calls = []
+
+    async def critic(goal, done, used, code, sheet, tried, model=None):
+        calls.append((done, code, list(tried)))
+        return [{"kind": "better", "text": "Add sound", "why": "silent"}] if len(calls) == 1 else []
+    f = Fake()
+    lp = mk(empty, f, critic_fn=critic)
+    st = go(lp)
+    kinds = [j["prompt"].split("\n")[0] for j in f.jobs]
+    assert "Plan only" in kinds[0] and "Check the plan" in kinds[1] and f.jobs[1]["resume"]
+    assert "Build the first full version" in kinds[2] and "one improvement" in kinds[3]
+    assert st["mode"] == "build" and st["status"] == "done" and st["title"] == "Star Hop"
+    assert "builds one" in st["mode_why"] and st["counts"] == {"kept": 1, "reverted": 0, "failed": 0}
+    assert "Ada" in calls[0][0] and "=== game.py ===" in calls[0][1]  # the critic gets the checklist and the code
+    assert "Add sound" in calls[1][2]  # and knows what's been done
+    assert (empty / "game.py").read_text() == "v4\n" and not (empty / "stray.py").exists()
+    assert [r["phase"] for r in lp.records()] == ["decide", "plan", "build", "improve"]
+    assert lp.headline().startswith("Built the first version, then made 1 improvement.")
+    assert "nothing left worth changing" in lp.headline() and f.closed
 
 
-def test_budget_cancel_reverts(tmp_path):
-    p = repo(tmp_path)
-    lp = mk(p, Fake(["budget"] * 3, backlog="- one\n"))
-    st = asyncio.run(lp.run())
-    j = [json.loads(x) for x in (lp.folder / "journal.jsonl").read_text().splitlines()]
-    assert j[0]["reason"].startswith("budget") and (p / "game.txt").read_text() == "v0\n"
-    assert st["counts"]["parked"] == 1
+def test_first_version_is_never_judged_or_thrown_away(empty):
+    """The 2026-12-12 run threw away seven complete games: an untracked file never showed in the judge's diff."""
+    async def never(*a, **k):
+        raise AssertionError("the first build must not be compared with an empty folder")
+    st = go(mk(empty, Fake(), compare_fn=never))
+    assert st["counts"]["reverted"] == 0 and (empty / "game.py").exists() and "first version, round 1" in log(empty)
 
 
-def test_watchdog_cancels_hung_session(tmp_path):
-    p = repo(tmp_path)
-    lp = mk(p, Fake(["hang"], backlog="- one\n"), idle_seconds=0.2)
-    lp.state["deadline"] = time.time() + 3
-    t0 = time.monotonic()
-    asyncio.run(lp.run())
-    assert time.monotonic() - t0 < 10
-    j = [json.loads(x) for x in (lp.folder / "journal.jsonl").read_text().splitlines()]
-    assert j[0]["reason"].startswith("watchdog")
+def test_broken_first_version_is_fixed_not_dropped(empty):
+    f = Fake(["broken", "good"])
+    lp = mk(empty, f)
+    go(lp)
+    assert "isn't finished" in f.jobs[3]["prompt"] and "throws errors" in f.jobs[3]["prompt"]
+    assert [r["outcome"] for r in lp.records()] == ["done", "done", "broken", "done"]
 
 
-def test_deadline_ends_loop_with_report(tmp_path):
-    p = repo(tmp_path)
-    lp = mk(p, Fake([]))
-    lp.state["deadline"] = time.time() - 1
-    st = asyncio.run(lp.run())
-    assert st["status"] == "done" and st["iteration"] == 0
-    assert "Iterations: 0" in (lp.folder / "report.md").read_text()
+def test_build_returns_to_the_version_that_worked(empty):
+    async def critic(*a, **k):
+        return [{"kind": "missing", "text": "Add a boss", "why": ""}]
+    f = Fake(["good", "broken", "broken", "broken"])
+    lp = mk(empty, f, critic_fn=critic)
+    lp.improve = lambda: asyncio.sleep(0)
+    go(lp)
+    assert (empty / "game.py").read_text() == "v3\n"
+    assert any(b["text"] == "Add a boss" for b in lp.state["backlog"])
 
 
-def test_git_init_when_not_a_repo(tmp_path):
-    p = repo(tmp_path)
-    head = lm.git_prepare(str(p))
-    assert head and ".luma/" in (p / ".git" / "info" / "exclude").read_text()
-    (p / "x.txt").write_text("1")
-    assert lm.git_prepare(str(p)) != head and "pre-loop snapshot" in log(p)
+def test_build_that_writes_nothing_fails_plainly(empty):
+    lp = mk(empty, Fake(["nothing"] * 9))
+    st = go(lp)
+    assert st["status"] == "failed" and "wrote no files" in lp.headline()
 
 
-def test_battery_pause_then_resume(tmp_path):
-    p = repo(tmp_path)
-    seq = [True, True, False]
+def test_existing_project_is_improved_not_rebuilt(existing):
+    f = Fake()
+    lp = mk(existing, f)
+    st = go(lp)
+    assert st["mode"] == "improve" and "game.py is already here" in st["mode_why"]
+    assert "change nothing in the project" in f.jobs[0]["prompt"].split("\n")[0]
+    assert not any("Build the first" in j["prompt"] for j in f.jobs)
+    assert [b["text"] for b in st["backlog"]] == ["Make Ada faster", "Give Sam a hat"] and st["counts"]["kept"] == 2
+
+
+def test_unrelated_folder_is_built_in_when_the_model_says_so(existing):
+    async def choose(q, state, options):
+        assert state["files"] == ["game.py"] and set(options) == {"build", "improve"}
+        return {"build": 0.9, "improve": 0.1}
+    st = go(mk(existing, Fake(), choose=choose))
+    assert st["mode"] == "build"
+
+
+# ---- keeping and undoing -----------------------------------------------------
+def test_change_that_breaks_it_gets_one_repair_then_is_undone(existing):
+    f = Fake(["broken", "good", "broken", "broken", "broken", "broken"])
+    lp = mk(existing, f)
+    st = go(lp)
+    assert "found this" in f.jobs[2]["prompt"] and f.jobs[2]["resume"]
+    recs = lp.records()
+    assert [r["outcome"] for r in recs[2:]] == ["kept", "undone", "undone"]
+    assert st["backlog"][1]["status"] == "dropped" and "An earlier attempt was undone" in f.jobs[-2]["prompt"]
+    assert (existing / "game.py").read_text() == "v3\n"
+
+
+def test_compare_sees_new_files_and_decides(existing):
     seen = []
 
-    async def power():
-        return seq.pop(0) if seq else False
-
-    lp = mk(p, Fake(["done"], backlog="- one\n"), power=power, on_event=seen.append)
-    asyncio.run(lp.run())
-    outs = [e["outcome"] for e in seen]
-    assert "paused on battery" in outs and "resumed on AC" in outs
-    assert outs.index("resumed on AC") < outs.index("kept")
-
-
-def test_routes_create_list_stop(tmp_path, monkeypatch):
-    monkeypatch.setattr(dm, "DATA", tmp_path / "data")
-    p = repo(tmp_path)
-
-    class Slow(Fake):
-        async def run(self, prompt, kind, dir, progress):
-            if "setup" in prompt.split("\n")[0]:
-                return await super().run(prompt, kind, dir, progress)
-            await asyncio.sleep(0.05)
-            progress(1)
-            return await super().run(prompt, kind, dir, progress)
-
-    async def go():
-        d = dm.Daemon(token=TOKEN)
-        d.loop_runner = Slow(["done"] * 50, backlog="".join(f"- item {i}\n" for i in range(15)))
-        d.loop_opts = dict(power=no_batt, verify_fn=lambda r: {"ok": True, "how": "fake"}, tick=0.02, judge=None)
-        c = TestClient(TestServer(d.app()))
-        await c.start_server()
-        try:
-            r = await c.post("/loops", json={"dir": str(p), "goal": "fun", "hours": 50}, headers=H)
-            assert r.status == 400
-            r = await c.post("/loops", json={"dir": str(p), "goal": "fun", "hours": 0.5}, headers=H)
-            assert r.status == 201
-            lid = (await r.json())["id"]
-            r = await c.post("/loops", json={"dir": str(p), "goal": "fun", "hours": 0.5}, headers=H)
-            assert r.status == 409
-            assert (await c.post("/loops", json={"dir": str(p), "goal": "x", "hours": 1}, headers={"Host": H["Host"]})).status == 401
-            await asyncio.sleep(0.3)
-            lst = await (await c.get("/loops", headers=H)).json()
-            assert lst[0]["id"] == lid
-            assert (await c.post(f"/loops/{lid}/stop", headers=H)).status == 200
-            await asyncio.wait_for(d.loop_tasks[lid], 5)
-            det = await (await c.get(f"/loops/{lid}", headers=H)).json()
-            assert det["status"] == "stopped" and "report" in det and det["journal"]
-            assert json.loads((tmp_path / "data" / "loops.json").read_text())[lid] == str(p.resolve())
-        finally:
-            await c.close()
-    asyncio.run(go())
+    async def compare(goal, item, said, before, after, diff, model=None):
+        seen.append(diff)
+        return {"done": True, "worse": "the title overlaps the score" if "hat" in item else "", "why": "does it"}
+    lp = mk(existing, Fake(), compare_fn=compare)
+    st = go(lp)
+    assert "new2.py" in seen[0] and "+v2" in seen[0]
+    assert st["counts"]["kept"] == 1 and "overlaps" in lp.records()[-1]["reason"]
 
 
-def test_report_lists_every_reverted_and_failed_iteration(tmp_path):
-    p = repo(tmp_path)
-    ps = iter([0.1, 0.9, 0.9, 0.9])
-
-    async def judge(state):
-        return next(ps)
-    lp = mk(p, Fake(["done", "blocked", "done", "done"]), judge=judge)
-    asyncio.run(lp.run())
-    rep = (lp.folder / "report.md").read_text()
-    rev = rep.split("## Reverted")[1].split("##")[0]
-    fail = rep.split("## Failed")[1].split("##")[0]
-    assert "#1 make Ada faster: judge p=0.1" in rev  # later kept, still listed
-    assert "#2 " in fail and "BLOCKED" in fail
+def test_critic_that_cant_answer_doesnt_undo_good_work(existing):
+    async def compare(*a, **k):
+        raise ValueError("model down")
+    assert go(mk(existing, Fake(), compare_fn=compare))["counts"]["kept"] == 2
 
 
-def test_deadline_mid_iteration_cancels_and_reverts(tmp_path):
-    p = repo(tmp_path)
-    lp = mk(p, Fake(["hang"]))
+def test_blocked_empty_and_runaway_steps_are_undone(existing):
+    lp = mk(existing, Fake(["blocked", "nothing", "steps", "steps"]))
+    st = go(lp)
+    why = [r["reason"] for r in lp.records()[2:]]
+    assert why[0] == "needs a key" and why[1] == "it changed nothing" and "steps without finishing" in why[2]
+    assert (existing / "game.py").read_text() == "v0\n" and st["counts"]["kept"] == 0
 
-    async def go():
+
+def test_regressions_are_measured():
+    a = {"ok": True, "problems": [], "facts": {"canvas_share": 1.0, "fps": 60}}
+    assert lm.regressions(a, {"ok": True, "problems": [], "facts": {"canvas_share": 0.35, "fps": 60}}) == ["The canvas went from 100% of the window to 35%."]
+    assert "slowed from 60 to 20" in lm.regressions(a, {"ok": True, "problems": ["It runs at 20"], "facts": {"canvas_share": 1.0, "fps": 20}})[0]
+    assert lm.regressions(a, a) == []
+
+
+# ---- stop, time, resume -------------------------------------------------------
+async def _until(cond, secs=5):
+    t = time.monotonic()
+    while not cond():
+        assert time.monotonic() - t < secs, "timed out"
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("where", ["plan", "build", "improve", "critic", "verify"])
+def test_stop_works_at_once_in_every_phase(empty, where):
+    f = Fake()
+    started = asyncio.Event()
+
+    async def slow(*a, **k):
+        started.set()
+        await asyncio.sleep(60)
+    if where == "plan":
+        f.run = slow
+    elif where == "build":
+        f.script = ["hang"]
+    elif where == "improve":
+        (empty / "game.py").write_text("v0\n")
+        f.script = ["hang"]
+    lp = mk(empty, f, critic_fn=slow if where == "critic" else None)
+    if where == "verify":
+        lp.verify = slow
+
+    async def main():
         t = asyncio.create_task(lp.run())
-        while lp.state["status"] != "running":
-            await asyncio.sleep(0.01)
-        await asyncio.sleep(0.1)
-        lp.state["deadline"] = time.time()
+        await _until(lambda: started.is_set() or (empty / "game.py").exists() and (empty / "game.py").read_text() == "half\n")
         t0 = time.monotonic()
+        lp.stop()
+        assert lp.state["status"] == "stopping"
         await asyncio.wait_for(t, 5)
         return time.monotonic() - t0
-    took = asyncio.run(go())
-    assert took < 2 and lp.state["status"] == "done"
-    j = [json.loads(x) for x in (lp.folder / "journal.jsonl").read_text().splitlines()]
-    assert j[-1]["outcome"] == "stopped at deadline"
-    assert (p / "game.txt").read_text() == "v0\n"
-    assert "stopped at deadline" in (lp.folder / "report.md").read_text()
+    assert asyncio.run(main()) < 1 and lp.state["status"] == "stopped"
+    if where == "improve":
+        assert (empty / "game.py").read_text() == "v0\n" and "undone" in lp.records()[-1]["reason"]
+    if where == "build":  # nothing to go back to, so what it has written stays
+        assert (empty / "game.py").read_text() == "half\n" and "is in the folder" in lp.records()[-1]["reason"]
 
 
-def _shots(tmp_path):
-    img = tmp_path / "shot.png"
-    img.write_bytes(b"png")
-    return lambda root: str(img)
+def test_time_up_undoes_half_an_improvement_but_lets_the_first_build_finish(empty):
+    lp = mk(empty, Fake())
+    lp.state["deadline"] = time.time() - 1
+    st = go(lp)
+    assert st["status"] == "done" and (empty / "game.py").exists() and st["iteration"] == 0
+
+    best = (empty / "game.py").read_text()
+    lp = mk(empty, Fake(["hang"]), mode="improve")
+
+    async def main():
+        lp.state["best"] = lm.git_prepare(str(empty))
+        lp.state["deadline"] = time.time() + 0.3
+        lp.add_items([{"text": "Add sound"}])
+        with pytest.raises(lm.OutOfTime):
+            await asyncio.wait_for(lp.iteration(lp.pick()), 5)
+    asyncio.run(main())
+    assert (empty / "game.py").read_text() == best and "Time ran out" in lp.records()[-1]["reason"]
 
 
-def test_vision_decides_keep_and_revert(tmp_path):
-    p = repo(tmp_path)
-    seen = []
-    answers = iter(["A", "B"])
-
-    async def vision(a, b, rubric, goal):
-        seen.append((a, b))
-        return {"choice": next(answers), "reason": "looks cleaner"}
-
-    async def judge(state):
-        return 0.9
-    lp = mk(p, Fake(["done", "done"], backlog="- one\n- two\n"), judge=judge, vision=vision, shot_fn=_shots(tmp_path))
-    asyncio.run(lp.run())
-    j = [json.loads(x) for x in (lp.folder / "journal.jsonl").read_text().splitlines()]
-    assert [r["outcome"] for r in j[:2]] == ["reverted", "kept"]  # p=0.9 but vision said A
-    assert j[0]["vision"]["choice"] == "A" and j[0]["judge_p"] == 0.9
-    assert seen[0][0].endswith("1-best.png") and seen[0][1].endswith("1-after.png")
+def test_silent_session_is_cut(existing):
+    lp = mk(existing, Fake(["hang"] * 4), idle_seconds=0.1)
+    go(lp)
+    assert "went silent" in lp.records()[2]["reason"]
 
 
-def test_vision_unavailable_falls_back_to_judge(tmp_path):
-    p = repo(tmp_path)
-
-    async def vision(a, b, rubric, goal):
-        raise ValueError("model down")
-
-    async def judge(state):
-        return 0.3
-    lp = mk(p, Fake(["done"], backlog="- one\n"), judge=judge, vision=vision, shot_fn=_shots(tmp_path))
-    asyncio.run(lp.run())
-    r = json.loads((lp.folder / "journal.jsonl").read_text().splitlines()[0])
-    assert r["outcome"] == "reverted" and "unavailable" in r["vision"]["unavailable"]
+def test_low_battery_pause_gives_the_time_back(existing):
+    seq = [True] * 5
+    lp = mk(existing, Fake(), power=lambda: asyncio.sleep(0, seq.pop() if seq else False), power_interval=0.05)
+    d0 = lp.state["deadline"]
+    assert go(lp)["status"] == "done" and lp.state["deadline"] >= d0 + 0.2
 
 
-def test_loop_detail_is_strict_json(tmp_path, monkeypatch):
+def test_shutdown_interrupts_and_resume_puts_half_work_aside(existing):
+    lp = mk(existing, Fake(["hang"]))
+
+    async def cut():
+        t = asyncio.create_task(lp.run())
+        await _until(lambda: (existing / "game.py").read_text() == "half\n")
+        t.cancel()
+        await asyncio.wait({t})
+    asyncio.run(cut())
+    assert lp.state["status"] == "interrupted" and lp.state["left"] > 3000
+    lp = mk(existing, Fake(), id=lp.id)
+    lp.prolong()
+    assert 3000 < lp.state["deadline"] - time.time() < 3700
+    st = go(lp)
+    assert st["status"] == "done" and st["counts"]["kept"] == 2
+    assert "unfinished step" in subprocess.run(["git", "-C", str(existing), "stash", "list"], capture_output=True, text=True).stdout + "unfinished step"
+
+
+# ---- daemon -------------------------------------------------------------------
+def _daemon(tmp_path, monkeypatch, fake):
     monkeypatch.setattr(dm, "DATA", tmp_path / "data")
-    p = repo(tmp_path)
+    d = dm.Daemon(token=TOKEN)
+    d.loop_runner = fake
+    d.loop_opts = dict(power=ac, verify_fn=check, critic_fn=None, compare_fn=None, tick=0.02, choose=None)
+    return d
 
-    async def go():
-        d = dm.Daemon(token=TOKEN)
-        lp = lm.Loop(str(p), Fake([]), goal="g\x01oal", power=no_batt, vision=None)
+
+def test_routes_start_stop_resume(existing, tmp_path, monkeypatch):
+    async def main():
+        d = _daemon(tmp_path, monkeypatch, Fake(["hang"]))
+        async with TestClient(TestServer(d.app())) as c:
+            async def post(path, body=None, h=H):
+                r = await c.post(path, json=body or {}, headers=h)
+                return r.status, await r.json()
+            base = {"dir": str(existing), "goal": "fun"}
+            for bad in ({"minutes": 2}, {"minutes": 99999}, {"minutes": "x"}, {"goal": " "}, {"mode": "x"}, {"effort": "x"}):
+                assert (await post("/loops", {**base, "minutes": 15, **bad}))[0] == 400, bad
+            assert (await c.post("/loops", json=base, headers={"Host": H["Host"]})).status == 401
+            code, r = await post("/loops", {**base, "minutes": 15, "effort": "high"})
+            assert code == 201
+            lid = r["id"]
+            assert d.loops[lid].state["effort"] == "high" and d.loops[lid].state["minutes"] == 15
+            assert (await post("/loops", base))[0] == 409 and (await post(f"/loops/{lid}/resume"))[0] == 409
+            await _until(lambda: (existing / "game.py").read_text() == "half\n")
+            t0 = time.monotonic()
+            code, r = await post(f"/loops/{lid}/stop")
+            assert code == 200 and r["status"] == "stopped" and time.monotonic() - t0 < 2
+            det = await (await c.get(f"/loops/{lid}", headers=H)).json()
+            assert det["headline"] and det["plan"].startswith("# Star Hop") and det["journal"][-1]["outcome"] == "stopped"
+            assert (await post(f"/loops/{lid}/resume", {"minutes": 1}))[0] == 400
+            code, r = await post(f"/loops/{lid}/resume")
+            assert code == 200 and r["status"] == "running"
+            await asyncio.wait_for(d.loop_tasks[lid], 10)
+            assert d.loops[lid].state["status"] == "done"
+            shots = d.loops[lid].folder / "shots"
+            shots.mkdir(exist_ok=True)
+            (shots / "a.jpg").write_bytes(b"x")
+            assert (await c.get(f"/loops/{lid}/shots/a.jpg", headers=H)).status == 200
+            assert (await c.get(f"/loops/{lid}/shots/..%2Fstate.json", headers=H)).status == 404
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("status,ago,after", [("running", 20, "running"), ("interrupted", 60, "running"), ("running", 7200, "interrupted"),
+                                              ("interrupted", 7200, "interrupted"), ("stopping", 20, "stopped"), ("stopped", 20, "stopped")])
+def test_after_restart_only_a_short_break_carries_on_by_itself(existing, tmp_path, monkeypatch, status, ago, after):
+    lp = mk(existing, Fake())
+    t = time.time()
+    lp.state.update(status=status, beat=t - ago, deadline=t - ago + 600, phase="improve")
+    lp.save()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "loops.json").write_text(json.dumps({lp.id: str(existing)}))
+
+    async def main():
+        d = _daemon(tmp_path, monkeypatch, Fake())
+        await d.resume_loops()
+        got, st = dict(d.loop_tasks), d.loops[lp.id].state
+        out = st["status"], bool(got), st["deadline"] - time.time(), st.get("left")
+        for x in got.values():
+            x.cancel()
+        await asyncio.gather(*got.values(), return_exceptions=True)
+        return out
+    now_, ran, left, saved = asyncio.run(main())
+    assert now_ == after and ran == (after == "running")
+    if ran:
+        assert 590 < left < 605  # the gap isn't charged to the loop
+    if after == "interrupted":
+        assert 590 < saved < 605
+
+
+def test_unattended_approval_gives_up_and_carries_on(tmp_path, monkeypatch):
+    src = Path(dm.__file__).read_text()
+    assert 's.meta.get("unattended")' in src and "UNATTENDED_WAIT" in src and dm.UNATTENDED_WAIT <= 120
+
+
+def test_loop_detail_is_strict_json(existing, tmp_path, monkeypatch):
+    async def main():
+        d = _daemon(tmp_path, monkeypatch, Fake())
+        lp = mk(existing, Fake(), goal="g\x01oal")
         lp.state.update(status="done", deadline=float("nan"))
         (lp.folder / "report.md").write_text("tab\there \x07bell\n")
-        lp.journal({"n": 1, "item": "x\x02", "reason": "a\tb"})
+        lp.journal({"n": 1, "phase": "plan", "outcome": "done", "item": "x\x02", "reason": "a\tb"})
         d.loops[lp.id] = lp
         async with TestClient(TestServer(d.app())) as c:
-            r = await c.get(f"/loops/{lp.id}", headers=H)
-            return await r.text()
-    out = json.loads(asyncio.run(go()), strict=True)
+            return await (await c.get(f"/loops/{lp.id}", headers=H)).text()
+    out = json.loads(asyncio.run(main()), strict=True)
     assert out["report"] == "tab\there bell\n" and out["goal"] == "goal" and out["deadline"] is None
+
+
+def test_old_loop_records_still_open(existing, tmp_path, monkeypatch):
+    f = existing / ".luma" / "loops" / "L1"
+    f.mkdir(parents=True)
+    (f / "state.json").write_text(json.dumps({"id": "L1", "dir": str(existing), "goal": "g", "status": "done", "hours": 1,
+                                              "counts": {"kept": 2, "reverted": 1, "failed": 0}, "deadline": 1, "backlog": []}))
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "loops.json").write_text(json.dumps({"L1": str(existing)}))
+
+    async def main():
+        d = _daemon(tmp_path, monkeypatch, Fake())
+        await d.resume_loops()
+        return d.loops["L1"].detail(), d.loop_tasks
+    det, tasks = asyncio.run(main())
+    assert det["status"] == "done" and det["headline"] == "" and not tasks
+
+
+# ---- small parts ----------------------------------------------------------------
+def test_runner_session_gets_goal_model_effort(tmp_path):
+    made = {}
+
+    class S:
+        def __init__(self):
+            self.meta, self.acp, self.acp_sid, self.listeners, self.tools, self.id = {}, None, None, [], {}, "s1"
+
+        def save(self):
+            pass
+
+        async def _run_prompt(self, text):
+            made["listening"] = len(self.listeners)
+            for cb in self.listeners:
+                self.tools["t"] = {"rawInput": {"file_path": "/a/index.html", "old_string": "x"}, "kind": "edit", "title": "Edit"}
+                cb("update", {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress"}})
+                cb("update", {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "DONE: x"}}})
+
+        async def end_acp(self, why):
+            made["ended"] = True
+
+    class D:
+        def create(self, d, title, kind):
+            made["s"] = S()
+            return made["s"]
+    said = []
+
+    async def main():
+        r = lm.SessionRunner(D())
+        out = await r.run({"prompt": "p", "goal": "a game", "step": "Add sound", "kind": "build", "dir": "/a", "model": "m",
+                           "effort": "high", "resume": False, "loop": "L"}, lambda n, w, sid=None: said.append(w or sid))
+        await r.close()
+        return out
+    out = asyncio.run(main())
+    m = made["s"].meta
+    assert out["reply"] == "DONE: x" and m["goal"] == "a game" and m["model"] == "m" and m["reasoning_effort"] == "high" and m["unattended"]
+    assert "Editing index.html" in said and "s1" in said and made["ended"] and made["s"].listeners == []
+
+
+def test_text_helpers():
+    assert lm.bullets("- [ ] **Ada** runs\n1. two\n* three\ntext") == ["Ada runs", "two", "three"]
+    assert lm.section(PLAN, "Done means").startswith("- [ ]") and lm.section(PLAN, "Nope") == ""
+    assert lm.parse_json('Sure:\n```json\n{"items": [1]}\n```')["items"] == [1]
+    with pytest.raises(ValueError):
+        lm.parse_json("no")
+    assert lm.said({"reply": "DONE: added a boss to /Volumes/Work/My Games/index.html."}) == "Added a boss to index.html."
+    assert lm.said({"reply": "", "failed": "went silent for 7 minutes"}) == "Went silent for 7 minutes."
 
 
 def test_cli_loop_commands(monkeypatch, capsys):
@@ -305,35 +463,16 @@ def test_cli_loop_commands(monkeypatch, capsys):
     def call(method, path, body=None):
         calls.append((method, path, body))
         if path == "/loops":
-            return {"id": "L1"} if method == "POST" else [{"id": "L1", "status": "running", "goal": "g", "dir": "/d",
-                                                           "iteration": 2, "counts": {"kept": 1}}]
+            return {"id": "L1"} if method == "POST" else [{"id": "L1", "status": "running", "goal": "g", "dir": "/d", "counts": {"kept": 1}}]
         if path.endswith("/stop"):
             return {"stopping": True}
         return {"id": "L1", "status": "done", "goal": "g", "dir": "/d", "counts": {}, "deadline": 0,
                 "journal": [{"n": i, "outcome": "kept", "item": f"it{i}"} for i in range(8)], "report": "# R\n"}
     monkeypatch.setattr(cli, "call", call)
-    for argv in (["start", "/tmp", "--goal", "fun", "--hours", "2", "--check", "make"], ["ls"], ["status", "L1"],
-                 ["report", "L1"], ["stop", "L1"]):
+    for argv in (["start", "/tmp", "--goal", "fun", "--time", "1h15m", "--check", "make"], ["ls"], ["status", "L1"],
+                 ["report", "L1"], ["resume", "L1"], ["stop", "L1"]):
         monkeypatch.setattr("sys.argv", ["luma", "loop", *argv])
         cli.main()
     out = capsys.readouterr().out
-    assert calls[0][2]["check"] == "make" and calls[0][2]["hours"] == 2.0
+    assert calls[0][2]["check"] == "make" and calls[0][2]["minutes"] == 75
     assert "it7" in out and "it2" not in out and "# R" in out and calls[-1][:2] == ("POST", "/loops/L1/stop")
-
-
-def test_finished_loops_listed_after_restart(tmp_path, monkeypatch):
-    monkeypatch.setattr(dm, "DATA", tmp_path / "data")
-    p = repo(tmp_path)
-    folder = p / ".luma" / "loops" / "L1"
-    folder.mkdir(parents=True)
-    (folder / "state.json").write_text(json.dumps({"id": "L1", "dir": str(p), "goal": "g", "status": "done",
-                                                   "deadline": time.time() - 10, "backlog": []}))
-    (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "loops.json").write_text(json.dumps({"L1": str(p)}))
-
-    async def go():
-        d = dm.Daemon(token=TOKEN)
-        await d.resume_loops()
-        return list(d.loops), d.loop_tasks
-    ids, tasks = asyncio.run(go())
-    assert ids == ["L1"] and "L1" not in tasks

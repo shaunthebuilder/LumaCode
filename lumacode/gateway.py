@@ -12,6 +12,7 @@ import heapq
 import itertools
 import json
 import mimetypes
+import os
 from pathlib import Path
 import logging
 import re
@@ -21,12 +22,13 @@ import zlib
 import aiohttp
 from aiohttp import web
 
+from .config import PORT
 from .focus import _clip, est_tokens
 
 log = logging.getLogger("lumad.gateway")
 
 UPSTREAM = "http://127.0.0.1:8002/v1"
-GW_HOST, GW_PORT = "127.0.0.1", 7789
+GW_HOST, GW_PORT = "127.0.0.1", int(os.environ.get("LUMA_GW_PORT", "7789"))
 CONTEXT_K = 72
 CARD_HEAD = "[Harness reminder, not a new request]"
 CARD_MAX = 120
@@ -265,7 +267,7 @@ class Gateway:
         return s
 
     PREVIEW_CSP = ("default-src 'self' 'unsafe-inline' data: blob:; connect-src 'none'; "
-                   "frame-ancestors http://127.0.0.1:7788 http://localhost:7788")
+                   f"frame-ancestors http://127.0.0.1:{PORT} http://localhost:{PORT}")
 
     async def preview(self, req):
         key = req.match_info["key"]
@@ -322,6 +324,8 @@ class Gateway:
             s.calls_this_turn = getattr(s, "calls_this_turn", 0) + 1
             card = s.gateway_card() if hasattr(s, "gateway_card") else None
         out = prepare_request(body, card, s.meta.get("reasoning_effort", "medium") if body.get("tools") else None)
+        if s.meta.get("model"):
+            out["model"] = s.meta["model"]
         prio = int(s.meta.get("priority", 0) or 0)
         await self.gate.acquire(prio)
         try:

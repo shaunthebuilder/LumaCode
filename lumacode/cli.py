@@ -184,6 +184,10 @@ def fmt(ev: dict) -> str | None:
         j = ev.get("judge") or {}
         return f"\n[perm {ev['final']}] {ev['action'][:120]} ({ev['policy']}: {ev['reason'][:80]}" + \
             (f"; judge p_allow={j.get('p_allow')}" if j else "") + ")"
+    if t == "auto_approved":
+        return f"\n[auto-approved {ev.get('seconds')}s] {ev['action'][:120]} ({ev.get('reason', '')[:80]})"
+    if t == "sent_back":
+        return f"\n[refused, told the model why] {ev['action'][:120]} ({ev.get('reason', '')[:160]})"
     if t == "parked":
         return f"\n[PARKED {ev['approval']}] {ev['action'][:120]}  -> luma approve|deny {ev['approval']}"
     if t == "turn_end":
@@ -242,20 +246,22 @@ def main() -> None:
     k.add_argument("action", choices=["ls", "install", "enable", "disable", "update", "remove"])
     k.add_argument("name", nargs="?")
     k.add_argument("--kinds", default="", help="comma list, e.g. write,build")
-    lo = sp.add_parser("loop", help="run unattended improvement loops on a project",
-                       description="Run an unattended improvement loop: it works through a backlog, keeps changes "
-                                   "that pass checks and look better, and undoes the rest.")
+    lo = sp.add_parser("loop", help="plan, build and keep improving a project unattended",
+                       description="Give it a goal and some time. It plans, builds a full first version if there isn't one, "
+                                   "then improves it one change at a time, undoing whatever doesn't work.")
     lsp = lo.add_subparsers(dest="loop_cmd", required=True)
     ls_ = lsp.add_parser("start", help="start a loop on a project folder")
     ls_.add_argument("dir", help="project folder")
-    ls_.add_argument("--goal", required=True, help="what the loop should improve, in plain words")
-    ls_.add_argument("--hours", type=float, required=True, help="how long to run (0.1 to 12 hours)")
+    ls_.add_argument("--goal", required=True, help="what to build or improve, in plain words")
+    ls_.add_argument("--time", default="1h", help="how long to run, e.g. 15m, 1h30m or 8h (default 1h)")
+    ls_.add_argument("--mode", choices=["auto", "build", "improve"], default="auto",
+                     help="build from nothing, improve what's there, or let it look and decide (default)")
     ls_.add_argument("--kind", default="build", help="session kind (default: build)")
     ls_.add_argument("--check", help="command that must pass for a change to be kept, e.g. \"npm test\"")
     ls_.add_argument("--main", help="main file to screenshot and check, e.g. index.html")
     lsp.add_parser("ls", help="list loops and their progress")
-    for c, h in (("status", "show a loop's state and its last 5 journal lines"), ("stop", "stop a loop after undoing "
-                 "unfinished work"), ("report", "print a loop's report")):
+    for c, h in (("status", "show a loop's state and its last 5 journal lines"), ("stop", "stop a loop now"),
+                 ("resume", "carry on a loop that stopped"), ("report", "print a loop's report")):
         lsp.add_parser(c, help=h).add_argument("id", help="loop id (see luma loop ls)")
     args = ap.parse_args()
 
@@ -313,26 +319,38 @@ def main() -> None:
                 sys.exit(str(e))
 
 
+def minutes_of(text: str) -> float:
+    """15m, 1h30m, 8h or plain minutes."""
+    import re
+    m = re.fullmatch(r"\s*(?:(\d+(?:\.\d+)?)\s*h)?\s*(?:(\d+)\s*m?)?\s*", text.lower())
+    if not m or not (m.group(1) or m.group(2)):
+        sys.exit(f"can't read the time {text!r}; write it like 15m, 1h30m or 8h")
+    return float(m.group(1) or 0) * 60 + float(m.group(2) or 0)
+
+
 def loop_cmd(args) -> None:
     c = args.loop_cmd
     if c == "start":
-        body = {"dir": os.path.abspath(args.dir), "goal": args.goal, "hours": args.hours, "kind": args.kind}
+        body = {"dir": os.path.abspath(args.dir), "goal": args.goal, "minutes": minutes_of(args.time), "kind": args.kind,
+                "mode": args.mode}
         body.update({k: getattr(args, k) for k in ("check", "main") if getattr(args, k)})
         print(call("POST", "/loops", body)["id"])
     elif c == "ls":
         for x in call("GET", "/loops"):
             n = x.get("counts") or {}
-            print(f"{x['id']}  {x['status']:8} iter={x.get('iteration', 0):<3} kept={n.get('kept', 0)} "
-                  f"reverted={n.get('reverted', 0)} failed={n.get('failed', 0)}  {x['goal'][:40]:40}  {x['dir']}")
+            print(f"{x['id']}  {x['status']:8} {x.get('phase') or '':8} kept={n.get('kept', 0)} "
+                  f"undone={n.get('reverted', 0) + n.get('failed', 0)}  {(x.get('title') or x['goal'])[:40]:40}  {x['dir']}")
     elif c == "status":
         x = call("GET", f"/loops/{args.id}")
         n = x.get("counts") or {}
         left = max(0, round((x.get("deadline", 0) - time.time()) / 60))
-        print(f"{x['id']}  {x['status']}  iteration {x.get('iteration')}  kept {n.get('kept', 0)}, reverted "
-              f"{n.get('reverted', 0)}, failed {n.get('failed', 0)}, parked {n.get('parked', 0)}  ({left} min left)")
+        print(f"{x['id']}  {x['status']}  {x.get('phase') or ''}  kept {n.get('kept', 0)}, undone "
+              f"{n.get('reverted', 0) + n.get('failed', 0)}  ({left} min left)")
         print(f"goal: {x.get('goal')}\ndir: {x.get('dir')}")
         for r in (x.get("journal") or [])[-5:]:
             print(f"  #{r.get('n')} {r.get('outcome')}: {r.get('item')} ({str(r.get('reason'))[:100]})")
+    elif c == "resume":
+        print(call("POST", f"/loops/{args.id}/resume", {})["status"])
     elif c == "stop":
         print(call("POST", f"/loops/{args.id}/stop"))
     elif c == "report":

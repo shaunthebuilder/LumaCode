@@ -1,6 +1,6 @@
 ---
 name: webapp
-description: Build or improve a small web app, page, game or interactive artifact. Load this before writing HTML, CSS or JavaScript for something people will use in a browser.
+description: Build or improve a small web app, page or interactive artifact. Games have their own guide, the game skill. Load this before writing HTML, CSS or JavaScript for something people will use in a browser.
 ---
 
 # Small web apps that feel good every day
@@ -10,7 +10,7 @@ description: Build or improve a small web app, page, game or interactive artifac
 1. **Name the main flow** in one line (for example: add a habit, tick today, see the streak). Everything serves it.
 2. **One file first.** A single `.html` with inline CSS and JS, no build step and no CDN, so it works offline and opens by double-click. Split files only when the user asks or it passes ~800 lines.
 3. **Build the flow end to end** before any polish.
-4. **Run `app_check`** on the page: it loads it in a real browser, reports console errors and a screenshot, and can run a short click-through. Fix every error.
+4. **Run `app_check`** on the page with the clicks that walk through the main flow: it uses a real browser and reports errors and a screenshot. Fix every error.
 5. **Polish** (below), then run `app_check` again.
 6. **Run `visual_review`** on the page and fix every high-severity issue, then build and review once more. Stop after two review rounds.
 7. **Reply** with the path, how to use it in two lines, and anything left out.
@@ -25,15 +25,12 @@ description: Build or improve a small web app, page, game or interactive artifac
 ## Make it feel good
 
 - Clear hierarchy: one primary action, visible without scrolling.
-- System font stack, 16 px base, comfortable spacing on an 8 px grid, max width around 720 px for forms and lists.
+- Use the window. Tools, boards, canvases and dashboards fill it edge to edge and refit when it's resized; only reading text, forms and simple lists keep a column (around 720 px).
+- System font stack, 16 px base, comfortable spacing on an 8 px grid.
 - Light and dark via `prefers-color-scheme`, sufficient contrast.
 - Keyboard: Enter submits, Esc cancels, visible focus rings, every input labelled.
-- Responsive down to 375 px wide. Touch targets at least 40 px.
+- Design for a desktop window first, then make sure it still works at 375 px wide. One layout that adapts, not a phone layout shown on a desktop. Touch targets at least 40 px.
 - Small motion only (150 to 200 ms) and respect `prefers-reduced-motion`.
-
-## Games
-
-- `requestAnimationFrame` loop with delta time, fixed-size canvas scaled to fit, pause on blur, a start screen, a score and a restart. Keep frame work light so it holds 60 fps.
 
 ## Before you say it's done
 

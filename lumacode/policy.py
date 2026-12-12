@@ -37,7 +37,9 @@ class Decision:
 
 def load_policy(path: Path = POLICY_FILE) -> dict:
     with open(path, "rb") as f:
-        return tomllib.load(f)
+        pol = tomllib.load(f)
+    pol.setdefault("reviewer", {"enabled": False})
+    return pol
 
 
 def expand(p: str) -> str:
@@ -128,10 +130,30 @@ def extract_substitutions(cmd: str) -> tuple[str, list[str]]:
     return cmd, inner
 
 
+_HEREDOC = re.compile(r"(?<!<)<<(-?)(?!<)\s*(['\"]?)([A-Za-z_][\w.-]*)\2")
+
+
+def strip_heredocs(cmd: str) -> str:
+    """Drop heredoc operators+words and their bodies (data, not commands). '<<<' is left alone."""
+    lines = cmd.split("\n")
+    out: list[str] = []
+    pending: list[tuple[str, bool]] = []
+    for line in lines:
+        if pending:
+            word, dash = pending[0]
+            if (line.lstrip("\t") if dash else line) == word:
+                pending.pop(0)
+            continue
+        for m in _HEREDOC.finditer(line):
+            pending.append((m.group(3), m.group(1) == "-"))
+        out.append(_HEREDOC.sub(" ", line))
+    return "\n".join(out)
+
+
 def split_commands(cmd: str) -> list[list[str]]:
     """Tokenise with shlex and split on control operators. Returns argv lists,
     with redirects kept as ('>', target) pairs encoded as tokens '\x00>' + target."""
-    cmd = cmd.replace("\n", " ; ")
+    cmd = strip_heredocs(cmd).replace("\n", " ; ")
     lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split = True
     lex.commenters = ""
@@ -171,6 +193,8 @@ def unwrap(argv: list[str]) -> list[str]:
             argv = argv[1:]
             continue
         name = os.path.basename(a0)
+        if name == "command" and len(argv) > 1 and argv[1] in ("-v", "-V"):
+            return argv  # lookup, classified in analyse_simple
         if name in WRAPPERS:
             argv = argv[1:]
             # skip wrapper options and their values (timeout 5, nice -n 10, env -i, stdbuf -oL)
@@ -289,6 +313,22 @@ def analyse_simple(ctx: Ctx, argv: list[str], cwd: str, depth: int) -> list[Deci
     if not argv:
         return []
     prog = argv[0]
+    # shell keywords: loop word lists are data; block keywords wrap a real command
+    if prog in ("for", "select", "case"):
+        return [Decision("allow", f"shell keyword {prog}", "")]
+    if prog in ("do", "then", "else", "elif", "while", "until", "if", "!", "done", "fi", "esac", "{", "}"):
+        rest = argv[1:]
+        if not [a for a in rest if not a.startswith("\x00")]:
+            return [check_write(ctx, t, cwd, "redirect") for t in _redirect_targets(rest)] or \
+                [Decision("allow", f"shell keyword {prog}", "")]
+        return analyse_simple(ctx, rest, cwd, depth)
+    if prog == "command":
+        rest = argv[1:]
+        if rest and rest[0] in ("-v", "-V"):
+            return [Decision("allow", "command -v lookup is read-only", "")]
+        while rest and rest[0] == "-p":
+            rest = rest[1:]
+        return analyse_simple(ctx, rest, cwd, depth) if rest else [Decision("allow", "command", "")]
     args = _args(argv)
     ds: list[Decision] = [check_write(ctx, t, cwd, "redirect") for t in _redirect_targets(argv)]
     # any credential path mentioned anywhere is denied, whatever the command
@@ -448,6 +488,39 @@ def analyse_simple(ctx: Ctx, argv: list[str], cwd: str, depth: int) -> list[Deci
     if prog == "cd":
         return ds + [Decision("allow", "cd", "")]
 
+    if prog == "sips":
+        nvals = {"-g": 1, "--getProperty": 1, "-s": 2, "--setProperty": 2, "-z": 2, "--resampleHeightWidth": 2,
+                 "-Z": 1, "--resampleHeightWidthMax": 1, "--resampleWidth": 1, "--resampleHeight": 1,
+                 "-r": 1, "--rotate": 1, "-f": 1, "--flip": 1, "-c": 2, "--cropToHeightWidth": 2,
+                 "-o": 1, "--out": 1, "-d": 1, "--deleteProperty": 1, "-e": 1, "--embedProfile": 1,
+                 "-m": 1, "--matchTo": 1, "--padToHeightWidth": 2, "-p": 2}
+        modifying = {"-s", "--setProperty", "-z", "--resampleHeightWidth", "-Z", "--resampleHeightWidthMax",
+                     "--resampleWidth", "--resampleHeight", "-r", "--rotate", "-f", "--flip", "-c",
+                     "--cropToHeightWidth", "-d", "--deleteProperty", "-e", "--embedProfile", "-m", "--matchTo",
+                     "--padToHeightWidth", "-p"}
+        inputs: list[str] = []
+        out_t: str | None = None
+        modifies = False
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a in nvals:
+                if a in ("-o", "--out") and i + 1 < len(args):
+                    out_t = args[i + 1]
+                modifies = modifies or a in modifying
+                i += 1 + nvals[a]
+                continue
+            if not a.startswith("-"):
+                inputs.append(a)
+            i += 1
+        ds += [check_read(ctx, p, cwd) for p in inputs]
+        if out_t is not None:
+            return ds + [check_write(ctx, out_t, cwd, "sips --out")]
+        if modifies:
+            return ds + [check_write(ctx, p, cwd, "sips in-place edit") for p in inputs] + \
+                [Decision("allow", "sips", "")]
+        return ds + [Decision("allow", "sips query is read-only", "")]
+
     if prog in ctx.read_only:
         return ds + [check_read(ctx, a, cwd) for a in _paths(args) if "/" in a or a.startswith("~")] + \
             [Decision("allow", f"{prog} is read-only", "")]
@@ -456,6 +529,10 @@ def analyse_simple(ctx: Ctx, argv: list[str], cwd: str, depth: int) -> list[Deci
         if any(a in ("-c", "-e", "--eval", "-p") for a in args):
             return ds + [Decision("gray", f"{prog} runs inline code", "")]
         files = [a for a in _paths(args) if not a.startswith("-")]
+        exts = (".py", ".swift", ".js", ".mjs", ".ts", ".rb", ".pl", ".sh", ".php", ".lua")
+        scripts = [a for a in files if a.lower().endswith(exts)]
+        if scripts:
+            files = scripts
         if files and ctx.inside(ctx.resolve(files[0], cwd)):
             return ds + [Decision("gray", f"{prog} runs project file {files[0]}", "")]
         return ds + [Decision("gray", f"{prog} {' '.join(args[:3])}", "")]
@@ -467,7 +544,7 @@ def analyse_command(ctx: Ctx, cmd: str, cwd: str | None = None, depth: int = 0) 
     cwd = cwd or ctx.project
     if depth > 4:
         return [Decision("gray", "nesting too deep", "")]
-    outer, inner = extract_substitutions(cmd)
+    outer, inner = extract_substitutions(strip_heredocs(cmd))
     ds: list[Decision] = []
     for i in inner:
         ds += analyse_command(ctx, i, cwd, depth + 1)

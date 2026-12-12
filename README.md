@@ -4,17 +4,18 @@ LumaCode is a local-first agent harness for Qwen4 on Apple Silicon. It runs codi
 
 ## Download
 
-[LumaCode-0.2.zip](LumaCode-0.2.zip) is the native Mac app: a window onto the LumaCode UI with a menu-bar item, approval notifications you can answer in place, a Dock badge for pending approvals, and Option+Cmd+L to bring it forward. It is ad-hoc signed, so the first launch needs right-click > Open.
+[LumaCode-0.3.zip](LumaCode-0.3.zip) is the native Mac app: a window onto the LumaCode UI with a menu-bar item, approval notifications you can answer in place, a Dock badge for pending approvals, and Option+Cmd+L to bring it forward. It is ad-hoc signed, so the first launch needs right-click > Open.
 
-It has four parts:
+It has six parts:
 
 - **Daemon** (`lumad`): runs Qwen Code sessions over ACP and exposes a local HTTP + WebSocket API.
 - **Model gateway**: sits between the agent and the model server. It adds a short focus reminder to every model call, stops runaway or repeating thinking, retries empty or malformed replies, waits out a model-server restart, and logs tokens and speed.
 - **Permission gateway**: every tool call is allowed, denied, or sent to a judge and then to you.
 - **Memory**: a global profile plus per-project notes in `<project>/.luma/`, which the harness writes itself; changes the agent proposes wait for your review.
 - **Work kinds**: each session runs as Write, Build or Research, with its own short prompt and only the tools that kind needs.
+- **Loops**: give it a goal and some time, from 15 minutes to a night, and it plans, builds and then improves the result on its own.
 
-A native Mac app is coming. The design is in [docs/DESIGN.md](docs/DESIGN.md) and the build plan in [docs/PLAN.md](docs/PLAN.md).
+The design is in [docs/DESIGN.md](docs/DESIGN.md) and the build plan in [docs/PLAN.md](docs/PLAN.md).
 
 ## Status
 
@@ -50,6 +51,23 @@ bin/luma approve <id>               # or: luma deny <id>
 bin/luma memory proposals           # review memory the agent proposed
 bin/luma daemon stop
 ```
+
+## Loops
+
+Press Loop in the composer, set the hours and minutes, and describe what you want. Or from the command line:
+
+```sh
+bin/luma loop start ~/code/mygame --goal "An arcade shooter in one HTML file" --time 45m
+bin/luma loop ls
+bin/luma loop stop <id>
+bin/luma loop resume <id>
+```
+
+A loop first works out whether there's already something to improve. If there isn't, it writes a plan and builds the whole first version before any polishing starts. Then it makes one improvement at a time: it uses the result itself (opens the page, plays the game, takes pictures), keeps what got better and undoes what didn't. Every step is a git commit, so you can go back to any of them.
+
+Stop takes effect within seconds and keeps the last good version. When you quit the app while a loop is running, it asks whether the loop should carry on. After a long break a loop waits for you to press Resume.
+
+What to expect: the model is small, so a first version takes 10 to 30 minutes and can run a little past the time you gave. The time is spent on your Mac, so it's best plugged in.
 
 To start the daemon at login: `luma daemon install` (and `luma daemon uninstall` to remove it). This renders `launchd/lumacode.plist.template` into `~/Library/LaunchAgents`.
 

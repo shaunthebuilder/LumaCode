@@ -137,6 +137,49 @@ final class MainWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
         return nil
     }
 
+    // Without these three, WebKit answers every confirm() with "no" and never shows it, so a button behind one looks dead.
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor () -> Void) {
+        let a = NSAlert()
+        a.messageText = message
+        present(a) { _ in completionHandler() }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (Bool) -> Void) {
+        let a = NSAlert()
+        a.messageText = message
+        a.addButton(withTitle: "OK")
+        a.addButton(withTitle: "Cancel")
+        present(a) { completionHandler($0 == .alertFirstButtonReturn) }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (String?) -> Void) {
+        let a = NSAlert()
+        a.messageText = prompt
+        let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        f.stringValue = defaultText ?? ""
+        a.accessoryView = f
+        a.addButton(withTitle: "OK")
+        a.addButton(withTitle: "Cancel")
+        present(a) { completionHandler($0 == .alertFirstButtonReturn ? f.stringValue : nil) }
+    }
+
+    private func present(_ a: NSAlert, _ done: @escaping @MainActor (NSApplication.ModalResponse) -> Void) {
+        if let w = webWindow, w.isVisible {
+            a.beginSheetModal(for: w) { r in MainActor.assumeIsolated { done(r) } }
+        } else {
+            done(a.runModal())
+        }
+    }
+
+    func openLoop(_ id: String) {
+        show()
+        guard let data = try? JSONSerialization.data(withJSONObject: [id]), let s = String(data: data, encoding: .utf8) else { return }
+        web.evaluateJavaScript("window.lumaOpenLoop && window.lumaOpenLoop(\(s)[0])", completionHandler: nil)
+    }
+
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {}
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         showMessage("Waiting for LumaCode...")

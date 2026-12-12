@@ -110,20 +110,23 @@ Qwen fills small JSON specs; scripts do the building and refuse bad input with n
 
 ## 5. Loop engine (long and overnight work)
 
-**Are Karpathy-style loops useful here?** Yes. autoresearch's skeleton is the right core: you write the program (goal, rubric, limits), each experiment gets a fixed time budget, there is one metric, a run is kept if it beats the best and reverted with git otherwise, and every run is logged. What doesn't transfer is the metric. "Make the game better" has none, so the harness builds one: an initializer turns the goal into a checklist of testable criteria, and each candidate is judged pairwise against the current best, which is more reliable than absolute scores.
+Give it a goal and some time (5 minutes to 24 hours). It decides whether there's already something to improve, plans, builds a complete first version if there isn't one, then improves it one change at a time.
 
-**One iteration:** fresh context, then load `program.md` and `state.json` (best score, backlog, tried list), pick one backlog item, work within its budget (about 40 tool calls or 20 minutes), verify, judge against the best, keep (commit) or revert (reset and add it to the tried list), write a journal line, and start the next iteration.
+**Decide.** An empty folder means build. A folder with code gets one zero-decode question: is a working version of this request already here? The board shows the answer and the reason.
 
-**Stuck ladder** (starting thresholds, to be tuned):
-1. Stream guard: repeated text or a high compression ratio in thinking aborts the reply and retries it.
-2. Turn guard: the same call and result 3 times, the same error 3 times, 8 calls with no file change, or talk with no tools triggers a nudge. The nudge is the focus card plus "list approaches not yet tried and pick one".
-3. A fresh-context restart of the iteration.
-4. After 3 failed iterations on one item, split it or skip and park it.
-5. Inkling attempts it on the same harness.
-6. Claude advisor: the official `claude -p` on your login, with tools off, at most 5 a night, with the reply treated as untrusted. Runs Claude touched never become training data.
-7. Park and notify.
+**Plan.** One session turns the request into `plan.md`: every ask and what it means here, one decision about the screen, the full inventory with names and numbers, the look, the build order, and 8 to 12 checks for "done". A second turn reads the plan against the request and fills the gaps. For an existing project the harness uses it first, and the plan lists what to change.
 
-**Watchdog.** No event for 5 minutes kills and resumes the iteration from state. launchd keeps the daemon alive, the power guard and caffeinate cover sleep, and you get a morning report with a score chart, kept and reverted changes, parked decisions and screenshots.
+**Build.** One long session builds the whole plan. Then the harness uses the result itself, a critic reads the request, the checks, the code and the pictures and lists what's broken or missing, and the builder fixes that, for up to four rounds. The first version is never compared with an empty folder and never thrown away; if a later round breaks it, the last version that worked comes back. It's allowed to run past the given time (by half of it, at most 20 minutes), because half a build is worth nothing.
+
+**Improve.** Each change gets a fresh session. The harness uses the result before and after. A crash, a frozen screen, a shrunken canvas or a lost frame rate gets one repair turn, then the change is undone. Otherwise the critic sees the full code change and both sets of pictures and answers two questions: was it really done, and did anything get worse? Only a "no" to the first or a named "yes" to the second undoes it. When the list runs out, a new review refills it; two empty reviews end the loop early.
+
+**Using it** (`appcheck.play`). Opens the page at 1440x900, presses Start, steers with mouse and keys for 20 seconds, takes four pictures, resizes the window, and reports facts: errors with line numbers, whether the picture moves, how much of the window the canvas fills, frames a second. Builders have the same tool as `app_check` with `play`.
+
+**Stop, quit and restart.** Stop cancels whatever is running, in any phase, within a second or two. An improvement that was half done is undone; a first build that was half done stays. Quitting the app asks whether a running loop should carry on. After a daemon crash or update the loop carries on by itself if the gap was under 10 minutes; after a longer one it waits for Resume. Time spent paused isn't charged.
+
+**Limits.** 200 tool calls for a build, 60 for an improvement, 7 minutes of silence ends a session, 2 attempts per improvement. A loop pauses on battery only at 20% or less. An approval nobody answers in a minute is refused and the model finds another way.
+
+**What the first version got wrong** (2026-12-12). It split the goal into 15 small items and judged each one against an empty folder through `git diff --stat`, which leaves out new files, so it saw "no change" and threw away seven complete games in the first 13 minutes. Its picture check only ever saw the start screen. The planning step had no plan in it. And the web guide asked for a fixed-size canvas, so games came out phone-shaped.
 
 ## 6. The app (native shell around a web UI)
 
@@ -132,8 +135,8 @@ Qwen fills small JSON specs; scripts do the building and refuse bad input with n
 - A transcript with streamed thinking, collapsible tool cards, inline approvals and a pinned task list from Qwen Code's plan updates.
 - A preview pane: HTML live, decks and docs as rendered pages that refresh after every build, images, and a diff view.
 - An approvals inbox for parked actions.
-- A run dashboard: iterations, the score chart, the current item, the budget and the morning report.
-- A composer with the work-kind pill, a Loop toggle that opens goal, hours and rubric, attachments, and a Stop button.
+- A loop board: the phase, what it's doing right now, the latest pictures, every step with its outcome and reason, what's next, and the plan.
+- A composer with the work-kind pill, a Loop toggle with hours and minutes, attachments, and a Stop button.
 - Model status from the gateway: the loaded model, tok/s and a context gauge.
 - An email card with a Copy button that puts both rich text and plain text on the clipboard.
 

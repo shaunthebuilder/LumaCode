@@ -50,6 +50,13 @@ struct MenuContent: View {
             }
         }
         if !model.pending.isEmpty { Divider() }
+        ForEach(model.loops) { l in
+            Menu("Loop: \(l.name)") {
+                Button("Show") { MainWindow.shared.openLoop(l.id) }
+                Button("Stop") { Task { await Daemon.stopLoop(l.id); await model.poll() } }
+            }
+        }
+        if !model.loops.isEmpty { Divider() }
         Button("Open LumaCode") { MainWindow.shared.show() }
         Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
@@ -61,6 +68,7 @@ final class Model: ObservableObject {
     @Published var up = false
     @Published var busy = 0
     @Published var pending: [Approval] = []
+    @Published var loops: [LoopInfo] = []
     private var seen = Set<String>()
     private var first = true
     private var timer: Timer?
@@ -74,11 +82,12 @@ final class Model: ObservableObject {
 
     func poll() async {
         up = await Daemon.healthy()
-        guard up else { pending = []; busy = 0; updateBadge(); return }
+        guard up else { pending = []; busy = 0; loops = []; updateBadge(); return }
         MainWindow.shared.checkToken()
         if let s = await Daemon.get("sessions", as: [SessionInfo].self) {
             busy = s.filter { ["busy", "running", "working"].contains($0.status ?? "") }.count
         }
+        loops = await Daemon.liveLoops()
         let list = await Daemon.get("approvals?status=pending", as: [Approval].self) ?? []
         pending = list.filter { ($0.status ?? "pending") == "pending" }
             .sorted { ($0.created ?? "") > ($1.created ?? "") }
@@ -140,6 +149,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         MainWindow.shared.show(); return true
+    }
+
+    /// Loops run in the background service, so quitting the app doesn't end them. Say so, and offer to stop them.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task { @MainActor in
+            let live = await Daemon.liveLoops()
+            guard !live.isEmpty else { return sender.reply(toApplicationShouldTerminate: true) }
+            let a = NSAlert()
+            a.messageText = live.count == 1 ? "\u{201C}\(live[0].name)\u{201D} is still running" : "\(live.count) loops are still running"
+            a.informativeText = "It can carry on in the background while LumaCode is closed. Open LumaCode again to see how it's doing."
+            a.addButton(withTitle: "Keep Running and Quit")
+            a.addButton(withTitle: live.count == 1 ? "Stop Loop and Quit" : "Stop Loops and Quit")
+            a.addButton(withTitle: "Cancel")
+            NSApp.activate(ignoringOtherApps: true)
+            switch a.runModal() {
+            case .alertFirstButtonReturn: sender.reply(toApplicationShouldTerminate: true)
+            case .alertSecondButtonReturn:
+                for l in live { await Daemon.stopLoop(l.id) }
+                sender.reply(toApplicationShouldTerminate: true)
+            default: sender.reply(toApplicationShouldTerminate: false)
+            }
+        }
+        return .terminateLater
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

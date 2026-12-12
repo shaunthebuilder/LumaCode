@@ -14,6 +14,16 @@ struct SessionInfo: Decodable {
     let status: String?
 }
 
+struct LoopInfo: Decodable, Identifiable {
+    let id: String
+    let title: String?
+    let goal: String?
+    let status: String?
+    let deadline: Double?
+    var name: String { String((title ?? goal ?? id).prefix(48)) }
+    var live: Bool { ["running", "paused", "stopping"].contains(status ?? "") }
+}
+
 enum Daemon {
     static let base = URL(string: "http://127.0.0.1:7788")!
 
@@ -70,6 +80,19 @@ enum Daemon {
     static func decide(_ id: String, approve: Bool) async -> Bool {
         let r = request("approvals/\(id)", method: "POST", body: ["decision": approve ? "approve" : "deny"])
         guard let (_, resp) = try? await session.data(for: r) else { return false }
+        return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    static func liveLoops() async -> [LoopInfo] {
+        (await get("loops", as: [LoopInfo].self) ?? []).filter(\.live)
+    }
+
+    /// Stop a loop and wait until it has (the daemon answers once the work is cancelled, within a few seconds).
+    @discardableResult
+    static func stopLoop(_ id: String) async -> Bool {
+        var r = request("loops/\(id)/stop", method: "POST", body: [:])
+        r.timeoutInterval = 12
+        guard let (_, resp) = try? await URLSession.shared.data(for: r) else { return false }
         return (resp as? HTTPURLResponse)?.statusCode == 200
     }
 

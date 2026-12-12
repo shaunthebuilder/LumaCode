@@ -134,10 +134,41 @@ function sessionRow(s) {
   } else b.append(el("span", "when", rel(s.created)));
   if (st === "ended") b.classList.add("ended");
   b.addEventListener("click", () => { openSession(s.id); $("sidebar").classList.remove("open"); });
-  return b;
+  // The delete button sits in the row's left indent, so showing it never shifts the title.
+  const wrap = el("div", "session-item");
+  const del = el("button", "row-del"); del.type = "button";
+  del.setAttribute("aria-label", `Delete ${displayTitle(s)}`); del.title = "Delete";
+  del.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  del.addEventListener("click", (e) => { e.stopPropagation(); deleteSession(s); });
+  wrap.append(b, del);
+  return wrap;
 }
 
-// min: test runs are temp folders or the battery runner's "battery " sessions; an archive action is the general fix
+// Deleting waits a few seconds so Undo can cancel it; the daemon then moves the session to sessions-trash.
+const pendingDel = new Map();  // session id -> timer
+function sendDelete(id) {
+  pendingDel.delete(id);
+  return api("DELETE", `/sessions/${encodeURIComponent(id)}`);
+}
+function deleteSession(s) {
+  if (sessionStatus(s) === "running") { toast("Stop this task before deleting it", "error"); return; }
+  const timer = setTimeout(() => sendDelete(s.id).catch((e) => { toast(`Could not delete: ${e.message || e}`, "error"); refresh(); }), 6000);
+  pendingDel.set(s.id, timer);
+  state.sessions = state.sessions.filter((x) => x.id !== s.id);
+  if (state.current?.id === s.id) goHome();
+  else renderSidebar();
+  toast(`Deleted “${short(displayTitle(s), 40)}”`, "", { label: "Undo", run: () => { clearTimeout(pendingDel.get(s.id)); pendingDel.delete(s.id); refresh(); } }, 6000);
+}
+window.addEventListener("pagehide", () => {
+  for (const [id, timer] of pendingDel) {
+    clearTimeout(timer);
+    fetch(`/sessions/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "X-Luma-Token": TOKEN }, keepalive: true });
+  }
+  pendingDel.clear();
+});
+
+// min: test runs are temp folders or the battery runner's "battery " sessions; they stay off the sidebar and search.
+// Delete (hover a row) is the general fix for any other clutter.
 function isTestDir(dir, sessions) {
   if (/^\/(private\/)?(tmp|var\/folders)\//.test(dir)) return true;
   const ss = sessions || state.sessions.filter((s) => s.dir === dir);
@@ -168,7 +199,6 @@ function renderSidebar() {
   const names = projectNames(all.map((p) => p.dir));
   const monthAgo = new Date(Date.now() - 30 * 86400e3).toISOString();
   const isTest = (p) => isTestDir(p.dir, p.sessions);
-  const tests = all.filter(isTest);
   const recent = all.filter((p) => !isTest(p) && (p.last >= monthAgo || p.sessions.some((s) => sessionStatus(s) === "running")));
   const older = all.filter((p) => !isTest(p) && !recent.includes(p));
   const group = (p) => {
@@ -210,14 +240,18 @@ function renderSidebar() {
     list.append(d);
   };
   fold("Older projects", older, "olderOpen");
-  fold("Test runs", tests, "testsOpen");
 }
 
 // ---- toasts -----------------------------------------------------------------
-function toast(text, kind = "") {
+function toast(text, kind = "", action = null, ms = 3000) {
   const t = el("div", "toast " + kind, text);
+  if (action) {
+    const b = el("button", "toast-act", action.label); b.type = "button";
+    b.addEventListener("click", () => { action.run(); t.remove(); });
+    t.classList.add("has-act"); t.append(b);
+  }
   $("toasts").append(t);
-  setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 200); }, 3000);
+  setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 200); }, ms);
 }
 
 // ---- theme ------------------------------------------------------------------
@@ -248,7 +282,7 @@ const KIND_CUES = {
   build: /\b(app|apps|website|site|web ?page|game|script|code|coding|bug|fix|api|swift|swiftui|python|javascript|html|css|react|tool|extension|cli|build)\b/gi,
   research: /\b(research|latest|what changed|compare|comparison|sources?|cite|citations?|look up|find out|news|trends?|market|brief on)\b/gi,
 };
-const SKILL_KIND = { deck: "write", doc: "write", email: "write", study: "write", webapp: "build", macapp: "build", research: "research" };
+const SKILL_KIND = { deck: "write", doc: "write", email: "write", study: "write", webapp: "build", game: "build", macapp: "build", research: "research" };
 function guessKind(text) {
   const tok = (text.match(/(?:^|\s)[\/@]([\w-]+)/) || [])[1];
   if (tok && SKILL_KIND[tok]) return SKILL_KIND[tok];
@@ -368,12 +402,14 @@ async function startFromHome() {
     if (dir.startsWith("~") && state.home) dir = state.home.replace(/\/+$/, "") + dir.slice(1);
     localStorage.setItem("luma-last-dir", dir);
     if (loopOn("h")) {
-      if (!text) { err.textContent = "Say what the loop should improve."; err.hidden = false; $("h-input").focus(); return; }
+      if (!text) { err.textContent = "Say what to build or improve."; err.hidden = false; $("h-input").focus(); return; }
       await startLoop(dir, text, "h"); $("h-input").value = ""; setLoop("h", false);
       return;
     }
     const kind = home.kind;
-    const s = await api("POST", "/sessions", { dir, kind: kind || undefined, title: titleFrom(text), request: kind ? undefined : text });
+    const pref = modelPref();
+    const s = await api("POST", "/sessions", { dir, kind: kind || undefined, title: titleFrom(text), request: kind ? undefined : text,
+                                               model: pref.model || undefined, effort: pref.effort || undefined });
     $("h-input").value = ""; home.dirChosen = false; setHomeKind("");
     await refresh();
     await openSession(s.id);
@@ -561,28 +597,105 @@ function skillMenu(ta) {
   }, true);
 }
 
-// ---- overnight loops --------------------------------------------------------
-state.loops = []; state.loopId = null; state.loop = null; state.pvBases = {};
-const LOOP_LIVE = new Set(["setup", "running", "paused"]);
-const LOOP_LABEL = { setup: "Setting up", running: "Running", paused: "Paused", done: "Done", stopped: "Stopped", failed: "Failed" };
-const LOOP_DOT = { setup: "running", running: "running", paused: "approval", done: "idle", stopped: "ended", failed: "error" };
+// ---- loops ------------------------------------------------------------------
+state.loops = []; state.loopId = null; state.loop = null;
+const LOOP_LIVE = new Set(["running", "paused", "stopping"]);
+const LOOP_PHASE = { decide: "Starting", plan: "Planning", build: "Building", improve: "Improving" };
+const LOOP_LABEL = { paused: "Paused", stopping: "Stopping", done: "Finished", stopped: "Stopped", interrupted: "Interrupted", failed: "Failed" };
+const LOOP_DOT = { running: "running", paused: "approval", stopping: "running", done: "idle", stopped: "ended", interrupted: "approval", failed: "error" };
+const loopState = (l) => l.status === "running" ? LOOP_PHASE[l.phase] || "Running" : LOOP_LABEL[l.status] || "Finished";
+const loopTitle = (l) => l.title || short(l.goal, 60);
 const loopOn = (p) => $(p + "-loop")?.getAttribute("aria-pressed") === "true";
+const svgIcon = (d, size = 14) => {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), q = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  for (const [k, v] of [["viewBox", "0 0 16 16"], ["width", size], ["height", size], ["aria-hidden", "true"]]) s.setAttribute(k, v);
+  for (const [k, v] of [["d", d], ["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "1.6"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"]]) q.setAttribute(k, v);
+  s.append(q); return s;
+};
+const ICON = { ok: "M3.5 8.5l3 3 6-7", undo: "M5.5 3.5L2.5 6.5l3 3M3 6.5h6.2a3.8 3.8 0 010 7.6H6", warn: "M8 4v5M8 12v.01", stop: "M5 5h6v6H5z", no: "M4.5 4.5l7 7M11.5 4.5l-7 7" };
+
+// The composer's loop row: hours and minutes, presets, and an optional check.
+const LOOP_MIN = 5, LOOP_MAX = 1440, LOOP_PRESETS = [15, 30, 60, 240, 480];
+const fmtMin = (m) => { m = Math.round(m); return m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`; };
+function loopFields(p) {
+  const box = $(p + "-loopf"), row = el("div", "lf-row");
+  const num = (id, label, max) => {
+    const i = el("input"); i.id = `${p}-${id}`; i.type = "text"; i.inputMode = "numeric"; i.maxLength = 2; i.autocomplete = "off";
+    i.setAttribute("aria-label", label);
+    i.addEventListener("focus", () => i.select());
+    i.addEventListener("input", () => { i.value = i.value.replace(/\D/g, ""); syncLoopTime(p); });
+    i.addEventListener("keydown", (e) => {
+      const d = e.key === "ArrowUp" ? 1 : e.key === "ArrowDown" ? -1 : 0; if (!d) return;
+      e.preventDefault(); setLoopMin(p, loopMin(p) + d * (id === "hh" ? 60 : 5));
+    });
+    i.addEventListener("blur", () => setLoopMin(p, loopMin(p)));
+    i.dataset.max = max; return i;
+  };
+  const time = el("span", "lf-time"); time.setAttribute("role", "group"); time.setAttribute("aria-label", "How long to run");
+  time.append(num("hh", "Hours", 24), el("span", "", "h"), num("mm", "Minutes", 59), el("span", "", "min"));
+  const pre = el("span", "lf-presets"); pre.setAttribute("role", "group"); pre.setAttribute("aria-label", "Common times");
+  for (const m of LOOP_PRESETS) {
+    const b = el("button", "lf-pre", m < 60 ? `${m}m` : `${m / 60}h`); b.type = "button"; b.dataset.min = m;
+    b.setAttribute("aria-label", fmtMin(m)); b.addEventListener("click", () => setLoopMin(p, m)); pre.append(b);
+  }
+  const add = el("button", "lf-link", "Add a check"); add.type = "button"; add.title = "A command that must pass, or a page to open";
+  const check = el("input", "lf-check"); check.id = p + "-check"; check.type = "text"; check.hidden = true; check.autocomplete = "off"; check.spellcheck = false;
+  check.placeholder = "A command that must pass, e.g. npm test"; check.setAttribute("aria-label", "Check that must pass");
+  add.addEventListener("click", () => { check.hidden = false; add.hidden = true; check.focus(); });
+  row.append(el("span", "lf-label", "Run for"), time, pre, el("span", "spacer"), add);
+  box.replaceChildren(row, check, el("p", "lf-note", "Plans it, builds a complete first version, then improves it one change at a time until the time is up. If the folder already has a version, it starts from that."));
+  setLoopMin(p, Number(localStorage.getItem("luma-loop-min")) || 60);
+}
+const loopMin = (p) => (Number($(p + "-hh").value) || 0) * 60 + (Number($(p + "-mm").value) || 0);
+function setLoopMin(p, m) {
+  m = Math.max(LOOP_MIN, Math.min(LOOP_MAX, Math.round(m)));
+  $(p + "-hh").value = String(Math.floor(m / 60)); $(p + "-mm").value = String(m % 60).padStart(2, "0");
+  syncLoopTime(p);
+}
+function syncLoopTime(p) {
+  const m = loopMin(p);
+  $(p + "-loopf").querySelectorAll(".lf-pre").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.min) === m)));
+}
 function setLoop(p, on) {
-  $(p + "-loop").setAttribute("aria-pressed", String(on));
-  $(p + "-loop").classList.toggle("on", on);
-  $(p + "-loopf").hidden = !on;
-  if (p === "h") $("h-start").innerHTML = (on ? "Start loop" : "Start") + " <kbd>&#8984;&#9166;</kbd>";
+  const b = $(p + "-loop");
+  b.setAttribute("aria-pressed", String(on)); $(p + "-loopf").hidden = !on;
+  if (p === "h") { const s = on ? "Start loop (Cmd+Enter)" : "Start (Cmd+Enter)"; $("h-start").title = s; $("h-start").setAttribute("aria-label", s); }
   else setRunning(state.running);
 }
-function fmtLeft(l) {
-  if (!LOOP_LIVE.has(l.status)) return LOOP_LABEL[l.status] || l.status;
-  const s = Math.max(0, (l.deadline || 0) - Date.now() / 1000);
-  return s < 60 ? "under a minute left" : s < 3600 ? `${Math.round(s / 60)}m left` : `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m left`;
+async function loopAttachments(dir, p) {
+  if (p === "c") { const got = att.items.filter((i) => i.state === "ok").map((i) => i.path); att.items = []; renderChips(); return got; }
+  const files = att.pending.splice(0); renderHomeChips();
+  if (!files.length) return [];
+  // Uploads belong to a session, so the loop's files go in through a helper one (hidden, like the loop's own steps).
+  const s = await api("POST", "/sessions", { dir, kind: "build", title: "loop" });
+  const fd = new FormData(); for (const f of files) fd.append("file", f, f.name || "pasted.png");
+  const r = await fetch(`/sessions/${s.id}/attachments`, { method: "POST", headers: { "X-Luma-Token": TOKEN }, body: fd });
+  const d = await r.json().catch(() => null);
+  if (!r.ok) throw new Error((d && d.error) || "the files could not be attached");
+  return d.map((x) => x.path);
 }
-function loopCounts(l) { const c = l.counts || {}; return `${c.kept || 0} kept · ${c.reverted || 0} reverted`; }
-function loopDot(status) {
-  const d = el("span", "dot " + (LOOP_DOT[status] || "idle"));
-  d.setAttribute("role", "img"); d.setAttribute("aria-label", LOOP_LABEL[status] || status); d.title = LOOP_LABEL[status] || status;
+async function startLoop(dir, goal, p) {
+  setLoopMin(p, loopMin(p));
+  const minutes = loopMin(p), check = $(p + "-check").value.trim(), pref = p === "h" ? modelPref() : pickCur("c");
+  localStorage.setItem("luma-loop-min", String(minutes));
+  const body = { dir, goal, minutes, model: pref?.model || undefined, effort: pref?.effort || undefined, attachments: await loopAttachments(dir, p) };
+  if (check) { if (!/\s/.test(check) && /\.html?$/.test(check)) body.main = check; else body.check = check; }
+  const r = await api("POST", "/loops", body);
+  await refreshLoops();
+  openLoop(r.id);
+}
+
+// Sidebar
+function fmtLeft(l) {
+  if (!LOOP_LIVE.has(l.status)) return "";
+  const s = (l.deadline || 0) - Date.now() / 1000;
+  if (s <= 0) return l.phase === "improve" ? "wrapping up" : "finishing the first version";
+  return s < 60 ? "under a minute left" : fmtMin(s / 60) + " left";
+}
+const loopLine = (l) => [loopState(l), fmtLeft(l)].filter(Boolean).join(" · ");
+function loopDot(l) {
+  const d = el("span", "dot " + (LOOP_DOT[l.status] || "idle"));
+  d.setAttribute("role", "img"); d.setAttribute("aria-label", loopState(l)); d.title = loopState(l);
   return d;
 }
 async function refreshLoops() {
@@ -593,147 +706,157 @@ function loopRow(l) {
   const b = el("button", "session-row loop-row"); b.type = "button";
   if (state.panel === "loop" && state.loopId === l.id) b.setAttribute("aria-current", "true");
   const txt = el("span", "lr-text");
-  txt.append(el("span", "t", "↻ " + short(l.goal, 60)), el("span", "lr-meta", `${loopCounts(l)} · ${fmtLeft(l)}`));
-  b.append(txt, loopDot(l.status));
-  b.title = l.goal + " (" + tildify(l.dir) + ")";
-  b.setAttribute("aria-label", `Loop: ${short(l.goal, 80)}, ${LOOP_LABEL[l.status] || l.status}, ${loopCounts(l)}, ${fmtLeft(l)}`);
+  txt.append(el("span", "t", "↻ " + loopTitle(l)), el("span", "lr-meta", loopLine(l)));
+  b.append(txt, loopDot(l));
+  b.title = short(l.goal, 300);
+  b.setAttribute("aria-label", `Loop: ${loopTitle(l)}, ${loopLine(l)}`);
   b.addEventListener("click", () => { openLoop(l.id); $("sidebar").classList.remove("open"); });
   return b;
 }
 function renderLoops() {
-  const live = state.loops.filter((l) => LOOP_LIVE.has(l.status)).sort((a, b) => (b.started || 0) - (a.started || 0));
+  const live = state.loops.filter((l) => LOOP_LIVE.has(l.status) || l.status === "interrupted").sort((a, b) => (b.started || 0) - (a.started || 0));
   const nav = $("loop-list"); nav.hidden = !live.length;
-  nav.replaceChildren(el("div", "side-h", "Running now"), ...live.map(loopRow));
+  nav.replaceChildren(el("div", "side-h", "Loops"), ...live.map(loopRow));
   renderSidebar();
-}
-async function startLoop(dir, goal, p) {
-  const hours = Number($(p + "-hours").value);
-  if (!(hours >= 0.5 && hours <= 12)) { $(p + "-hours").focus(); throw new Error("hours must be between 0.5 and 12"); }
-  const check = $(p + "-check").value.trim(), body = { dir, goal, hours };
-  if (check) { if (!/\s/.test(check) && /\.\w+$/.test(check)) body.main = check; else body.check = check; }
-  const r = await api("POST", "/loops", body);
-  toast("Loop started");
-  await refreshLoops();
-  openLoop(r.id);
 }
 function openLoop(id) {
   if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
   state.current = null; state.running = false;
   pvReset(); setPreviewOpen(false, false); setPlan(null); setGauge(0);
   $("reconnect").hidden = true;
-  state.loopId = id; state.loop = null;
-  showPanel("loop"); renderHeader(); renderSidebar();
+  state.loopId = id; state.loop = null; state.loopSig = "";
+  $("panel").replaceChildren();
+  renderHeader(); showPanel("loop"); renderSidebar();
 }
-const outcomeKey = (o) => String(o || "").startsWith("stopped") ? "stopped" : String(o || "");
-function outcomeStrip(journal) {
-  const NS = "http://www.w3.org/2000/svg", w = 10, gap = 3, h = 22;
-  const svg = document.createElementNS(NS, "svg");
-  svg.setAttribute("class", "ld-strip"); svg.setAttribute("height", h);
-  svg.setAttribute("width", Math.max(w, journal.length * (w + gap)));
-  svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", "Iteration outcomes, oldest first: " + (journal.map((j) => outcomeKey(j.outcome)).join(", ") || "none yet"));
-  journal.forEach((j, i) => {
-    const r = document.createElementNS(NS, "rect"), k = outcomeKey(j.outcome);
-    r.setAttribute("x", i * (w + gap)); r.setAttribute("y", k === "kept" ? 0 : 6); r.setAttribute("width", w);
-    r.setAttribute("height", k === "kept" ? h : h - 6); r.setAttribute("rx", 2); r.setAttribute("class", "o-" + k);
-    const t = document.createElementNS(NS, "title"); t.textContent = `#${j.n ?? i + 1} ${k}: ${short(j.item, 80)}`;
-    r.append(t); svg.append(r);
+window.lumaOpenLoop = openLoop;
+
+// The board. Rebuilt only when something happened; between times just the clock and the live line move.
+const loopShots = new Map();
+async function loopImage(d, name, alt) {
+  const key = `${d.id}/${name}`;
+  if (!loopShots.has(key)) {
+    const r = await fetch(`/loops/${d.id}/shots/${encodeURIComponent(name)}`, { headers: { "X-Luma-Token": TOKEN } });
+    if (!r.ok) return null;
+    if (loopShots.size > 24) { const [k, u] = loopShots.entries().next().value; URL.revokeObjectURL(u); loopShots.delete(k); }
+    loopShots.set(key, URL.createObjectURL(await r.blob()));
+  }
+  const img = el("img", "lb-shot"); img.src = loopShots.get(key); img.alt = alt; return img;
+}
+const fmtSecs = (s) => s == null ? "" : s < 60 ? `${Math.round(s)}s` : `${Math.floor(s / 60)}m ${String(Math.round(s % 60)).padStart(2, "0")}s`;
+function loopBtn(label, cls, fn) {
+  const b = el("button", "btn " + cls, label); b.type = "button";
+  b.addEventListener("click", async () => {
+    b.disabled = true;
+    try { await fn(b); } catch (e) { toast(e.message || String(e), "error"); } finally { b.disabled = false; }
   });
-  return svg;
+  return b;
 }
-async function loopShot(d) {
-  // min: loops have no session, so screenshots show only when a session of the same project exposes preview_base.
-  if (!d.screenshot) return null;
-  const s = [...state.sessions].sort(byNewest).find((x) => x.dir === d.dir);
-  if (!s) return null;
-  if (!(s.id in state.pvBases)) { try { state.pvBases[s.id] = (await api("GET", `/sessions/${s.id}`)).preview_base || ""; } catch { state.pvBases[s.id] = ""; } }
-  const base = state.pvBases[s.id], root = d.dir.replace(/\/+$/, "") + "/";
-  let rp = d.screenshot.startsWith(root) ? d.screenshot.slice(root.length) : d.screenshot;
-  if (!base || rp.startsWith("/")) return null;
-  const img = el("img", "ld-shot"); img.alt = "Latest screenshot of the app"; img.loading = "lazy";
-  img.src = base + rp.split("/").map(encodeURIComponent).join("/") + "?v=" + (d.iteration || 0);
-  return img;
+async function stopLoop(id, b) {
+  b.textContent = "Stopping…";
+  await api("POST", `/loops/${id}/stop`);
+  await refreshLoops(); await renderLoop();
+}
+const STEP_ICON = { kept: "ok", done: "ok", broken: "warn", undone: "undo", failed: "no", stopped: "stop" };
+const STEP_WORD = { undone: "Undone", failed: "Didn't work out", broken: "Needs fixing", stopped: "" };
+function loopStep(j) {
+  const li = el("li", "lb-step o-" + j.outcome), ic = el("span", "lb-ic"), main = el("div", "lb-main");
+  ic.append(svgIcon(ICON[STEP_ICON[j.outcome] || "ok"], 13));
+  main.append(el("div", "lb-item", j.item || ""));
+  const why = [STEP_WORD[j.outcome], j.reason].filter(Boolean).join(": ");
+  if (why) main.append(el("div", "lb-why", short(why, 320)));
+  li.append(ic, main);
+  if (j.session && state.sessions.some((s) => s.id === j.session)) {
+    const b = el("button", "lf-link lb-view", "View"); b.type = "button"; b.setAttribute("aria-label", `View the work for: ${short(j.item, 60)}`);
+    b.addEventListener("click", () => openSession(j.session)); li.append(b);
+  }
+  li.append(el("span", "lb-time", fmtSecs(j.seconds)));
+  return li;
+}
+function loopFold(key, label, count, body, open) {
+  const d = el("details", "lb-fold"); d.dataset.key = key; d.open = !!open;
+  const s = el("summary", "", label); if (count) s.append(el("span", "muted", " " + count));
+  d.append(s, body); return d;
+}
+function loopPhases(d) {
+  const order = d.mode === "improve" ? ["plan", "improve"] : ["plan", "build", "improve"], at = order.indexOf(d.phase === "decide" ? "plan" : d.phase);
+  const over = !LOOP_LIVE.has(d.status), ol = el("ol", "lb-phases");
+  order.forEach((k, i) => {
+    const st = i < at || (d.status === "done" && i <= at) ? "past" : i === at ? (over ? "cut" : "on") : "next";
+    const li = el("li", st); if (st === "on") li.setAttribute("aria-current", "step");
+    const m = el("span", "lb-mark"); if (st === "past") m.append(svgIcon(ICON.ok, 10));
+    li.append(m, document.createTextNode({ plan: "Plan", build: "Build", improve: "Improve" }[k])); ol.append(li);
+  });
+  return ol;
+}
+function loopTick(d) {
+  const q = (s) => $("panel").querySelector(s);
+  if (q(".lb-status-text")) q(".lb-status-text").textContent = [loopState(d), fmtLeft(d)].filter(Boolean).join(" · ");
+  const last = (d.live || []).at(-1);
+  if (q(".lb-doing")) q(".lb-doing").textContent = d.status === "paused" ? d.note || "Paused" : last ? last.text : "Thinking it through";
+  if (q(".lb-clock") && d.now) q(".lb-clock").textContent = fmtSecs(Math.max(0, Date.now() / 1000 - d.now.started));
 }
 async function renderLoop() {
   const id = state.loopId; if (!id) return;
   let d;
   try { d = await api("GET", `/loops/${id}`); }
-  catch (e) { $("panel").replaceChildren(el("p", "error-text", `Could not load the loop: ${e.message || e}`)); return; }
+  catch (e) { if (!state.loop) $("panel").replaceChildren(el("p", "error-text", `Could not load the loop: ${e.message || e}`)); return; }
   if (state.panel !== "loop" || state.loopId !== id) return;
   state.loop = d;
-  const live = LOOP_LIVE.has(d.status), c = d.counts || {}, journal = d.journal || [];
-  const wrap = el("div", "loop-dash");
-  const head = el("div", "ld-head");
-  head.append(el("h2", "ld-title", d.goal || "Loop"), el("span", "st-chip st-" + d.status, LOOP_LABEL[d.status] || d.status));
-  const acts = el("div", "ld-acts");
-  if (live) {
-    const stopB = el("button", "btn danger", "Stop loop"); stopB.type = "button";
-    stopB.addEventListener("click", async () => {
-      if (!confirm("Stop this loop? Kept changes stay; the current attempt is discarded.")) return;
-      stopB.disabled = true;
-      try { await api("POST", `/loops/${id}/stop`); toast("Stopping the loop"); } catch (e) { toast(`Could not stop: ${e.message || e}`, "error"); }
-      renderLoop(); refreshLoops();
-    });
-    acts.append(stopB);
-  } else {
-    const s = [...state.sessions].sort(byNewest).find((x) => x.dir === d.dir);
-    if (s) {
-      const ob = el("button", "btn", "Open folder"); ob.type = "button";
-      ob.addEventListener("click", () => api("POST", `/sessions/${s.id}/open`, { path: d.dir, reveal: false }).catch((e) => toast(`Could not open: ${e.message || e}`, "error")));
-      acts.append(ob);
-    }
-  }
-  head.append(acts);
-  const started = (d.started || 0) * 1000;
-  const sub = el("div", "ld-sub muted", `${tildify(d.dir)} · started ${started ? new Date(started).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "?"}`);
-  const total = Math.max(1, (d.deadline || 0) - (d.started || 0));
-  const used = Math.min(1, Math.max(0, (Date.now() / 1000 - (d.started || 0)) / total));
-  const prog = el("div", "ld-prog"); prog.setAttribute("role", "progressbar");
-  prog.setAttribute("aria-label", "Time used"); prog.setAttribute("aria-valuemin", "0"); prog.setAttribute("aria-valuemax", "100");
-  prog.setAttribute("aria-valuenow", String(Math.round(used * 100)));
-  const fill = el("div", "ld-fill"); fill.style.width = (used * 100).toFixed(1) + "%"; prog.append(fill);
-  const ptext = el("div", "ld-ptext muted", `${Math.round(used * 100)}% of ${d.hours}h · ${fmtLeft(d)}`);
-  const ctr = el("div", "ld-counters");
-  for (const [k, v] of [["Iterations", d.iteration || 0], ["Kept", c.kept || 0], ["Reverted", c.reverted || 0], ["Failed", c.failed || 0], ["Parked", c.parked || 0]]) {
-    const x = el("div", "ld-ctr c-" + k.toLowerCase()); x.append(el("strong", "", String(v)), el("span", "", k)); ctr.append(x);
-  }
-  wrap.append(head, sub, prog, ptext, ctr);
-  if (journal.length) { const sw = el("div", "ld-stripwrap"); sw.append(outcomeStrip(journal)); wrap.append(sw); }
-  if (live) {
-    const bl = d.backlog || [], cur = bl.find((b) => b.status === "active" || b.status === "working") || bl.find((b) => b.status === "open");
-    const cp = el("p", "ld-current");
-    cp.append(el("span", "muted", d.status === "setup" ? "Setting up: " : "Working on: "), document.createTextNode(cur ? cur.text : "planning the next step"));
-    wrap.append(cp);
-  }
-  const shot = await loopShot(d);
-  if (shot) wrap.append(shot);
-  if (d.report) { wrap.append(el("h3", "", "Morning report")); const r = el("div", "ld-report msg assistant"); renderMarkdown(r, d.report); wrap.append(r); }
-  wrap.append(el("h3", "", "Journal"));
-  if (!journal.length) wrap.append(el("p", "muted", live ? "No iterations yet. The first one is under way." : "No iterations were recorded."));
-  else {
-    const ul = el("ol", "ld-journal"); ul.reversed = true;
-    for (const j of [...journal].reverse()) {
-      const k = outcomeKey(j.outcome), li = el("li", "ld-j");
-      const top = el("div", "ld-jtop");
-      top.append(el("span", "ld-n muted", "#" + (j.n ?? "")), el("span", "ld-item", j.item || ""), el("span", "st-chip o-" + k, k || "?"));
-      const meta = el("div", "ld-jmeta muted", [j.seconds != null ? `${Math.round(j.seconds)}s` : "", j.calls != null ? `${j.calls} call${j.calls === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · "));
-      li.append(top); if (j.reason) li.append(el("div", "ld-reason", short(j.reason, 400))); li.append(meta);
-      ul.append(li);
-    }
-    wrap.append(ul);
-  }
+  $("s-title").textContent = loopTitle(d); $("s-dir").textContent = tildify(d.dir);
+  const live = LOOP_LIVE.has(d.status), journal = d.journal || [];
+  const sig = JSON.stringify([d.status, d.phase, d.title, d.now && [d.now.title, d.now.session], journal.length, d.backlog, d.last?.shot, d.plan?.length, d.headline]);
+  if (sig === state.loopSig) { loopTick(d); return; }
+  const shot = d.last?.shot ? await loopImage(d, d.last.shot, "The latest version in use, at four moments") : null;
   if (state.panel !== "loop" || state.loopId !== id) return;
-  const p = $("panel"), y = p.scrollTop; p.replaceChildren(wrap); p.scrollTop = y;
-  $("s-title").textContent = "Loop"; $("s-dir").textContent = tildify(d.dir);
+  const panel = $("panel"), y = panel.scrollTop, open = new Map([...panel.querySelectorAll("details[data-key]")].map((x) => [x.dataset.key, x.open]));
+  const wasOpen = (k, def) => open.has(k) ? open.get(k) : def;
+  const board = el("div", "loop-board");
+
+  // Where it stands, and the one thing to do about it
+  const top = el("div", "lb-top"), st = el("div", "lb-status");
+  st.append(loopDot(d), el("span", "lb-status-text"));
+  top.append(st, el("span", "spacer"));
+  const sid = d.session || journal.findLast?.((j) => j.session)?.session, page = d.last?.page;
+  if (page && sid) top.append(loopBtn(`Open ${page.split("/").pop()}`, live ? "" : "primary", () => api("POST", `/sessions/${sid}/open`, { path: page, reveal: false })));
+  if (live) { const b = loopBtn("Stop", "", (x) => stopLoop(id, x)); if (d.status === "stopping") { b.disabled = true; b.textContent = "Stopping…"; } top.append(b); }
+  else if ("phase" in d) {
+    const left = (d.left || 0) / 60;
+    top.append(loopBtn(left > 1 ? `Resume · ${fmtMin(left)} left` : `Keep going · ${fmtMin(d.minutes || 60)}`, page ? "" : "primary",
+      async () => { await api("POST", `/loops/${id}/resume`, {}); await refreshLoops(); await renderLoop(); }));
+  }
+  board.append(top);
+  const head = [d.headline, d.status === "interrupted" && "It was cut off when LumaCode's background service stopped, and it carries on only if you resume it."].filter(Boolean).join(" ");
+  if (!live && head) board.append(el("p", "lb-headline", head));
+
+  const goal = el("div", "lb-goal"); goal.append(el("p", "", d.goal));
+  board.append(goal);
+  if ("phase" in d) board.append(loopPhases(d));
+  if (live && d.now) {
+    const now = el("div", "lb-now"), line = el("div", "lb-live"); now.append(el("div", "lb-item", d.now.title));
+    const doing = el("span", "lb-doing"); doing.setAttribute("role", "status");
+    line.append(doing, el("span", "lb-clock"));
+    if (d.now.session) { const w = el("button", "lf-link", "Watch"); w.type = "button"; w.addEventListener("click", () => openSession(d.now.session)); line.append(w); }
+    now.append(line); board.append(now);
+  }
+  if (shot) board.append(shot);
+  if (journal.length) { const ul = el("ol", "lb-steps"); ul.append(...[...journal].reverse().map(loopStep)); board.append(ul); }
+  const todo = (d.backlog || []).filter((b) => b.status === "open");
+  if (todo.length) { const ul = el("ul", "lb-todo"); ul.append(...todo.map((b) => el("li", "", b.text))); board.append(loopFold("todo", live ? "Up next" : "Not done yet", todo.length, ul, wasOpen("todo", false))); }
+  if (d.plan) { const m = el("div", "msg assistant lb-plan"); renderMarkdown(m, d.plan); board.append(loopFold("plan", "Plan", "", m, wasOpen("plan", false))); }
+  panel.replaceChildren(board); panel.scrollTop = y; state.loopSig = sig;
+  const txt = goal.firstChild;
+  if (txt.scrollHeight > txt.clientHeight + 2) {
+    const more = el("button", "lf-link", "Show all"); more.type = "button"; more.setAttribute("aria-expanded", "false");
+    more.addEventListener("click", () => { const on = goal.classList.toggle("open"); more.textContent = on ? "Show less" : "Show all"; more.setAttribute("aria-expanded", String(on)); });
+    goal.append(more);
+  }
+  loopTick(d);
 }
 function bootLoops() {
-  for (const p of ["h", "c"]) {
-    $(p + "-loop").addEventListener("click", () => setLoop(p, !loopOn(p)));
-    $(p + "-loopf").querySelectorAll("[data-hours]").forEach((b) => b.addEventListener("click", () => { $(p + "-hours").value = b.dataset.hours; }));
-  }
+  for (const p of ["h", "c"]) { loopFields(p); $(p + "-loop").addEventListener("click", () => setLoop(p, !loopOn(p))); }
   setInterval(() => {
     if (state.panel === "loop" && !document.hidden && (!state.loop || LOOP_LIVE.has(state.loop.status))) renderLoop();
-  }, 10000);
+  }, 2000);
 }
 
 // ---- command palette --------------------------------------------------------
@@ -751,7 +874,7 @@ function fuzzy(q, text) {
 function palActions() {
   return [
     { label: "New session", hint: "Home", run: goHome },
-    { label: "Start a loop", hint: "Overnight", run: () => { goHome(); setLoop("h", true); $("h-input").focus(); } },
+    { label: "Start a loop", hint: "Plan, build, improve", run: () => { goHome(); setLoop("h", true); $("h-input").focus(); } },
     { label: "Open approvals", hint: "Inbox", run: () => showPanel("inbox") },
     { label: "Open settings", hint: "Settings", run: () => showPanel("settings") },
     { label: "Toggle preview", hint: "Pane", run: () => setPreviewOpen($("preview").hidden) },
@@ -761,8 +884,8 @@ function palActions() {
 function renderPalette() {
   const q = $("pal-input").value.trim().toLowerCase();
   const loops = [...state.loops].sort((a, b) => (b.started || 0) - (a.started || 0)).map((l) => ({
-    label: "Loop: " + short(l.goal, 70), hint: (LOOP_LABEL[l.status] || l.status) + " · " + loopCounts(l), run: () => openLoop(l.id) }));
-  const all = [...palActions(), ...loops, ...[...state.sessions].sort(byNewest).map((s) => ({
+    label: "Loop: " + loopTitle(l), hint: loopLine(l), run: () => openLoop(l.id) }));
+  const all = [...palActions(), ...loops, ...state.sessions.filter((s) => !isTestDir(s.dir)).sort(byNewest).map((s) => ({
     label: displayTitle(s), hint: basename(s.dir) + " · " + rel(s.created), kind: s.kind, session: true, run: () => openSession(s.id) }))];
   pal.items = all.map((it) => [fuzzy(q, it.label + " " + it.hint), it]).filter(([sc]) => sc > 0)
     .sort((a, b) => (q ? b[0] - a[0] : 0)).map(([, it]) => it).slice(0, 40);
@@ -802,12 +925,85 @@ function syncComposer() {
   $("input").placeholder = s.kind === "write" && deck ? "Ask for changes to the deck..." : s.kind === "write" && doc ? "Ask for changes to the document..."
     : s.kind === "build" ? "Ask for a change or a fix..." : s.kind === "research" ? "Ask a follow-up question..." : "Reply to LumaCode...";
   $("c-kind").textContent = s.kind ? s.kind.charAt(0).toUpperCase() + s.kind.slice(1) : "Kind not set";
+  syncModelLabel("c");
+}
+
+// ---- model and effort picker ------------------------------------------------
+// "c" is the open session (saved on the daemon), "h" the home card (saved here, sent when a task starts).
+const EFFORT_INFO = { low: ["Low", "Fastest. Fine for short, clear tasks"], medium: ["Medium", "Runs as High on this server"],
+  high: ["High", "Thinks before acting. The default"], xhigh: ["Extra high", "Most careful, and slowest"] };
+const modelPref = () => { try { return JSON.parse(localStorage.getItem("luma-model") || "{}"); } catch { return {}; } };
+function modelName(id) {
+  if (!id) return "Model";
+  const [a, ...r] = id.split("-");
+  return a.charAt(0).toUpperCase() + a.slice(1) + (r.length ? " " + r.join("-").toUpperCase() : "");
+}
+// Splash lists each model twice, as an alias and as its repo path; show the alias only.
+function servedModels() {
+  const ids = state.status?.model?.models || [];
+  const short = ids.filter((id) => !id.includes("/"));
+  return short.length ? short : ids;
+}
+function effortsFor(id) {
+  const r = state.status?.model?.efforts?.[id] || {};
+  return { list: r.efforts?.length ? r.efforts : ["low", "high", "xhigh"], def: r.default || "high" };
+}
+function pickCur(p) {
+  const src = p === "c" ? { model: state.current?.model, effort: state.current?.effort } : modelPref();
+  const model = src.model || servedModels()[0] || "";
+  const e = effortsFor(model);
+  const effort = src.effort === "medium" ? "high" : e.list.includes(src.effort) ? src.effort : e.def;  // Splash runs medium as high
+  return { model, effort };
+}
+function syncModelLabel(p) {
+  const { model, effort } = pickCur(p), eff = EFFORT_INFO[effort]?.[0] || effort;
+  $(p + "-model-label").textContent = `${modelName(model)} · ${eff}`;
+  $(p + "-model-btn").setAttribute("aria-label", `Model ${modelName(model)}, effort ${eff}. Change`);
+}
+async function setModelPref(p, patch) {
+  if (p === "h") { localStorage.setItem("luma-model", JSON.stringify({ ...modelPref(), ...patch })); syncModelLabel(p); return; }
+  if (!state.current) return;
+  try {
+    const s = await api("POST", `/sessions/${encodeURIComponent(state.current.id)}/config`, patch);
+    state.current = { ...state.current, model: s.model, effort: s.effort };
+    syncModelLabel(p);
+    if (state.running) toast("Applies from the next step");
+  } catch (e) { toast(`Could not change it: ${e.message || e}`, "error"); }
+}
+function modelMenu(p, open) {
+  const m = $(p + "-model-menu"), b = $(p + "-model-btn");
+  if (!open) { m.hidden = true; b.setAttribute("aria-expanded", "false"); return; }
+  const cur = pickCur(p);
+  const item = (label, sub, checked, run) => {
+    const x = el("button", "pop-item"); x.type = "button"; x.setAttribute("role", "menuitemradio");
+    x.setAttribute("aria-checked", String(checked)); x.tabIndex = -1;
+    const txt = el("span", "pi-text"); txt.append(el("span", "pi-label", label));
+    if (sub) txt.append(el("span", "pi-sub", sub));
+    x.append(txt, el("span", "pi-check", checked ? "✓" : ""));
+    x.addEventListener("click", () => { run(); modelMenu(p, false); b.focus(); });
+    return x;
+  };
+  const models = servedModels().length ? servedModels() : [cur.model].filter(Boolean);
+  const kids = [el("div", "pop-h", "Model")];
+  if (models.length) kids.push(...models.map((id) => { const x = item(modelName(id), "", id === cur.model, () => setModelPref(p, { model: id })); x.title = id; return x; }));
+  else kids.push(el("div", "pop-empty", "The model server isn't answering."));
+  kids.push(el("div", "pop-sep"), el("div", "pop-h", "Effort"),
+    ...effortsFor(cur.model).list.map((k) => item(EFFORT_INFO[k]?.[0] || k, EFFORT_INFO[k]?.[1] || "", k === cur.effort, () => setModelPref(p, { effort: k }))));
+  m.replaceChildren(...kids);
+  popOpen(m, b);
+}
+function bootModelPicker(p) {
+  const m = $(p + "-model-menu"), b = $(p + "-model-btn");
+  b.addEventListener("click", () => modelMenu(p, m.hidden));
+  popKeys(m, b, () => modelMenu(p, false));
+  document.addEventListener("click", (e) => { if (!m.hidden && !inside(e, p + "-model")) modelMenu(p, false); });
+  syncModelLabel(p);
 }
 
 async function refresh() {
   try {
     const [sessions, approvals, status] = await Promise.all([api("GET", "/sessions"), api("GET", "/approvals?status=pending"), api("GET", "/status")]);
-    state.sessions = sessions;
+    state.sessions = sessions.filter((s) => !pendingDel.has(s.id));
     state.pending = new Map(approvals.map((a) => [a.id, a]));
     state.home = status.home || "";
     state.status = status;
@@ -826,6 +1022,7 @@ async function refresh() {
     refreshLoops();
     if (!state.current && !state.panel) renderHome();
     setModelDot(status.model);
+    syncModelLabel("h"); if (state.current) syncModelLabel("c");
   } catch (e) {
     setModelDot(null);
   }
@@ -907,7 +1104,55 @@ function renderMarkdown(target, text) {
   const html = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false }));
   target.innerHTML = html;
   target.querySelectorAll("pre code").forEach((c) => { try { hljs.highlightElement(c); } catch {} });
-  target.querySelectorAll("a").forEach((a) => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
+  const cands = new Map();
+  target.querySelectorAll("a").forEach((a) => {
+    const href = a.getAttribute("href") || "";
+    if (/^(https?:|mailto:)/i.test(href)) { a.target = "_blank"; a.rel = "noopener noreferrer"; return; }
+    if (!href || href.startsWith("#")) return;
+    let p = href; try { p = decodeURIComponent(href); } catch {}
+    (cands.get(p) || cands.set(p, []).get(p)).push(a);
+  });
+  target.querySelectorAll("code, strong, em").forEach((c) => {
+    if (c.closest("pre, a") || c.querySelector("a, code")) return;
+    const t = c.textContent.trim();
+    if (/^[~\w.\/ -]+\.[A-Za-z0-9]{1,5}$/.test(t)) (cands.get(t) || cands.set(t, []).get(t)).push(c);
+  });
+  // Plain-text paths (models often write them unformatted): wrap each in a span, then check it like the rest.
+  // min: a path with spaces in it is only caught when it is in code, bold or a link.
+  const PATH_RX = /(?:~|\/)[^\s<>"'`*()]+\.[A-Za-z0-9]{1,5}\b|\b[\w.-]+(?:\/[\w.-]+)+\.[A-Za-z0-9]{1,5}\b/g;
+  const walk = document.createTreeWalker(target, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement.closest("a, code, pre, strong, em") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
+  const texts = []; while (walk.nextNode()) texts.push(walk.currentNode);
+  for (const tn of texts) {
+    const s = tn.nodeValue; PATH_RX.lastIndex = 0;
+    if (!PATH_RX.test(s)) continue;
+    PATH_RX.lastIndex = 0;
+    const frag = document.createDocumentFragment(); let at = 0, m;
+    while ((m = PATH_RX.exec(s))) {
+      if (m.index > at) frag.append(s.slice(at, m.index));
+      const sp = el("span", "path-cand", m[0]); frag.append(sp);
+      (cands.get(m[0]) || cands.set(m[0], []).get(m[0])).push(sp);
+      at = m.index + m[0].length;
+    }
+    if (at < s.length) frag.append(s.slice(at));
+    tn.replaceWith(frag);
+  }
+  if (!cands.size || !state.current) return;
+  api("POST", `/sessions/${state.current.id}/exists`, { paths: [...cands.keys()] }).then((r) => {
+    const found = r?.found || {};
+    for (const [p, nodes] of cands) for (const n of nodes) {
+      const abs = found[p];
+      if (abs) markFileLink(n, abs);
+      else if (n.tagName === "A") { n.removeAttribute("href"); n.removeAttribute("target"); n.title = "not found in this project"; }
+    }
+  }).catch(() => {});
+}
+function markFileLink(n, abs) {
+  n.classList.add("file-link"); n.dataset.path = abs;
+  n.setAttribute("role", "link"); n.tabIndex = 0; n.removeAttribute("target");
+  n.title = "Preview " + pvRel(abs);
+  n.addEventListener("click", (e) => { e.preventDefault(); pvOpenFile(abs); });
+  n.addEventListener("keydown", (e) => { if (e.key === "Enter" && n.tagName !== "A") { e.preventDefault(); pvOpenFile(abs); } });
 }
 
 function schedule(node) {
@@ -935,6 +1180,66 @@ function closeBlocks() {
 }
 
 function notice(text, cls = "") { append(el("div", "msg notice " + cls, text)); }
+
+// ---- steps: a run of thinking and tool calls folds into one row ---------------
+// The row shows a one-line summary ("Ran 7 commands, read 1 file"); while the turn runs it also shows the current step.
+// Short narration between steps ("All stories read. Now writing.") folds in with the work it describes;
+// the turn's last message, approvals, artifacts and errors stay in the transcript.
+const CHEV = '<svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M4.5 3l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+const NARRATION_MAX = 600;  // chars; a longer message before more steps is an explanation and stays visible
+function stepsGroup() {
+  const v = state.view, t = transcript();
+  let last = t.lastElementChild;
+  // A short message followed by more steps was narration: it folds in with the work.
+  const narration = last?.classList.contains("assistant") && last.textContent.length <= NARRATION_MAX ? last : null;
+  if (narration && v.msg === narration) { renderMarkdown(v.msg, v.msgText); v.msg = null; v.msgText = ""; }
+  if (narration && v.group && narration.previousElementSibling === v.group.node) { v.group.body.append(narration); last = t.lastElementChild; }
+  if (!v.group || last !== v.group.node) {
+    // Something (an auto-approval line, an approval card) landed after the old group: it is done, stop its spinner.
+    if (v.group) { v.group.node.classList.remove("live"); updateSteps(v.group, ""); }
+    const d = el("details", "msg steps live"), s = el("summary");
+    const ic = el("span", "steps-ic"); ic.innerHTML = CHEV;
+    v.group = { node: d, body: el("div", "steps-body"), sum: el("span", "steps-sum", "Working"),
+                now: el("span", "steps-now"), fail: el("span", "steps-fail"), tools: [], thought: false };
+    s.append(ic, v.group.sum, v.group.fail, v.group.now); d.append(s, v.group.body);
+    if (narration && narration.parentNode === t) { t.insertBefore(d, narration); v.group.body.append(narration); }
+    else append(d);
+  }
+  return v.group;
+}
+function addStep(node) {
+  const g = stepsGroup();
+  g.body.append(node);
+  return g;
+}
+function stepsSummary(g) {
+  const c = {};
+  for (const t of g.tools) {
+    const k = (t.name.textContent.match(/^(Ran|Read|Wrote|Edited|Searched|Fetched|Updated plan|Used skill)/) || [, "Used"])[1];
+    c[k] = (c[k] || 0) + 1;
+  }
+  const n = (k, one, many) => `${c[k]} ${c[k] === 1 ? one : many}`;
+  const parts = [c.Ran && `ran ${n("Ran", "command", "commands")}`, c.Read && `read ${n("Read", "file", "files")}`,
+    c.Wrote && `wrote ${n("Wrote", "file", "files")}`, c.Edited && `edited ${n("Edited", "file", "files")}`,
+    c.Searched && `searched ${n("Searched", "time", "times")}`, c.Fetched && `fetched ${n("Fetched", "page", "pages")}`,
+    c["Used skill"] && `used ${n("Used skill", "skill", "skills")}`, c.Used && `used ${n("Used", "tool", "tools")}`].filter(Boolean);
+  if (!parts.length) return g.thought ? "Thought it through" : c["Updated plan"] ? "Updated the plan" : "Working";
+  const txt = parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts.at(-1) : parts[0];
+  return txt.charAt(0).toUpperCase() + txt.slice(1);
+}
+function updateSteps(g, nowText) {
+  g.sum.textContent = stepsSummary(g);
+  const failed = g.tools.filter((t) => t.data.status === "failed").length;
+  g.fail.textContent = failed ? `${failed} failed` : "";
+  if (nowText !== undefined) g.now.textContent = nowText;
+}
+function settleSteps() {
+  const v = state.view;
+  if (!v.group) return;
+  v.group.node.classList.remove("live");
+  updateSteps(v.group, "");
+  v.group = null;
+}
 
 function toolLabel(u) {
   const ri = u.rawInput || {};
@@ -981,7 +1286,8 @@ function onToolCall(u) {
     const inL = el("div", "muted", "Input"), outL = el("div", "muted", "Output");
     d.append(s, inL, t.input, outL, t.output);
     v.tools.set(u.toolCallId, t);
-    append(d);
+    t.group = addStep(d);
+    t.group.tools.push(t);
   }
   const data = Object.assign(t.data, Object.fromEntries(Object.entries(u).filter(([, x]) => x !== undefined && x !== null)));
   t.name.textContent = toolLabel(data);
@@ -997,6 +1303,7 @@ function onToolCall(u) {
     t.diffDone = true;
     t.node.append(diffView(c.oldText || "", c.newText));
   }
+  updateSteps(t.group, t.group.node.classList.contains("live") && st !== "completed" && st !== "failed" ? t.name.textContent : undefined);
 }
 
 // ---- diff view --------------------------------------------------------------
@@ -1101,12 +1408,8 @@ function sentChip(rel) {
   const name = rel.split("/").pop();
   const b = el("button", "chip ok"); b.type = "button"; b.title = rel;
   b.append(el("span", "chip-ic", fileIcon(name)), el("span", "chip-name", midTrunc(name, 28)));
-  b.addEventListener("click", () => {
-    const abs = (state.current?.dir || "").replace(/\/+$/, "") + "/" + rel;
-    const e = (name.split(".").pop() || "").toLowerCase();
-    const inPv = [...$("pv-list").options].some((o) => o.value === abs);
-    if (inPv && (e === "pdf" || fileIcon(name) === "\u{1F5BC}")) { setPreviewOpen(true); pvSelect(abs); } else openPath(rel);
-  });
+  b.classList.add("sent-chip"); b.dataset.path = rel;
+  b.addEventListener("click", () => pvOpenFile(rel));
   return b;
 }
 function bootAttachments() {
@@ -1129,6 +1432,7 @@ function approvalCard(ev) {
   const id = ev.approval;
   const card = el("div", "msg approval");
   card.append(el("div", "head", "Approval needed"), el("div", "act", short(ev.action, 400)), el("div", "why", ev.reason || ""));
+  if (ev.reviewer && ev.reviewer.reason) card.append(el("div", "why", "Reviewer: " + ev.reviewer.reason));
   const buttons = el("div", "buttons");
   const ok = el("button", "btn ok", "Approve"), no = el("button", "btn danger", "Deny");
   ok.type = no.type = "button";
@@ -1157,7 +1461,7 @@ function onEvent(ev) {
   const v = state.view;
   switch (ev.type) {
     case "user":
-      closeBlocks();
+      closeBlocks(); settleSteps();
       { const m = el("div", "msg user", ev.text || "");
         if (ev.attachments?.length) { const row = el("div", "chips sent"); for (const a of ev.attachments) row.append(sentChip(a)); m.append(row); }
         append(m); }
@@ -1170,15 +1474,18 @@ function onEvent(ev) {
       const text = u.content?.text ?? "";
       if (kind === "agent_message_chunk") {
         if (!text) break;
+        v.thinking = null; v.thinkText = "";
         if (!v.msg) { v.msg = el("div", "msg assistant"); append(v.msg); }
         v.msgText += text;
         schedule(v.msg);
       } else if (kind === "agent_thought_chunk") {
         if (!text) break;
         if (!v.thinking) {
+          if (v.msg) { renderMarkdown(v.msg, v.msgText); v.msg = null; v.msgText = ""; }
           v.thinking = el("details", "msg thinking");
           v.thinking.append(el("summary", "", "Thinking"), el("div", "body"));
-          append(v.thinking);
+          const g = addStep(v.thinking);
+          g.thought = true; updateSteps(g, "Thinking…");
         }
         v.thinkText += text;
         schedule(v.thinking);
@@ -1191,20 +1498,22 @@ function onEvent(ev) {
     }
     case "plan": setPlan(ev.entries); break;
     case "parked": approvalCard(ev); break;
+    case "auto_approved": notice(`Auto-approved: ${ev.reason || short(ev.action)}`, "muted"); break;
+    case "sent_back": notice(`Refused, and the model was told why: ${ev.reason || short(ev.action)}`, "muted"); break;
     case "permission":
-      if (ev.final && ev.final !== "allow") notice(`Blocked: ${short(ev.action)} (${ev.reason || ev.final})`);
+      if (ev.final && ev.final !== "allow" && ev.by !== "reviewer") notice(`Blocked: ${short(ev.action)} (${ev.reason || ev.final})`);
       break;
     case "model_call":
       v.turnTokensIn += ev.prompt_tokens || 0;
       v.turnTokensOut += ev.completion_tokens || 0;
       if (ev.prompt_tokens) { v.lastPrompt = ev.prompt_tokens; setGauge(ev.prompt_tokens); }
       break;
-    case "model_wait": notice(`Waiting for the model${ev.seconds ? ` (${ev.seconds}s)` : ""}`); break;
-    case "stream_guard": notice(`Stream guard: ${short(ev.reason || ev.detail || ev.action || "intervened")}`); break;
-    case "mcp_timeout": notice("Tool server was slow to start"); break;
-    case "error": closeBlocks(); notice(`Error: ${short(ev.error || ev.message || ev.text || "unknown", 300)}`, "error"); setRunning(false); break;
+    case "model_wait": addStep(el("div", "msg notice", `Waiting for the model${ev.seconds ? ` (${ev.seconds}s)` : ""}`)); break;
+    case "stream_guard": addStep(el("div", "msg notice", `Stream guard: ${short(ev.reason || ev.detail || ev.action || "intervened")}`)); break;
+    case "mcp_timeout": addStep(el("div", "msg notice", "Tool server was slow to start")); break;
+    case "error": closeBlocks(); settleSteps(); notice(`Error: ${short(ev.error || ev.message || ev.text || "unknown", 300)}`, "error"); setRunning(false); break;
     case "turn_end": {
-      closeBlocks();
+      closeBlocks(); settleSteps();
       const secs = ev.seconds != null ? `${Number(ev.seconds).toFixed(1)} s` : "";
       const bits = [secs, `${fmtNum(v.turnTokensIn)} in`, `${fmtNum(v.turnTokensOut)} out`];
       if (ev.stopReason && ev.stopReason !== "end_turn") bits.push(ev.stopReason);
@@ -1283,6 +1592,28 @@ function pvSelect(path) {
   } else if (a.kind === "png") {
     const i = document.createElement("img"); i.src = pvUrl(a.path, a.ts); i.alt = pvRel(a.path);
     body.replaceChildren(i);
+  } else if (a.kind === "pdf") {
+    const f = document.createElement("iframe");
+    f.title = "Preview of " + pvRel(a.path); f.src = pvUrl(a.path, a.ts);
+    body.replaceChildren(f);
+  } else if (a.kind === "md" || a.kind === "text") {
+    body.replaceChildren(el("p", "muted", "Loading…"));
+    // Same-origin: the UI's CSP blocks fetches to the preview gateway (7789).
+    api("GET", `/sessions/${state.current.id}/text?path=${encodeURIComponent(a.path)}`).then((r) => {
+      if (pv.sel !== path) return;
+      const t = r.text || "", cut = !!r.truncated;
+      if (a.kind === "md") { const d = el("div", "pv-md"); renderMarkdown(d, t); body.replaceChildren(d); }
+      else { const pre = el("pre", "pv-text mono", t); body.replaceChildren(pre); }
+      if (cut) body.append(el("p", "muted", "Showing the first 200 KB only."));
+    }).catch((e) => { if (pv.sel === path) body.replaceChildren(el("p", "muted", "Could not load: " + e.message)); });
+  } else if (a.kind === "other" || a.error) {
+    const acts = el("div", "pv-acts");
+    const o = el("button", "btn", "Open"); o.type = "button"; o.addEventListener("click", () => openPath(a.path));
+    acts.append(o);
+    if (!a.error) { const r = el("button", "btn", "Reveal in Finder"); r.type = "button"; r.addEventListener("click", () => openPath(a.path, true)); acts.append(r); }
+    body.replaceChildren(el("p", "muted", a.error ? "Could not render: " + a.error : "No preview for this file type"), acts);
+  } else if (a.pending) {
+    body.replaceChildren(el("p", "muted", "Rendering pages…"));
   } else if (!pngs.length) {
     body.replaceChildren(el("p", "muted", "No pages rendered yet."));
   } else {
@@ -1308,6 +1639,120 @@ async function openPath(path, reveal = false) {
   if (!state.current || !path) return;
   try { await api("POST", `/sessions/${state.current.id}/open`, { path, reveal }); }
   catch (e) { notice(`Could not open ${pvRel(path)}: ${e.message}`, "error"); }
+}
+async function pvResolve(path) {
+  if (!state.current || !path) return null;
+  try { const r = await api("POST", `/sessions/${state.current.id}/exists`, { paths: [path] }); return r?.found?.[path] || null; }
+  catch { return null; }
+}
+function pvKind(path) {
+  const e = (path.split(".").pop() || "").toLowerCase();
+  if (["html", "htm"].includes(e)) return "html";
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(e)) return "png";
+  if (e === "pdf") return "pdf";
+  if (["md", "markdown"].includes(e)) return "md";
+  if (["txt", "csv", "tsv", "json", "py", "js", "ts", "css", "sh", "log", "toml", "yaml", "yml", "xml"].includes(e)) return "text";
+  if (["pptx", "docx", "ppt", "doc", "odp", "odt", "rtf"].includes(e)) return "render";
+  return "other";
+}
+async function pvOpenFile(path) {
+  const abs = await pvResolve(path);
+  if (!abs) { toast("Not in this project", "error"); return; }
+  const kind = pvKind(abs);
+  const item = { path: abs, kind: kind === "render" ? (/\.(pptx?|odp)$/i.test(abs) ? "pptx" : "docx") : kind, ts: String(Date.now()) };
+  if (kind === "render") item.pending = true;
+  pv.items = [item, ...pv.items.filter((x) => x.path !== abs)];
+  $("preview-toggle").hidden = false;
+  setPreviewOpen(true);
+  pvSelect(abs);
+  if (kind !== "render") return;
+  try {
+    const r = await api("POST", `/sessions/${state.current.id}/render`, { path: abs });
+    if (r?.ok) { item.kind = r.kind || item.kind; item.pngs = r.pngs || []; } else item.error = r?.error || "render failed";
+  } catch (e) { item.error = e.message; }
+  item.pending = false;
+  if (pv.sel === abs) pvSelect(abs);
+}
+
+// ---- file context menu --------------------------------------------------------
+const FM_SEL = ".file-link, .pv-link, .sent-chip, #pv-name";
+let fmState = null;
+function fmClose(refocus = true) {
+  if (!fmState) return;
+  const { menu, opener } = fmState; fmState = null;
+  menu.remove();
+  if (refocus && opener?.isConnected) opener.focus();
+}
+function fmPlace(menu, x, y) {
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + scrollX + "px";
+  menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + scrollY + "px";
+}
+function fmItems(menu) { return [...menu.querySelectorAll("[role=menuitem]:not([disabled])")]; }
+async function fmOpen(opener, x, y) {
+  fmClose(false);
+  const raw = opener.id === "pv-name" ? pv.sel : opener.dataset.path;
+  if (!raw || !state.current) return;
+  const menu = el("div", "file-menu"); menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "File actions");
+  fmState = { menu, opener };
+  let abs = raw.startsWith("/") ? raw : null;
+  const need = async () => abs || (abs = await pvResolve(raw)) || (toast("Not in this project", "error"), null);
+  const item = (label, fn, cls = "") => {
+    const b = el("button", "fm-item " + cls, label); b.type = "button"; b.setAttribute("role", "menuitem"); b.tabIndex = -1;
+    b.addEventListener("click", async () => { fmClose(); const p = await need(); if (p) fn(p); });
+    return b;
+  };
+  const openDef = item("Open", (p) => openPath(p));
+  const group = el("div", "fm-group"); group.setAttribute("role", "group"); group.setAttribute("aria-label", "Open with");
+  const finding = el("div", "fm-note muted", "Finding apps…");
+  group.append(el("div", "fm-head", "Open with"), finding);
+  menu.append(
+    item("Preview", (p) => pvOpenFile(p)), openDef, group,
+    item("Reveal in Finder", (p) => openPath(p, true)),
+    item("Copy path", (p) => navigator.clipboard.writeText(p).then(() => toast("Path copied"), () => toast("Could not copy", "error"))),
+  );
+  document.body.append(menu);
+  fmPlace(menu, x, y);
+  fmItems(menu)[0]?.focus();
+  const p = await need();
+  if (!p || fmState?.menu !== menu) return;
+  try {
+    const r = await api("GET", `/sessions/${state.current.id}/apps?path=${encodeURIComponent(p)}`);
+    if (fmState?.menu !== menu) return;
+    if (r?.default?.name) openDef.textContent = "Open in " + r.default.name;
+    const apps = (r?.apps || []).slice(0, 10);
+    finding.replaceWith(...(apps.length ? apps.map((a) => item(a.name, (q) => api("POST", `/sessions/${state.current.id}/open`, { path: q, app: a.path })
+      .catch((e) => notice(`Could not open ${pvRel(q)}: ${e.message}`, "error")), "fm-app")) : [el("div", "fm-note muted", "No apps found")]));
+  } catch { if (fmState?.menu === menu) finding.textContent = "Could not list apps"; }
+  if (fmState?.menu === menu) fmPlace(menu, x, y);
+}
+function bootFileMenu() {
+  document.addEventListener("contextmenu", (e) => {
+    const t = e.target.closest?.(FM_SEL);
+    if (!t) return;
+    e.preventDefault(); fmOpen(t, e.clientX, e.clientY);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (fmState) {
+      const items = fmItems(fmState.menu), i = items.indexOf(document.activeElement);
+      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); fmClose(); }
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const n = items.length; if (!n) return;
+        items[(i + (e.key === "ArrowDown" ? 1 : -1) + n) % n].focus();
+      } else if (e.key === "Tab") { e.preventDefault(); }
+      return;
+    }
+    const t = document.activeElement?.closest?.(FM_SEL);
+    if (t && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) {
+      e.preventDefault();
+      const r = t.getBoundingClientRect(); fmOpen(t, r.left, r.bottom + 2);
+    }
+  });
+  document.addEventListener("mousedown", (e) => { if (fmState && !fmState.menu.contains(e.target)) fmClose(false); }, true);
+  addEventListener("scroll", (e) => { if (fmState && !fmState.menu.contains(e.target)) fmClose(false); }, true);
+  addEventListener("resize", () => fmClose(false));
 }
 
 function emailCard(ev) {
@@ -1437,7 +1882,7 @@ async function send() {
   if (uploading()) return;
   const text = $("input").value.trim();
   if (loopOn("c")) {
-    if (!text) { toast("Say what the loop should improve", "error"); $("input").focus(); return; }
+    if (!text) { toast("Say what to build or improve", "error"); $("input").focus(); return; }
     try { await startLoop(state.current.dir, text, "c"); $("input").value = ""; autosize(); setLoop("c", false); }
     catch (e) { toast(`Could not start the loop: ${e.message || e}`, "error"); }
     return;
@@ -1646,17 +2091,21 @@ function boot() {
   applyTheme();
   $("app").hidden = false;
   bootHome(); bootPalette(); syncHome();
+  bootModelPicker("h"); bootModelPicker("c");
   $("search-btn").addEventListener("click", openPalette);
   skillMenu($("input")); loadSkills();
   $("composer").addEventListener("submit", (e) => { e.preventDefault(); send(); });
   bootAttachments();
+  bootFileMenu();
   $("input").addEventListener("input", autosize);
   $("input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
   document.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); return; }
-    if (e.key === "Escape" && state.running && !$("new-dialog").open && !$("palette").open) { e.preventDefault(); stop(); }
+    // Escape stops the run only when nothing else used it: a menu, dialog or popup that closes on Escape
+    // marks the event handled (stress run 5 was cancelled by an Escape meant for the file menu).
+    if (e.key === "Escape" && state.running && !e.defaultPrevented && !document.querySelector("dialog[open]")) { e.preventDefault(); stop(); }
   });
   bootPreview();
   $("new-btn").addEventListener("click", () => goHome());

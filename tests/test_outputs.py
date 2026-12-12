@@ -59,3 +59,11 @@ def test_refusal_gets_a_note_then_reminder(tmp_path):
     assert stop == "end_turn" and len(prompts) == 2
     assert "was blocked: search outside the project folder" in prompts[0] and "brief.md" in prompts[1]
     assert s.last_deny is None
+
+
+def test_reviewer_refusal_note_carries_the_reason(tmp_path):
+    s, events, prompts = _fake(tmp_path, ["end_turn"])
+    s.last_deny, s.sent_back = ("shell in /p: ssh splash", "no such machine was mentioned"), True
+    assert asyncio.run(Session._follow_up(s, "Which version of Splash is installed?", "end_turn")) == "end_turn"
+    assert len(prompts) == 1 and "no such machine was mentioned" in prompts[0]
+    assert events == []  # the refusal already has its own line in the transcript

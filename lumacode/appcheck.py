@@ -1,8 +1,12 @@
-"""app_check: open a project .html page in headless Chrome (offline), report errors, run actions, screenshot."""
+"""app_check: open a project .html page in headless Chrome (offline), report errors, run actions, screenshot.
+play(): use the page the way a person would (press Start, steer, keep going) and report what was seen and measured."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import http.server
+import math
+import re
 import threading
 import time
 from pathlib import Path
@@ -42,28 +46,32 @@ def _step(page, a: dict, deadline: float) -> dict:
     return {}
 
 
-def check(path: str, root, actions: list | None = None) -> dict:
+def _target(path: str, root) -> tuple[Path, Path]:
     p = safe(path, root)
     if p.suffix == ".swift" or p.name == "Package.swift" or (p.is_dir() and (p / "Package.swift").exists()):
         raise ValueError("not supported yet: run swift build with the shell tool")
     if p.suffix.lower() not in (".html", ".htm") or not p.is_file():
         raise ValueError(f"{path} must be an existing .html file in the project")
-    if actions is not None and not isinstance(actions, list):
-        raise ValueError("actions must be a list")
-    base_dir = Path(root).resolve() if root is not None else p.parent
-    deadline = time.monotonic() + TOTAL_S
+    return p, Path(root).resolve() if root is not None else p.parent
+
+
+@contextlib.contextmanager
+def _open(p: Path, base_dir: Path, size: tuple[int, int]):
+    """Serve base_dir on a throwaway local port and open p offline. Yields (page, seen): seen collects the errors."""
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=str(base_dir)))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}/"
-    url = base + "/".join(p.relative_to(base_dir).parts)
-    shot = base_dir / ".luma" / "render" / p.stem / "app.png"
-    console, perrs, failed, steps = [], [], [], []
+    seen = {"console": [], "page": [], "failed": []}
+
+    def add(key: str, item) -> None:  # a crash inside a frame loop repeats 60 times a second
+        if item not in seen[key] and len(seen[key]) < 20:
+            seen[key].append(item)
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="chrome", headless=True)
             try:
-                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page = browser.new_page(viewport={"width": size[0], "height": size[1]})
                 page.set_default_timeout(15_000)
 
                 def route(r):
@@ -72,29 +80,205 @@ def check(path: str, root, actions: list | None = None) -> dict:
                     else:
                         r.abort("blockedbyclient")
                 page.route("**/*", route)
-                page.on("console", lambda m: m.type == "error" and console.append(m.text[:300]))
-                page.on("pageerror", lambda e: perrs.append(str(e)[:300]))
-                page.on("requestfailed", lambda r: failed.append(
-                    {"url": r.url[:200], "error": r.failure or "failed",
-                     "blocked": not r.url.startswith(base)}))
-                page.on("response", lambda r: r.status >= 400 and failed.append({"url": r.url[:200], "error": f"HTTP {r.status}"}))
-                page.goto(url, wait_until="load")
-                page.wait_for_timeout(500)
-                for a in actions or []:
-                    if time.monotonic() > deadline:
-                        steps.append({"action": a, "ok": False, "error": "timed out (45 s total)"})
-                        break
-                    try:
-                        steps.append({"action": a, "ok": True, **_step(page, a, deadline)})
-                    except Exception as ex:
-                        steps.append({"action": a, "ok": False, "error": str(ex).split("\n")[0][:200]})
-                shot.parent.mkdir(parents=True, exist_ok=True)
-                page.screenshot(path=str(shot))
+                page.on("console", lambda m: m.type == "error" and add("console", m.text[:300]))
+                page.on("pageerror", lambda e: add("page", _where(e)))
+                page.on("requestfailed", lambda r: add("failed", {"url": r.url[:200], "error": r.failure or "failed",
+                                                                  "blocked": not r.url.startswith(base)}))
+                page.on("response", lambda r: r.status >= 400 and not r.url.endswith("/favicon.ico")
+                        and add("failed", {"url": r.url[:200], "error": f"HTTP {r.status}"}))
+                page.goto(base + "/".join(p.relative_to(base_dir).parts), wait_until="load")
+                yield page, seen
             finally:
                 browser.close()
     finally:
         srv.shutdown()
         srv.server_close()
-    ok = not console and not perrs and not failed and all(s["ok"] for s in steps)
-    return {"ok": ok, "console_errors": console, "page_errors": perrs, "failed_requests": failed,
-            "steps": steps, "screenshot": str(shot)}
+
+
+def _where(e) -> str:
+    """The error plus the line it came from, so it can be fixed without hunting."""
+    m = re.search(r":(\d+):\d+\)?\s*$", "\n".join((getattr(e, "stack", "") or "").split("\n")[:2]))
+    return str(e)[:260] + (f" (line {m.group(1)})" if m else "")
+
+
+# Layout as seen by the reader: how much of the window the main canvas fills, and whether the page scrolls sideways.
+_LAYOUT = """() => {
+  const r = [...document.querySelectorAll('canvas')].map(e => e.getBoundingClientRect())
+    .sort((a, b) => b.width * b.height - a.width * a.height)[0];
+  const w = innerWidth, h = innerHeight;
+  const vis = r ? Math.max(0, Math.min(r.right, w) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, h) - Math.max(r.top, 0)) : 0;
+  return {window: [w, h], canvas: r ? [Math.round(r.width), Math.round(r.height)] : null,
+          canvas_share: r ? +(vis / (w * h)).toFixed(2) : null,
+          sideways_scroll: document.documentElement.scrollWidth > w + 2};
+}"""
+
+
+def check(path: str, root, actions: list | None = None) -> dict:
+    p, base_dir = _target(path, root)
+    if actions is not None and not isinstance(actions, list):
+        raise ValueError("actions must be a list")
+    deadline = time.monotonic() + TOTAL_S
+    shot = base_dir / ".luma" / "render" / p.stem / "app.png"
+    steps = []
+    with _open(p, base_dir, (1280, 800)) as (page, seen):
+        page.wait_for_timeout(500)
+        for a in actions or []:
+            if time.monotonic() > deadline:
+                steps.append({"action": a, "ok": False, "error": "timed out (45 s total)"})
+                break
+            try:
+                steps.append({"action": a, "ok": True, **_step(page, a, deadline)})
+            except Exception as ex:
+                steps.append({"action": a, "ok": False, "error": str(ex).split("\n")[0][:200]})
+        layout = page.evaluate(_LAYOUT)
+        shot.parent.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(shot))
+    ok = not seen["console"] and not seen["page"] and not seen["failed"] and all(s["ok"] for s in steps)
+    return {"ok": ok, "console_errors": seen["console"], "page_errors": seen["page"], "failed_requests": seen["failed"],
+            "steps": steps, "layout": layout, "screenshot": str(shot)}
+
+
+# ---- playing it ---------------------------------------------------------------
+PLAY_MAX = 40
+_START = re.compile(r"\b(start|play|begin|launch|new game|enter|go|tap|click)\b", re.I)
+_AGAIN = re.compile(r"\b(again|restart|retry|continue|resume|next|respawn|try)\b", re.I)
+
+
+def _press(page, rx) -> str | None:
+    """Click the first visible button whose label matches; returns its label."""
+    for b in page.locator("button:visible, [role=button]:visible, a.button:visible, input[type=button]:visible").all()[:30]:
+        try:
+            label = (b.inner_text(timeout=300) or b.get_attribute("aria-label") or b.get_attribute("value") or "").strip()
+            if rx.search(label):
+                b.click(timeout=1000)
+                return label[:40]
+        except Exception:
+            continue
+    return None
+
+
+def _diff(a: bytes, b: bytes) -> float:
+    """Share of pixels that visibly changed between two screenshots."""
+    import io
+    from PIL import Image, ImageChops
+    x, y = (Image.open(io.BytesIO(i)).convert("L").resize((360, 225)) for i in (a, b))
+    h = ImageChops.difference(x, y).histogram()
+    return round(sum(h[12:]) / (360 * 225), 4)
+
+
+def play(path: str, root, seconds: float = 20, out: str | Path | None = None, tag: str = "play") -> dict:
+    """Use the page for a while and say what happened.
+
+    A canvas page is started and steered with mouse and keys; any page is photographed at a desktop size, checked
+    after a window resize, and (if it isn't a canvas page) at phone width. Returns measured facts, plain-words
+    problems and the screenshots joined into one sheet."""
+    p, base_dir = _target(path, root)
+    seconds = max(3, min(float(seconds), PLAY_MAX))
+    out = Path(out) if out else base_dir / ".luma" / "render" / p.stem
+    out.mkdir(parents=True, exist_ok=True)
+    shots: list[tuple[str, bytes]] = []
+    f: dict = {"seconds": round(seconds)}
+    with _open(p, base_dir, (1440, 900)) as (page, seen):
+        page.wait_for_timeout(900)
+        f.update(page.evaluate(_LAYOUT))
+        first = page.screenshot()
+        shots.append(("start", first))
+        canvas = (f["canvas_share"] or 0) >= 0.12
+        f["canvas_page"] = canvas
+        if canvas:
+            f["started_with"] = _press(page, _START)
+            if not f["started_with"]:
+                for act in (lambda: page.keyboard.press("Enter"), lambda: page.mouse.click(720, 560),
+                            lambda: page.keyboard.press("Space")):
+                    act()
+                    page.wait_for_timeout(150)
+                f["started_with"] = "Enter, click, Space"
+            t0, marks, keys = time.monotonic(), [0.2, 0.6, 1.0], ["ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown"]
+            page.keyboard.down("Space")
+            held, beat = None, 0
+            while (t := time.monotonic() - t0) < seconds:
+                page.mouse.move(720 + 460 * math.sin(t * 1.3), 600 + 190 * math.sin(t * 0.7))
+                if int(t) > beat:
+                    beat = int(t)
+                    if held:
+                        page.keyboard.up(held)
+                    held = keys[beat % 4]
+                    page.keyboard.down(held)
+                    if beat % 4 == 0:  # play on after losing: an Again button, or else Space and a click
+                        if _press(page, _AGAIN):
+                            f["restarts"] = f.get("restarts", 0) + 1
+                        else:
+                            page.keyboard.up("Space")
+                            page.keyboard.down("Space")
+                            page.mouse.down()
+                            page.mouse.up()
+                if marks and t >= seconds * marks[0] - 0.3:
+                    shots.append((f"{round(t)} s in", page.screenshot()))
+                    marks.pop(0)
+                page.wait_for_timeout(40)
+            if held:
+                page.keyboard.up(held)
+            a = page.screenshot()
+            page.mouse.move(400, 500)
+            page.wait_for_timeout(600)
+            b = page.screenshot()
+            f["moving"] = _diff(a, b) > 0.0004
+            f["changed_after_start"] = _diff(first, shots[1][1] if len(shots) > 1 else a) > 0.004
+            f["fps"] = page.evaluate("() => new Promise(r => { let n = 0; const t = performance.now(); "
+                                     "(function f() { n++; performance.now() - t > 1000 ? r(n) : requestAnimationFrame(f) })() })")
+            page.set_viewport_size({"width": 1100, "height": 640})
+            page.wait_for_timeout(500)
+            f["canvas_share_resized"] = page.evaluate(_LAYOUT)["canvas_share"]
+        else:
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_timeout(500)
+            f["sideways_scroll_phone"] = page.evaluate(_LAYOUT)["sideways_scroll"]
+            shots.append(("phone width", page.screenshot()))
+    f["errors"] = (seen["page"] + seen["console"])[:6]
+    f["blocked"] = [x["url"] for x in seen["failed"]][:5]
+    return {"ok": not f["errors"] and f.get("moving") is not False, "facts": f, "problems": problems(f),
+            "sheet": str(_sheet(shots, out / f"{tag}.jpg"))}
+
+
+def problems(f: dict) -> list[str]:
+    """What's plainly wrong, worst first, in words the builder can act on."""
+    out = []
+    if f.get("errors"):
+        out.append("It throws errors while being used: " + "; ".join(f["errors"][:3]))
+    if f.get("blocked"):
+        out.append("It loads files from the internet, which must work offline: " + ", ".join(f["blocked"][:3]))
+    if f.get("canvas_page"):
+        if not f.get("changed_after_start"):
+            out.append("Nothing happened after pressing Start (tried a Start button, then Enter, a click and Space).")
+        elif f.get("moving") is False:
+            out.append(f"The picture froze: nothing moved after {f['seconds']} s of use.")
+        lo = min(f.get("canvas_share") or 0, f.get("canvas_share_resized", 1) or 0)
+        if lo < 0.85:
+            out.append(f"The canvas fills only {round((f.get('canvas_share') or 0) * 100)}% of a 1440x900 window and "
+                       f"{round((f.get('canvas_share_resized') or 0) * 100)}% after the window is resized. "
+                       "It should fill the window edge to edge at any size.")
+        if f.get("fps") and f["fps"] < 40:
+            out.append(f"It runs at {f['fps']} frames a second; it should hold 60.")
+    if f.get("sideways_scroll"):
+        out.append("The page scrolls sideways on a desktop window.")
+    if f.get("sideways_scroll_phone"):
+        out.append("The page scrolls sideways at phone width.")
+    return out
+
+
+def _sheet(shots: list[tuple[str, bytes]], dst: Path) -> Path:
+    """Join the screenshots, two per row, each labelled with when it was taken."""
+    import io
+    from PIL import Image, ImageDraw
+    W, H = 800, 500
+    rows = (len(shots) + 1) // 2
+    im = Image.new("RGB", (W * min(2, len(shots)), (H + 22) * rows), (24, 24, 24))
+    d = ImageDraw.Draw(im)
+    for i, (name, data) in enumerate(shots):
+        s = Image.open(io.BytesIO(data)).convert("RGB")
+        s.thumbnail((W, H))
+        x, y = (i % 2) * W, (i // 2) * (H + 22)
+        d.text((x + 6, y + 5), name, fill=(235, 235, 235))
+        im.paste(s, (x + (W - s.width) // 2, y + 22))
+    im.save(dst, quality=88)
+    return dst

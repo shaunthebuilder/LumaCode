@@ -166,3 +166,10 @@ def test_fresh_install_on_by_default(home, tmp_path):
     sk.set_kinds("tidy", ["write"], home)
     sk.install(s, home)
     assert sk.load_registry(home)["tidy"]["kinds"] == ["write"]
+
+
+def test_game_guide_brings_its_kit_into_the_project(tmp_path):
+    guide, picked = crafts.preamble("Build an arcade game", "build", [], home=tmp_path / "home", project=str(tmp_path))
+    if not picked:  # nothing enabled in an empty home: the body itself does the copying
+        crafts.body("game", tmp_path / "home", str(tmp_path))
+    assert (tmp_path / ".luma/kit/game.html").is_file() and (tmp_path / ".luma/kit/example.js").is_file()

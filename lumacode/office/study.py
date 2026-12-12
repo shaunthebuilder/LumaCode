@@ -11,6 +11,11 @@ from pathlib import Path
 from .deck import safe
 
 QTYPES = ("mcq", "truefalse", "short")
+READ_WPM_LO, READ_WPM_HI = 100, 140
+QUIZ_MIN = {"mcq": 1.0, "truefalse": 0.5, "short": 1.5}
+QUIZ_MINUTES_DEFAULT = 15
+HEADING_RE = re.compile(r"^\d{1,2}\.\d{1,2}\s+[A-Z][A-Za-z ,'-]{3,60}$")
+STOPWORDS = {"using", "with", "from", "that", "this", "more", "your"}
 MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 
 
@@ -36,6 +41,8 @@ def validate(spec) -> dict:
             raise ValueError(f"{k} must be text")
     if spec.get("minutes") is not None and not isinstance(spec["minutes"], (int, float)):
         raise ValueError("minutes must be a number")
+    if spec.get("quiz_minutes") is not None and not isinstance(spec["quiz_minutes"], (int, float)):
+        raise ValueError("quiz_minutes must be a number")
     secs = spec.get("sections")
     if not isinstance(secs, list) or not secs:
         raise ValueError("sections must be a non-empty list")
@@ -293,5 +300,113 @@ def build(spec_path: str, out_path: str, root=None) -> dict:
     op.parent.mkdir(parents=True, exist_ok=True)
     op.write_text(page)
     quiz, words = spec.get("quiz") or [], _words(spec)
-    return {"path": str(op), "sections": len(spec["sections"]), "questions": len(quiz), "words": words,
-            "minutes_estimate": estimate(words, len(quiz), len(spec.get("examples") or []))}
+    r = {"path": str(op), "sections": len(spec["sections"]), "questions": len(quiz), "words": words,
+         "minutes_estimate": estimate(words, len(quiz), len(spec.get("examples") or []))}
+    r.update(checks(spec, sp.parent))
+    return r
+
+
+def _plain(t) -> str:
+    t = re.sub(r"<svg\b.*?</svg>", " ", str(t or ""), flags=re.S | re.I)
+    t = re.sub(r"<[^>]+>", " ", t)
+    t = re.sub(r"[*_`#>|~\[\]]+", " ", t)
+    return t
+
+
+def reading_words(spec: dict) -> int:
+    parts = [spec.get("intro") or ""]
+    for s in spec.get("sections") or []:
+        parts.append(s.get("body") or "")
+        parts += [kt.get("meaning") or "" for kt in s.get("key_terms") or []]
+    for e in spec.get("examples") or []:
+        parts += [e.get("question") or "", *(e.get("steps") or []), e.get("answer") or ""]
+    sm = spec.get("summary") or []
+    parts += sm if isinstance(sm, list) else [sm]
+    return sum(len(re.findall(r"[A-Za-z0-9]\S*", _plain(p))) for p in parts)
+
+
+def quiz_minutes(quiz) -> float:
+    return sum(QUIZ_MIN.get(q.get("type"), 1.0) for q in quiz or [])
+
+
+def headings(text: str) -> dict:
+    out = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if HEADING_RE.match(line):
+            num, title = line.split(None, 1)
+            out.setdefault(num, title.strip())
+    return out
+
+
+def _covered(title: str, page: str) -> bool:
+    ws = [w for w in re.findall(r"[a-z]+", title.lower()) if len(w) > 3 and w not in STOPWORDS]
+    if not ws:
+        return True
+    return sum(w in page for w in ws) * 2 >= len(ws)
+
+
+def coverage(spec: dict, folder) -> dict | None:
+    files = sorted(Path(folder).glob("attachments/**/*.txt"))
+    if not files:
+        return None
+    hs = {}
+    for f in files:
+        for k, v in headings(f.read_text(errors="replace")).items():
+            hs.setdefault(k, v)
+    page = set(re.findall(r"[a-z]+", reading_text(spec).lower()))
+    missing = [f"{k} {v}" for k, v in hs.items() if not _covered(v, page)]
+    units = sorted({k.split(".")[0] for k in hs}, key=int)
+    units_cov = [u for u in units if any(k.split(".")[0] == u and f"{k} {hs[k]}" not in missing for k in hs)]
+    return {"headings": len(hs), "covered": len(hs) - len(missing), "missing": missing[:30],
+            "units": len(units), "units_covered": len(units_cov), "ok": not missing}
+
+
+def reading_text(spec: dict) -> str:
+    parts = [spec.get("title") or "", spec.get("intro") or ""]
+    for s in spec.get("sections") or []:
+        parts += [s.get("heading") or "", s.get("body") or ""]
+        for kt in s.get("key_terms") or []:
+            parts += [kt.get("term") or "", kt.get("meaning") or ""]
+    for e in spec.get("examples") or []:
+        parts += [e.get("question") or "", *(e.get("steps") or []), e.get("answer") or ""]
+    for q in spec.get("quiz") or []:
+        parts += [q.get("q") or "", q.get("explain") or "", *(q.get("choices") or [])]
+    sm = spec.get("summary") or []
+    parts += sm if isinstance(sm, list) else [sm]
+    return " ".join(_plain(p) for p in parts)
+
+
+def checks(spec: dict, folder=None) -> dict:
+    mins = spec.get("minutes") or 15
+    qmins = spec.get("quiz_minutes") or QUIZ_MINUTES_DEFAULT
+    words = reading_words(spec)
+    lo, hi = round(mins * READ_WPM_LO), round(mins * READ_WPM_HI)
+    reading = {"words": words, "minutes_est": round(words / 120), "target_words": [lo, hi], "ok": lo <= words <= hi}
+    quiz = spec.get("quiz") or []
+    qm = quiz_minutes(quiz)
+    qlo, qhi = round(qmins * 0.8, 1), round(qmins * 1.2, 1)
+    qz = {"questions": len(quiz), "minutes_est": round(qm, 1), "target_minutes": [qlo, qhi], "ok": qlo <= qm <= qhi}
+    out = {"reading": reading, "quiz": qz}
+    cov = coverage(spec, folder) if folder is not None else None
+    if cov is not None:
+        out["coverage"] = cov
+    msgs = []
+    if not reading["ok"]:
+        if words < lo:
+            msgs.append(f"reading is {words:,} words; {mins:g} min needs {lo:,}-{hi:,}: add ~{lo - words:,} words")
+        else:
+            msgs.append(f"reading is {words:,} words; {mins:g} min needs {lo:,}-{hi:,}: cut ~{words - hi:,} words")
+    if not qz["ok"]:
+        if qm < qlo:
+            msgs.append(f"quiz is ~{qm:g} min; {qmins:g} min needs {qlo:g}-{qhi:g} min of questions: "
+                        f"add ~{math.ceil(qlo - qm)} questions or more short answers")
+        else:
+            msgs.append(f"quiz is ~{qm:g} min; {qmins:g} min needs {qlo:g}-{qhi:g} min of questions: "
+                        f"remove ~{math.ceil(qm - qhi)} questions or swap short answers for mcq")
+    if cov is not None and not cov["ok"]:
+        msgs.append("not covered: " + ", ".join(cov["missing"]))
+    out["checks_ok"] = not msgs
+    if msgs:
+        out["message"] = "Page written, but fix and rebuild: " + "; ".join(msgs)
+    return out

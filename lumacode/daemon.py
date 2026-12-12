@@ -13,29 +13,37 @@ import re
 
 import signal
 import secrets
+import shutil
 import subprocess
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
 import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import crafts, memory, outputs, skills
+from . import apps, crafts, memory, outputs, skills
+from .office import deck as office_deck, doc as office_doc
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
 from .focus import focus_card
 from . import kinds, mcp_http, webproxy
 CONTEXT_WINDOW = 131072  # the model's real limit
+VISION_MODELS = {"qwen4-35b-a3b"}  # Splash /v1/models: vision true, input text+image+pdf
 COMPACT_AT = 0.85
 from .gateway import GW_HOST, GW_PORT, Gateway, build_card
 from .judge import judge
+from .reviewer import review
 from .policy import Ctx, Decision, decide_tool, load_policy
 
 STANDBY_AFTER = 10  # seconds of quiet after a finished turn before the model is released (a stopped turn: at once)
 log = logging.getLogger("lumad")
 MAX_TURNS = 50
+UNATTENDED_WAIT = 60  # seconds a loop's step waits for an approval before it carries on without
+MAX_FOLLOW_UPS = 3  # notes the harness may send to keep one turn going
+EFFORTS = ("low", "medium", "high", "xhigh")  # Splash maps medium to high
 
 
 def now() -> str:
@@ -81,8 +89,8 @@ VENDOR_FILES = {"marked.min.js": "marked/lib/marked.umd.js", "purify.min.js": "d
                 "highlight.min.js": "@highlightjs/cdn-assets/highlight.min.js",
                 "hl-light.min.css": "@highlightjs/cdn-assets/styles/github.min.css",
                 "hl-dark.min.css": "@highlightjs/cdn-assets/styles/github-dark.min.css"}
-UI_HEADERS = {"Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob: http://127.0.0.1:7789; "
-              "frame-src http://127.0.0.1:7789; connect-src 'self' ws://127.0.0.1:7788 ws://localhost:7788; frame-ancestors 'none'",
+UI_HEADERS = {"Content-Security-Policy": f"default-src 'self'; img-src 'self' data: blob: http://127.0.0.1:{GW_PORT}; "
+              f"frame-src http://127.0.0.1:{GW_PORT}; connect-src 'self' ws://127.0.0.1:{PORT} ws://localhost:{PORT}; frame-ancestors 'none'",
               "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache"}
 
 
@@ -180,6 +188,8 @@ class Session:
         s["model"]["skipStartupContext"] = True
         for mp in s.get("modelProviders", {}).get("openai", []):
             mp.setdefault("generationConfig", {})["contextWindowSize"] = CONTEXT_WINDOW
+            if mp.get("id") in VISION_MODELS:  # Qwen Code can't tell from the name, so read_file refused images
+                mp["generationConfig"]["modalities"] = {"image": True}
         # Qwen's own summary is a last resort: compact only near 0.85 of the real window
         s["model"]["chatCompression"] = {"contextPercentageThreshold": COMPACT_AT}
         s.setdefault("context", {})["autoCompactThreshold"] = COMPACT_AT
@@ -232,6 +242,8 @@ class Session:
         # gets the open web through LumaCode's proxy: public sites on 80/443 only, nothing on this Mac or the LAN.
         if web_hosts and getattr(self.d, "webproxy", None):
             cfg["network"]["httpProxyPort"] = webproxy.WEB_PROXY_PORT
+        # HEIC decoding in sips/ImageIO needs the video decoder service; denied, it writes all-black images.
+        cfg["network"]["allowMachLookup"] = ["com.apple.coremedia.videodecoder"]
         p.write_text(json.dumps(cfg, indent=1))
         return p
 
@@ -310,7 +322,7 @@ class Session:
         """Focus card the gateway appends to agent-loop model calls."""
         goal = self.meta.get("goal") or self.meta.get("title") or self.last_request
         now_ = next((e.get("content", "") for e in getattr(self, "plan", []) if e.get("status") == "in_progress"),
-                    "") or self.last_request
+                    "") or self.meta.get("step") or self.last_request
         return build_card(goal, now_, getattr(self, "calls_this_turn", 1), self.used_tokens)
 
     async def submit(self, text: str, attachments: list | None = None) -> int:
@@ -358,15 +370,17 @@ class Session:
         self.meta.setdefault("goal", text)
         self.calls_this_turn = 0
         self.last_deny = None
+        self.refused, self.follow_ups, self.sent_back = 0, 0, False
         self.meta["turns"] = self.meta.get("turns", 0) + 1
         try:
             # Skills the user names (/news) get their folders and sites in the sandbox before Qwen Code starts.
             # min: a skill first named after the session's Qwen Code process started gets its guide but not its
             # sandbox sites until that process restarts; restart it when such a skill shows up if this bites.
-            for n in crafts.named_skills(text):
+            asked = self.meta.get("goal", text) if self.meta.get("loop") else text
+            for n in crafts.named_skills(asked):
                 if n not in self.meta.setdefault("named", []):
                     self.meta["named"].append(n)
-            guide, picked = crafts.preamble(text, self.meta.get("kind", "build"), self.meta.get("crafts", []),
+            guide, picked = crafts.preamble(asked, self.meta.get("kind", "build"), self.meta.get("crafts", []),
                                           attachments=attachments, project=self.meta["dir"])
         except OSError:
             guide, picked = "", []
@@ -404,13 +418,16 @@ class Session:
         """Keep a turn going when it ended on a refused tool call (Qwen Code ends the turn on any refusal),
         and remind the model once about files the user asked for that it didn't write."""
         reminded = False
-        for _ in range(3):
+        self.follow_ups = 0
+        while self.follow_ups < MAX_FOLLOW_UPS:
             if stop != "end_turn":
                 return stop
             deny, self.last_deny = getattr(self, "last_deny", None), None
             if deny:
                 note = outputs.blocked_note(*deny)
-                await self.emit("notice", {"text": "Told the model why a step was blocked so it can carry on"})
+                if not getattr(self, "sent_back", False):  # a reviewer refusal already has its own line
+                    await self.emit("notice", {"text": "Told the model why a step was blocked so it can carry on"})
+                self.sent_back = False
             else:
                 missing = [] if reminded else outputs.missing_outputs(text, Path(self.meta["dir"]))
                 if not missing:
@@ -418,6 +435,7 @@ class Session:
                 reminded, names = True, ", ".join(missing)
                 note = outputs.reminder(missing)
                 await self.emit("notice", {"text": f"Asked the model to save {names}"})
+            self.follow_ups += 1
             memory.log(self.meta["dir"], f"[{self.id}] follow-up: {note[:160]}")
             res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
                                                             "prompt": [{"type": "text", "text": note}]})
@@ -433,12 +451,17 @@ class Session:
 
 
 # ---- attachments ------------------------------------------------------------
-ATTACH_MAX_FILE = 50 * 1024 * 1024
-ATTACH_MAX_REQ = 200 * 1024 * 1024
+ATTACH_MAX_FILE = 50 * 1024 * 1024    # any single file, uploaded or unpacked from a zip
+ATTACH_MAX_ZIP = 200 * 1024 * 1024    # a .zip upload
+ATTACH_MAX_REQ = 200 * 1024 * 1024    # one upload request in total
+ZIP_MAX_UNPACKED = 1024 * 1024 * 1024  # all files unpacked from one zip (zip-bomb guard)
+ZIP_MAX_FILES = 500
 CONVERT_TIMEOUT = 60
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".tif", ".tiff", ".heic"}
 TYPE_LABEL = {".pdf": "PDF", ".docx": "Word document", ".doc": "Word document", ".pptx": "PowerPoint deck",
-              ".xlsx": "spreadsheet", ".xls": "spreadsheet", ".csv": "CSV", ".txt": "text", ".md": "Markdown", ".json": "JSON"}
+              ".xlsx": "spreadsheet", ".xls": "spreadsheet", ".csv": "CSV", ".txt": "text", ".md": "Markdown", ".json": "JSON", ".zip": "zip"}
+HEIC_EXT = {".heic", ".heif"}
+IMAGE_MAX_PX = 2048  # long edge after HEIC conversion; phone photos are 4032 px, which only costs vision tokens
 
 
 def safe_name(name: str) -> str:
@@ -514,10 +537,161 @@ def make_sidecar(p: Path, root: Path) -> dict:
     return out
 
 
+def heic_to_jpeg(p: Path) -> Path:
+    """Convert a HEIC/HEIF photo to JPEG with macOS sips (the vision model can't read HEIC); drop the original.
+    Returns the JPEG path, or p unchanged if conversion fails."""
+    out = unique_path(p.parent, p.stem + ".jpg")
+    r = subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", str(IMAGE_MAX_PX),
+                        str(p), "--out", str(out)], capture_output=True, timeout=CONVERT_TIMEOUT)
+    if r.returncode or not out.exists() or out.stat().st_size == 0:
+        out.unlink(missing_ok=True)
+        return p
+    p.unlink(missing_ok=True)
+    return out
+
+
+def _zip_member_parts(name: str) -> list[str] | None:
+    """Safe path parts for a zip member, or None to skip it (macOS junk, dotfiles, escapes)."""
+    parts = [x for x in name.replace("\\", "/").split("/") if x not in ("", ".")]
+    if not parts or ".." in parts or name.startswith(("/", "\\")) or ":" in parts[0]:
+        return None
+    if parts[0] == "__MACOSX" or any(x.startswith(".") for x in parts):
+        return None
+    return [safe_name(x) for x in parts]
+
+
+def unpack_zip(zp: Path, root: Path) -> dict:
+    """Unzip into attachments/<zip stem>/, convert HEIC to JPEG, add text sidecars, and write a manifest the
+    prompt reads (<zip>.contents.json). Never raises; problems go in 'note' or 'skipped'."""
+    import stat
+    import zipfile
+    from concurrent.futures import ThreadPoolExecutor
+    rel = lambda q: str(Path(q).resolve().relative_to(root))  # noqa: E731
+    try:
+        zf = zipfile.ZipFile(zp)
+    except (zipfile.BadZipFile, OSError) as e:
+        return {"note": f"not a readable zip: {str(e)[:200]}"}
+    dest = unique_path(zp.parent, safe_name(zp.stem))
+    dest.mkdir()
+    files, skipped, total = [], [], 0
+    with zf:
+        for m in zf.infolist():
+            if m.is_dir():
+                continue
+            parts = _zip_member_parts(m.filename)
+            if parts is None:
+                raw = [x for x in m.filename.replace("\\", "/").split("/") if x not in ("", ".")]
+                junk = raw and ".." not in raw and (raw[0] == "__MACOSX" or any(x.startswith(".") for x in raw))
+                if not junk:
+                    skipped.append(f"{m.filename} (unsafe path)")
+                continue
+            if stat.S_ISLNK(m.external_attr >> 16):
+                skipped.append(f"{m.filename} (link)")
+                continue
+            if m.flag_bits & 0x1:
+                skipped.append(f"{m.filename} (encrypted)")
+                continue
+            if m.file_size > ATTACH_MAX_FILE:
+                skipped.append(f"{m.filename} (over 50 MB)")
+                continue
+            if len(files) >= ZIP_MAX_FILES or total + m.file_size > ZIP_MAX_UNPACKED:
+                skipped.append(f"{m.filename} (zip limit reached)")
+                continue
+            out = dest.joinpath(*parts)
+            if not out.resolve().is_relative_to(dest.resolve()):
+                skipped.append(f"{m.filename} (unsafe path)")
+                continue
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out = unique_path(out.parent, out.name)
+            n = 0
+            try:
+                with zf.open(m) as src, open(out, "wb") as f:
+                    while chunk := src.read(1 << 16):
+                        n += len(chunk)
+                        if n > ATTACH_MAX_FILE:  # header lied about the size
+                            raise ValueError("over 50 MB")
+                        f.write(chunk)
+            except Exception as e:  # noqa: BLE001 keep going with the other members
+                out.unlink(missing_ok=True)
+                skipped.append(f"{m.filename} ({str(e)[:80]})")
+                continue
+            total += n
+            files.append(out)
+
+    def finish(p: Path) -> dict:
+        converted = p.suffix.lower() in HEIC_EXT
+        if converted:
+            p = heic_to_jpeg(p)
+            converted = p.suffix.lower() == ".jpg"
+        item = {"path": rel(p), "type": attach_type(p.name), **({"converted_from": "HEIC"} if converted else {})}
+        if p.suffix.lower() == ".zip":
+            item["note"] = "zip inside a zip; not unpacked"
+        else:
+            item.update(make_sidecar(p, root))
+        return item
+    with ThreadPoolExecutor(4) as ex:
+        items = list(ex.map(finish, files))
+    from . import ocr
+    read = {rel(p) for p in ocr.add_sidecars([root / x["path"] for x in items if x["type"] == "image"])}
+    for x in items:
+        if x["path"] in read:
+            x["sidecar"] = x["path"] + ".txt"
+    items.sort(key=lambda x: x["path"])
+    manifest = {"folder": rel(dest), "files": items, "skipped": skipped}
+    zp.with_name(zp.name + ".contents.json").write_text(json.dumps(manifest, indent=1))
+    res = {"folder": manifest["folder"], "files": len(items)}
+    if n_conv := sum(1 for x in items if x.get("converted_from")):
+        res["converted"] = n_conv
+    if skipped:
+        res["skipped"] = skipped
+    return res
+
+
+def prepare_upload(p: Path, root: Path) -> dict:
+    """Make an uploaded file usable by the model: unzip a zip, convert a HEIC photo, or add a text sidecar."""
+    ext = p.suffix.lower()
+    if ext == ".zip":
+        return unpack_zip(p, root)
+    out = {}
+    if ext in HEIC_EXT:
+        j = heic_to_jpeg(p)
+        if j == p:
+            return {"note": "HEIC conversion failed; the model may not be able to read this photo"}
+        p, out = j, {"name": j.name, "path": str(j.resolve().relative_to(root)), "converted_from": "HEIC"}
+    if attach_type(p.name) == "image":
+        from . import ocr
+        if ocr.add_sidecars([p]):
+            out["sidecar"] = str(p.resolve().relative_to(root)) + ".txt"
+        return out
+    return make_sidecar(p, root)
+
+
+ZIP_LIST_MAX = 200
+
+
 def describe_attachment(rel: str, root: Path) -> str:
     p = root / rel
     kind = attach_type(p.name)
+    man = p.with_name(p.name + ".contents.json")
+    if kind == "zip" and man.exists():
+        try:
+            m = json.loads(man.read_text())
+        except ValueError:
+            m = None
+        if m:
+            items = m.get("files", [])
+            conv = sum(1 for x in items if x.get("converted_from"))
+            head = f"- {rel} (zip, unpacked into {m['folder']}/: {len(items)} file{'s' if len(items) != 1 else ''}"
+            head += f"; {conv} HEIC photo{'s' if conv != 1 else ''} converted to JPEG)" if conv else ")"
+            lines = [head] + ["  " + describe_attachment(x["path"], root) for x in items[:ZIP_LIST_MAX]]
+            if len(items) > ZIP_LIST_MAX:
+                lines.append(f"  - ...and {len(items) - ZIP_LIST_MAX} more in {m['folder']}/")
+            if m.get("skipped"):
+                lines.append("  - skipped: " + "; ".join(m["skipped"][:20]))
+            return "\n".join(lines)
     if kind == "image":
+        if p.with_name(p.name + ".txt").exists():
+            return f"- {rel} (image; its text, read by OCR, is in {rel}.txt; read_file shows the picture, for diagrams)"
         return f"- {rel} (image; look at it with read_file)"
     bits = [kind]
     for side in (p.name + ".txt", p.name + ".csv", p.stem + ".deck.json"):
@@ -609,6 +783,15 @@ class Daemon:
             f.write(json.dumps(ev) + "\n")
         return s
 
+    @staticmethod
+    def can_send_back(s: Session) -> bool:
+        """A reviewer refusal goes back to the model, not to the user, unless it's the second in a row, the turn
+        has no follow-up left to carry the reason, or the request is a bare "yes, do it": the reviewer sees only
+        the last message, so it can't tell what that agreed to."""
+        # min: word count stands in for "bare go-ahead"; give the reviewer earlier user messages if it misfires.
+        return (getattr(s, "refused", 0) == 0 and getattr(s, "follow_ups", 0) < MAX_FOLLOW_UPS
+                and len((s.last_request or "").split()) > 5)
+
     async def gateway(self, s: Session, params: dict) -> dict:
         tc = params.get("toolCall") or {}
         opts = params.get("options") or []
@@ -630,25 +813,65 @@ class Daemon:
             judged = await judge(d.action, s.last_request, s.meta["dir"], self.policy["judge"])
             rec["judge"] = judged
             final = "allow" if judged["verdict"] == "allow" else "park"
+        reviewed = None
+        rcfg = self.policy.get("reviewer") or {}
+        if final == "park" and rcfg.get("enabled"):
+            # d.action caps a shell command at 400 chars (it is the approval key); the reviewer needs the whole
+            # script, or it escalates for "truncated, intent unclear" (stress run 4, 2026-12-10).
+            raw = tc.get("rawInput") if isinstance(tc.get("rawInput"), dict) else {}
+            full = f"shell in {s.meta['dir']}: {raw['command']}" if isinstance(raw.get("command"), str) else d.action
+            reviewed = await review(full, s.last_request, s.meta["dir"], rcfg)
+            rec["reviewer"] = reviewed
+            if reviewed["decision"] == "approve":
+                final = "allow"
+                rec["by"] = "reviewer"
+                await s.emit("auto_approved", {"action": d.action, "reason": reviewed["reason"],
+                                               "seconds": reviewed["seconds"]})
+            elif reviewed["decision"] == "refuse" and Daemon.can_send_back(s):
+                final = "deny"
+                rec["by"] = "reviewer"
+                s.refused = getattr(s, "refused", 0) + 1
+                await s.emit("sent_back", {"action": d.action, "reason": reviewed["reason"],
+                                           "seconds": reviewed["seconds"]})
         if final == "park":
             aid = uuid.uuid4().hex[:8]
             approvals_append({"id": aid, "status": "pending", "session": s.id, "created": now(),
-                              "action": d.action, "reason": d.reason, "judge": judged})
+                              "action": d.action, "reason": d.reason, "judge": judged,
+                              "reviewer": reviewed})
             notify("Approval needed", f"{s.id}: {d.action[:120]}")
-            await s.emit("parked", {"approval": aid, "action": d.action, "reason": d.reason, "judge": judged})
+            await s.emit("parked", {"approval": aid, "action": d.action, "reason": d.reason, "judge": judged,
+                                    "reviewer": reviewed})
             fut = asyncio.get_running_loop().create_future()
             self.waiters[aid] = fut
             audit({**rec, "final": "park", "approval": aid})
-            decision = await fut
+            if s.meta.get("unattended"):
+                # A loop doesn't stand still for an answer: a minute to approve, then it finds another way.
+                try:
+                    decision = await asyncio.wait_for(fut, UNATTENDED_WAIT)
+                    rec["by"] = "user"
+                except asyncio.TimeoutError:
+                    self.waiters.pop(aid, None)
+                    approvals_append({"id": aid, "status": "expired", "resolved": now(), "by": "loop carried on"})
+                    decision = "deny"
+                    d.reason = "nobody approved it in time"
+            else:
+                decision = await fut
+                rec["by"] = "user"
             final = "allow" if decision == "approve" else "deny"
             rec["approval"] = aid
-            rec["by"] = "user"
         audit({**rec, "final": final})
         await s.emit("permission", {"action": d.action, "policy": d.verdict, "reason": d.reason,
-                                    "judge": judged, "final": final})
+                                    "judge": judged, "final": final,
+                                    **({"by": rec["by"]} if rec.get("by") else {})})
         memory.log(s.meta["dir"], f"[{s.id}] permission {final}: {d.action[:160]} ({d.reason[:80]})")
+        if final == "allow":
+            s.refused = 0
         if final == "deny":
-            s.last_deny = (d.action, "you declined it" if rec.get("by") == "user" else d.reason)
+            s.sent_back = rec.get("by") == "reviewer"
+            why = "you declined it" if rec.get("by") == "user" else d.reason
+            if s.sent_back:
+                why = f"{reviewed['reason'].rstrip('.')}. If this step is the only way, tell the user what you need"
+            s.last_deny = (d.action, why)
         return pick("allow_once") if final == "allow" else pick("reject_once")
 
     def resolve_approval(self, aid: str, decision: str) -> dict:
@@ -674,7 +897,6 @@ class Daemon:
         return json.loads(p.read_text()) if p.exists() else {}
 
     def start_loop(self, lp) -> None:
-        from . import loop as loopmod  # noqa: F401
         self.loops[lp.id] = lp
         idx = self._loop_index()
         idx[lp.id] = lp.root
@@ -683,18 +905,22 @@ class Daemon:
             self.loop_index_path().write_text(json.dumps(idx, indent=1))
         except OSError:
             log.exception("loop index write failed")
-        self.loop_tasks[lp.id] = asyncio.create_task(lp.run())
+        t = self.loop_tasks[lp.id] = asyncio.create_task(lp.run())
+        t.add_done_callback(lambda _: self.schedule_standby())
 
     def make_loop(self, d: str, **kw):
-        from .loop import Loop, SessionRunner, splash_judge
+        from .loop import Loop, SessionRunner, splash_choice
         jcfg = self.policy.get("judge", {})
 
-        async def judge(state):
-            return await splash_judge(jcfg["url"], jcfg.get("model", "qwen4-35b-a3b"), state)
-        opts = {"judge": judge if jcfg.get("url") else None, **self.loop_opts, **kw}
+        async def choose(question, state, options):
+            return await splash_choice(jcfg["url"], jcfg.get("model", "qwen4-35b-a3b"), question, state, options)
+        opts = {"choose": choose if jcfg.get("url") else None, **self.loop_opts, **kw}
         return Loop(d, self.loop_runner or SessionRunner(self), **opts)
 
     async def resume_loops(self) -> None:
+        """After a daemon start: a loop cut off moments ago carries on by itself (a crash or an update at night
+        shouldn't end it). One cut off longer ago waits for the user to press Resume; it never starts on its own."""
+        from .loop import LIVE, RESUME_GAP
         for lid, d in self._loop_index().items():
             sp = Path(d) / ".luma" / "loops" / lid / "state.json"
             try:
@@ -702,17 +928,26 @@ class Daemon:
             except (OSError, ValueError):
                 continue
             lp = self.make_loop(d, id=lid)
-            if st.get("status") not in ("running", "paused", "setup"):
-                self.loops[lid] = lp  # finished: listed with its report, not run
+            self.loops[lid] = lp
+            st = lp.state
+            if st.get("status") not in (*LIVE, "interrupted", "setup") or "phase" not in st:
+                if st.get("status") in (*LIVE, "setup"):  # from before loops had phases: can't be continued
+                    st["status"] = "stopped"
+                    lp.save()
                 continue
-            if time.time() >= st.get("deadline", 0):
-                lp.state["status"] = "stopped"
-                lp.state["error"] = "past deadline at daemon restart"
+            beat = st.get("beat") or 0
+            gap = time.time() - beat
+            if st["status"] == "stopping":
+                st["status"] = "stopped"
+                st["ended"] = beat
                 lp.save()
-                lp.report()
-                self.loops[lid] = lp
-            else:
+            elif gap < RESUME_GAP:
+                st["status"], st["deadline"] = "running", st["deadline"] + gap
+                st.pop("left", None)
                 self.start_loop(lp)
+            elif st["status"] != "interrupted" or not st.get("left"):
+                st["status"], st["left"] = "interrupted", max(0, st["deadline"] - beat)
+                lp.save()
 
     def app(self) -> web.Application:
         r = web.RouteTableDef()
@@ -733,7 +968,25 @@ class Daemon:
                     "error": m.get("error") or ("agent process exited" if s.acp and not s.acp.alive else None),
                     "goal": m.get("goal", ""),
                     "turns": m.get("turns", 0), "restarts": m.get("restarts", 0),
-                    "acp_sessions": len(m.get("acp_sessions", [])), "kind": m.get("kind", "")}
+                    "acp_sessions": len(m.get("acp_sessions", [])), "kind": m.get("kind", ""),
+                    "model": m.get("model", ""), "effort": m.get("reasoning_effort", "")}
+
+        def apply_config(s: Session, b: dict) -> str | None:
+            """Set a session's model and reasoning effort; returns an error message or None."""
+            if "effort" in b:
+                e = b["effort"]
+                if e not in (None, "", *EFFORTS):
+                    return f"effort must be one of {', '.join(EFFORTS)}"
+                if e: s.meta["reasoning_effort"] = e
+                else: s.meta.pop("reasoning_effort", None)
+            if "model" in b:
+                mdl = b["model"]
+                if mdl is not None and not isinstance(mdl, str):
+                    return "model must be a string"
+                if mdl: s.meta["model"] = mdl[:120]
+                else: s.meta.pop("model", None)
+            s.save()
+            return None
 
         @r.get("/status")
         async def status(req):
@@ -769,7 +1022,36 @@ class Daemon:
                 s = self.create(b["dir"], b.get("title", ""), b.get("kind") or (picked or {}).get("kind") or "build", picked)
             except ValueError as e:
                 return web.json_response({"error": str(e)}, status=400)
+            if err := apply_config(s, {k: b[k] for k in ("model", "effort") if k in b}):
+                return web.json_response({"error": err}, status=400)
             return web.json_response(summary(s), status=201)
+
+        @r.post("/sessions/{sid}/config")
+        async def config_s(req):
+            s = sess(req)
+            try:
+                b = await req.json()
+            except ValueError:
+                b = None
+            if not isinstance(b, dict):
+                return web.json_response({"error": "body must be a JSON object"}, status=400)
+            if err := apply_config(s, b):
+                return web.json_response({"error": err}, status=400)
+            return web.json_response(summary(s))
+
+        @r.delete("/sessions/{sid}")
+        async def delete_s(req):
+            # Moves the session's folder to sessions-trash rather than erasing it; the project folder is untouched.
+            s = sess(req)
+            if s.busy:
+                return web.json_response({"error": "stop the session before deleting it"}, status=409)
+            await s.end_acp("deleted by user")
+            self.sessions.pop(s.id, None)
+            trash = SESSIONS.parent / "sessions-trash"
+            trash.mkdir(parents=True, exist_ok=True)
+            if s.dir.exists():
+                shutil.move(str(s.dir), str(trash / f"{s.id}-{int(time.time())}"))
+            return web.json_response({"deleted": s.id})
 
         @r.get("/sessions/{sid}")
         async def get_s(req):
@@ -783,9 +1065,73 @@ class Daemon:
             p = s.project_path(str(b.get("path") or ""))
             if p is None:
                 return web.json_response({"ok": False, "error": "path not in project"}, status=400)
-            argv = ["open", "-R", str(p)] if b.get("reveal") else ["open", str(p)]
+            app = b.get("app")
+            if app:
+                offered = (await asyncio.to_thread(apps.list_apps, p))["apps"]
+                if not (isinstance(app, str) and app.endswith(".app") and app in {a["path"] for a in offered}):
+                    return web.json_response({"ok": False, "error": "app not offered for this file"}, status=400)
+                argv = ["open", "-a", app, str(p)]
+            else:
+                argv = ["open", "-R", str(p)] if b.get("reveal") else ["open", str(p)]
             r = await asyncio.to_thread(subprocess.run, argv, check=False, capture_output=True)
             return web.json_response({"ok": r.returncode == 0})
+
+        @r.post("/sessions/{sid}/exists")
+        async def exists(req):
+            s = sess(req)
+            b = await req.json()
+            paths = b.get("paths")
+            if not isinstance(paths, list) or len(paths) > 200:
+                return web.json_response({"error": "paths must be a list of at most 200"}, status=400)
+            found = {}
+            for x in paths:
+                if not isinstance(x, str) or not x:
+                    continue
+                rel = urllib.parse.unquote(x[7:]) if x.startswith("file://") else x
+                p = s.project_path(os.path.expanduser(rel) if rel.startswith("~/") else rel)
+                if p is not None and p.is_file():
+                    found[x] = str(p)
+            return web.json_response({"found": found})
+
+        @r.get("/sessions/{sid}/text")
+        async def read_text(req):
+            """First 200 KB of a project text file, for the preview pane (same origin as the UI)."""
+            s = sess(req)
+            p = s.project_path(req.query.get("path", ""))
+            if p is None or not p.is_file():
+                return web.json_response({"error": "not in project"}, status=404)
+            cap = 200 * 1024
+            with open(p, "rb") as f:
+                raw = f.read(cap + 1)
+            return web.json_response({"text": raw[:cap].decode("utf-8", "replace"), "truncated": len(raw) > cap})
+
+        @r.post("/sessions/{sid}/render")
+        async def render_file(req):
+            s = sess(req)
+            b = await req.json()
+            p = s.project_path(str(b.get("path") or ""))
+            if p is None or not p.is_file():
+                return web.json_response({"ok": False, "error": "path not in project"}, status=400)
+            ext = p.suffix.lower()
+            if ext in (".pptx", ".ppt", ".odp"):
+                kind, fn = "pptx", office_deck.render
+            elif ext in (".docx", ".doc", ".odt", ".rtf"):
+                kind, fn = "docx", office_doc.render
+            else:
+                return web.json_response({"ok": False, "error": "not a renderable file"}, status=400)
+            try:
+                out = await asyncio.to_thread(fn, p, Path(s.meta["dir"]).resolve())
+            except ValueError as e:
+                return web.json_response({"ok": False, "error": str(e)})
+            return web.json_response({"ok": True, "kind": kind, "pngs": [str(Path(x).resolve()) for x in out.get("pngs") or []]})
+
+        @r.get("/sessions/{sid}/apps")
+        async def file_apps(req):
+            s = sess(req)
+            p = s.project_path(req.query.get("path") or "")
+            if p is None:
+                return web.json_response({"error": "path not in project"}, status=400)
+            return web.json_response(await asyncio.to_thread(apps.list_apps, p))
 
         @r.post("/sessions/{sid}/prompt")
         async def prompt(req):
@@ -821,7 +1167,8 @@ class Daemon:
                     while chunk := await part.read_chunk(1 << 16):
                         size += len(chunk)
                         total += len(chunk)
-                        if size > ATTACH_MAX_FILE or total > ATTACH_MAX_REQ:
+                        if size > (ATTACH_MAX_ZIP if dest.suffix.lower() == ".zip" else ATTACH_MAX_FILE) \
+                                or total > ATTACH_MAX_REQ:
                             too_big = True
                             break
                         f.write(chunk)
@@ -829,13 +1176,15 @@ class Daemon:
                 if too_big:
                     for w in written:
                         w.unlink(missing_ok=True)
-                    cap = "50 MB per file" if size > ATTACH_MAX_FILE else "200 MB per upload"
+                    cap = ("200 MB for a zip" if dest.suffix.lower() == ".zip" else "50 MB per file") \
+                        if total <= ATTACH_MAX_REQ else "200 MB per upload"
                     return web.json_response({"error": f"{part.filename} is too large ({cap})"}, status=413)
                 out.append((dest, size))
             res = []
             for dest, size in out:
                 item = {"name": dest.name, "path": str(dest.relative_to(root)), "size": size, "type": attach_type(dest.name)}
-                item.update(await asyncio.to_thread(make_sidecar, dest, root))
+                item.update(await asyncio.to_thread(prepare_upload, dest, root))
+                item["type"] = attach_type(item["name"])
                 res.append(item)
             return web.json_response(res)
 
@@ -1000,21 +1349,34 @@ class Daemon:
 
         @r.post("/loops")
         async def loop_new(req):
+            from .loop import LIVE, MAX_MINUTES, MIN_MINUTES
             b = await req.json()
             try:
-                hours = float(b.get("hours", 1))
-                if not b.get("dir") or not b.get("goal") or not (0.1 <= hours <= 12):
-                    raise ValueError("need dir, goal and hours in 0.1-12")
+                minutes = float(b["minutes"]) if b.get("minutes") is not None else float(b.get("hours", 1)) * 60
+                if not b.get("dir") or not str(b.get("goal") or "").strip():
+                    raise ValueError("need dir and goal")
+                if not (MIN_MINUTES <= minutes <= MAX_MINUTES):
+                    raise ValueError(f"give it between {MIN_MINUTES} minutes and {MAX_MINUTES // 60} hours")
+                if b.get("mode") not in (None, "auto", "build", "improve"):
+                    raise ValueError("mode must be auto, build or improve")
+                if b.get("effort") and b["effort"] not in EFFORTS:
+                    raise ValueError(f"effort must be one of {', '.join(EFFORTS)}")
                 d = os.path.realpath(os.path.expanduser(b["dir"]))
                 if not os.path.isdir(d):
                     raise ValueError("dir does not exist")
             except (ValueError, TypeError) as e:
                 return web.json_response({"error": str(e)}, status=400)
-            busy = [l for l in self.loops.values() if l.root == d and l.state["status"] in ("setup", "running", "paused")]
+            busy = [l for l in self.loops.values() if l.root == d and l.state["status"] in LIVE]
             if busy:
-                return web.json_response({"error": f"loop {busy[0].id} already active here"}, status=409)
-            lp = self.make_loop(d, goal=b["goal"], hours=hours, kind=mcp_http.kind_of(b.get("kind") or "build"),
-                                check=b.get("check"), main=b.get("main"))
+                return web.json_response({"error": "a loop is already running in this folder", "id": busy[0].id}, status=409)
+            lp = self.make_loop(d, goal=b["goal"].strip(), minutes=minutes, kind=mcp_http.kind_of(b.get("kind") or "build"),
+                                check=b.get("check"), main=b.get("main"), mode=b.get("mode") or "auto",
+                                model=b.get("model"), effort=b.get("effort"))
+            atts = [a for a in b.get("attachments") or [] if isinstance(a, str) and (Path(d) / a).is_file()
+                    and (Path(d) / a).resolve().is_relative_to(d)]
+            if atts:
+                lp.state["attached"] = "[Attached files]\n" + "\n".join(describe_attachment(a, Path(d)) for a in atts)
+                lp.save()
             self.start_loop(lp)
             return web.json_response({"id": lp.id}, status=201)
 
@@ -1037,7 +1399,39 @@ class Daemon:
         async def loop_stop(req):
             lp = the_loop(req)
             lp.stop()
+            t = self.loop_tasks.get(lp.id)
+            if t and not t.done():
+                await asyncio.wait({t}, timeout=5)  # usually done well within this, so the reply says "stopped"
             return web.json_response({"stopping": True, "status": lp.state["status"]})
+
+        @r.post("/loops/{lid}/resume")
+        async def loop_resume(req):
+            """Carry on a loop that isn't running, with the time it had left or with {"minutes": n} more."""
+            from .loop import LIVE, MAX_MINUTES, MIN_MINUTES
+            lp = the_loop(req)
+            try:
+                b = await req.json() if req.can_read_body else {}
+                minutes = float(b["minutes"]) if b.get("minutes") is not None else None
+                if minutes is not None and not (MIN_MINUTES <= minutes <= MAX_MINUTES):
+                    raise ValueError
+            except (ValueError, TypeError, AttributeError):
+                return web.json_response({"error": f"minutes must be between {MIN_MINUTES} and {MAX_MINUTES}"}, status=400)
+            if "phase" not in lp.state:
+                return web.json_response({"error": "this loop is from an older version; start a new one in the same folder"}, status=409)
+            if any(l.root == lp.root and l.state["status"] in LIVE for l in self.loops.values()):
+                return web.json_response({"error": "a loop is already running in this folder"}, status=409)
+            lp.prolong(minutes)
+            self.start_loop(lp)
+            return web.json_response(lp.summary())
+
+        @r.get("/loops/{lid}/shots/{name}")
+        async def loop_shot(req):
+            folder = (the_loop(req).folder / "shots").resolve()
+            p = (folder / req.match_info["name"]).resolve()
+            if p.parent != folder or not p.is_file():
+                raise web.HTTPNotFound(text="no such picture")
+            return web.Response(body=p.read_bytes(), content_type="image/png" if p.suffix == ".png" else "image/jpeg",
+                                headers={"Cache-Control": "no-store"})
 
         @r.get("/health")
         async def health(req):
@@ -1101,7 +1495,7 @@ class Daemon:
     def _all_idle(self) -> bool:
         if any(getattr(s, "busy", False) for s in self.sessions.values()):
             return False
-        return not any(l.state.get("status") in ("setup", "running") for l in getattr(self, "loops", {}).values())
+        return not any(l.state.get("status") in ("running", "stopping") for l in getattr(self, "loops", {}).values())
 
     async def _standby_after(self, delay: float, tries: int = 180) -> None:
         await asyncio.sleep(delay)
@@ -1137,7 +1531,9 @@ class Daemon:
                 async with c.get(up + "/models") as r:
                     out["reachable"] = r.status < 500
                     if r.status == 200:
-                        out["models"] = [m.get("id") for m in (await r.json()).get("data", [])][:10]
+                        data = (await r.json()).get("data", [])[:10]
+                        out["models"] = [m.get("id") for m in data]
+                        out["efforts"] = {m.get("id"): (m.get("reasoning") or {}) for m in data}
         except Exception:
             out["reachable"] = False
         return out
@@ -1162,6 +1558,11 @@ class Daemon:
                 except Exception:
                     log.exception("interrupt notice failed")
         await self.close_streams()
+        loops = [t for t in self.loop_tasks.values() if not t.done()]
+        for t in loops:
+            t.cancel()  # each saves itself as interrupted, with the time it had left
+        if loops:
+            await asyncio.wait(loops, timeout=15)
         workers = [s.worker for s in self.sessions.values() if getattr(s, "worker", None) and not s.worker.done()]
         for w in workers:
             w.cancel()
@@ -1181,6 +1582,7 @@ def main() -> None:
     d.load()
     try:
         skills.ensure_builtins(available=d.tools)
+        skills.ensure_adapted()
     except Exception:
         logging.exception("builtin skill install failed")
     pidf = DATA / "lumad.pid"

@@ -46,10 +46,15 @@ EMAIL_TOOLS = ["email_draft"]
 WEB_TOOLS = ["web_search", "fetch_page"]
 MAKE_TOOLS = ["study_build", "app_check"]
 VISION_TOOLS = ["visual_review"]
-MCP_BY_KIND = {"write": _BASE_MCP + DECK_TOOLS + DOC_TOOLS + EMAIL_TOOLS + WEB_TOOLS + MAKE_TOOLS + VISION_TOOLS,
-               "build": _BASE_MCP + WEB_TOOLS + MAKE_TOOLS + VISION_TOOLS, "research": _BASE_MCP + WEB_TOOLS}
+IMAGE_TOOLS = ["ocr_images", "ingest_photos"]
+MCP_BY_KIND = {"write": _BASE_MCP + DECK_TOOLS + DOC_TOOLS + EMAIL_TOOLS + WEB_TOOLS + MAKE_TOOLS + VISION_TOOLS + IMAGE_TOOLS,
+               "build": _BASE_MCP + WEB_TOOLS + MAKE_TOOLS + VISION_TOOLS + IMAGE_TOOLS, "research": _BASE_MCP + WEB_TOOLS}
 MCP_TOOLS = list(dict.fromkeys(t for k in KINDS for t in MCP_BY_KIND[k]))  # union, for skills.py
 HINTS = {
+    "ocr_images": "OCR project images or folders of images (HEIC converted to JPEG); writes <image>.txt next to each "
+                  "and returns [{image, text_file, lines}]. OCR runs outside the sandbox; don't write your own OCR.",
+    "ingest_photos": "turn textbook photos (files, folders, zips in the project) into ingest/pages.md and "
+                     "ingest/anchors.json with the learning-material skill's ingest script, run outside the sandbox.",
     "visual_review": "look at a .pptx, .docx, .html or .png as images and get up to 8 ranked visual issues "
                      "(slide/page, problem -> fix, severity) plus an Overall x/5 score. Fix high-severity issues.",
     "web_search": "search the web; returns title, url, snippet and date for each result. Use fetch_page to read one.",
@@ -59,7 +64,8 @@ HINTS = {
                    "from a JSON study spec in the project.",
     "app_check": "open a project .html page in headless Chrome offline; reports console errors, page errors, "
                  "failed requests, runs optional actions (click, fill, press, reload, wait_ms, expect_text, eval) "
-                 "and saves a screenshot.",
+                 "and saves a screenshot. For a game or canvas app, play: 20 starts and steers it for 20 seconds and "
+                 "reports crashes, a frozen screen, window fill and frame rate.",
     "read_file": "read a file (absolute path); read before you edit.",
     "write_file": "create or overwrite a whole file (absolute path).",
     "edit": "replace an exact old_string with new_string in a file; copy old_string exactly.",
@@ -174,7 +180,8 @@ TOOL_DEFS = [
      "inputSchema": {"type": "object", "required": ["path"], "properties": {
          "path": {"type": "string", "description": ".html file inside the project"},
          "actions": {"type": "array", "items": {"type": "object"},
-                     "description": "e.g. [{\"fill\": \"#name\", \"text\": \"Ada\"}, {\"click\": \"button\"}, {\"expect_text\": \"Hi\"}]"}}}},
+                     "description": "e.g. [{\"fill\": \"#name\", \"text\": \"Ada\"}, {\"click\": \"button\"}, {\"expect_text\": \"Hi\"}]"},
+         "play": {"type": "integer", "description": "seconds to play it for (3 to 40); used instead of actions"}}}},
 ] + [{"name": n, "description": HINTS[n], "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}}
      for n in ("doc_check", "doc_render", "doc_import", "deck_import")] + [
     {"name": "doc_revise", "description": HINTS["doc_revise"],
@@ -183,6 +190,13 @@ TOOL_DEFS = [
          "author": {"type": "string"},
          "changes": {"type": "array", "items": {"type": "object", "required": ["find", "replace"], "properties": {
              "find": {"type": "string"}, "replace": {"type": "string"}, "comment": {"type": "string"}}}}}}},
+    {"name": "ocr_images", "description": HINTS["ocr_images"],
+     "inputSchema": {"type": "object", "required": ["paths"], "properties": {
+         "paths": {"type": "array", "items": {"type": "string"}, "description": "project-relative files or folders"}}}},
+    {"name": "ingest_photos", "description": HINTS["ingest_photos"],
+     "inputSchema": {"type": "object", "required": ["paths"], "properties": {
+         "paths": {"type": "array", "items": {"type": "string"}, "description": "project-relative photos, folders or zips"},
+         "out": {"type": "string", "description": "output folder in the project, default ingest"}}}},
     {"name": "visual_review", "description": HINTS["visual_review"],
      "inputSchema": {"type": "object", "required": ["path"], "properties": {
          "path": {"type": "string"}, "focus": {"type": "string"}}}},
@@ -190,8 +204,91 @@ TOOL_DEFS = [
 
 
 def tool_defs(kind: str) -> list[dict]:
-    names = MCP_BY_KIND[kind]
+    names = [n for n in MCP_BY_KIND[kind] if n != "ingest_photos" or lm_ingest_script()]
     return [d for d in TOOL_DEFS if d["name"] in names]
+
+
+def lm_ingest_script() -> Path | None:
+    """The learning-material skill's ingest.py: installed copy, adapted copy, then the original."""
+    from . import config
+    for base in (config.DATA / "skills", config.DATA / "skills-adapted", Path.home() / ".claude" / "skills"):
+        s = base / "learning-material" / "scripts" / "ingest.py"
+        if s.is_file():
+            return s
+    return None
+
+
+def _inside(root, rel) -> Path:
+    if not isinstance(rel, str) or not rel.strip():
+        raise ValueError("each path must be a non-empty string")
+    base = Path(root).resolve()
+    p = (base / rel).resolve()
+    if p != base and not p.is_relative_to(base):
+        raise ValueError(f"{rel} is outside the project")
+    if not p.exists():
+        raise ValueError(f"{rel} does not exist")
+    return p
+
+
+def _paths(args) -> list:
+    ps = args.get("paths")
+    if isinstance(ps, str):
+        ps = [ps]
+    if not isinstance(ps, list) or not ps:
+        raise ValueError("paths must be a list of project paths")
+    return ps
+
+
+OCR_EXT = {".png", ".jpg", ".jpeg", ".heic", ".heif", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
+
+
+def ocr_images(root, paths) -> dict:
+    from . import ocr
+    from .daemon import heic_to_jpeg
+    imgs = []
+    for rel in paths:
+        p = _inside(root, rel)
+        imgs += sorted(x for x in p.rglob("*") if x.is_file() and x.suffix.lower() in OCR_EXT) if p.is_dir() else [p]
+    imgs = [heic_to_jpeg(x) if x.suffix.lower() in (".heic", ".heif") else x for x in imgs]
+    done = ocr.add_sidecars(imgs)
+    rows = []
+    for img in done:
+        t = img.with_name(img.name + ".txt")
+        rows.append({"image": str(img.relative_to(Path(root).resolve())), "text_file": str(t.relative_to(Path(root).resolve())),
+                     "lines": len(t.read_text().splitlines())})
+    return {"results": rows, "hint": "OCR runs outside the sandbox; don't write your own OCR"}
+
+
+def ingest_photos(root, paths, out="ingest", timeout=900) -> dict:
+    import subprocess
+    script = lm_ingest_script()
+    if not script:
+        raise ValueError("the learning-material skill is not installed")
+    ins = [str(_inside(root, rel)) for rel in paths]
+    base = Path(root).resolve()
+    o = (base / (out or "ingest")).resolve()
+    if o == base or not o.is_relative_to(base):
+        raise ValueError(f"{out} is outside the project")
+    try:
+        r = subprocess.run(["python3", str(script), *ins, "--out", str(o)], capture_output=True, text=True,
+                           timeout=timeout, cwd=str(base))
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"ingest timed out after {timeout} s")
+    md = o / "pages.md"
+    if r.returncode or not md.is_file():
+        return {"error": f"ingest failed (exit {r.returncode})", "stderr": "\n".join(r.stderr.splitlines()[-20:])}
+    text = md.read_text()
+    pages = len(re.findall(r"(?m)^#+ .*page", text, re.I)) or len(list(o.rglob("*.txt"))) or 1
+    return {"pages": pages, "pages_md": str(md.relative_to(base)), "anchors": str((o / "anchors.json").relative_to(base))}
+
+
+async def _image(sess, name: str, args: dict) -> str:
+    root = sess.meta["dir"]
+    if name == "ocr_images":
+        r = await asyncio.to_thread(ocr_images, root, _paths(args))
+    else:
+        r = await asyncio.to_thread(ingest_photos, root, _paths(args), args.get("out") or "ingest")
+    return json.dumps(r, separators=(",", ":"))
 
 
 def _kind(sess) -> str:
@@ -362,15 +459,18 @@ async def _make(sess, name: str, args: dict) -> str:
         from . import appcheck
         path = s("path")
         try:
-            r = await asyncio.wait_for(asyncio.to_thread(appcheck.check, path, root, args.get("actions")),
-                                       appcheck.TOTAL_S + 15)
+            secs = args.get("play")
+            job = (asyncio.to_thread(appcheck.play, path, root, float(secs)) if secs
+                   else asyncio.to_thread(appcheck.check, path, root, args.get("actions")))
+            r = await asyncio.wait_for(job, appcheck.TOTAL_S + 30)
         except asyncio.TimeoutError:
             raise ValueError("app_check timed out")
         except ValueError:
             raise
         except Exception as e:
             raise ValueError(f"app_check failed: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
-        await sess.emit("artifact", {"path": r["screenshot"], "kind": "png", "source": path})
+        if r.get("screenshot"):
+            await sess.emit("artifact", {"path": r["screenshot"], "kind": "png", "source": path})
     return json.dumps(r, separators=(",", ":"))
 
 
@@ -438,6 +538,8 @@ async def handle(sess, msg: dict) -> dict | None:
                 text = await _email(sess, args)
             elif name in MCP_BY_KIND[_kind(sess)] and name in WEB_TOOLS:
                 text = await _web(sess, name, args)
+            elif name in MCP_BY_KIND[_kind(sess)] and name in IMAGE_TOOLS:
+                text = await _image(sess, name, args)
             elif name in MCP_BY_KIND[_kind(sess)] and name in MAKE_TOOLS:
                 text = await _make(sess, name, args)
             elif name in MCP_BY_KIND[_kind(sess)] and name in VISION_TOOLS:

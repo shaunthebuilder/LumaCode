@@ -79,17 +79,15 @@
               <div id="h-kind-menu" class="pop" role="menu" aria-label="Kind of task" hidden></div>
             </div>
             <button id="h-attach" class="icon-btn" type="button" aria-label="Attach files" title="Attach files"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 01-7-7L14 4.5a3.5 3.5 0 015 5L10.5 18a2 2 0 01-3-3L15 7.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+            <div class="h-model pop-anchor">
+              <button id="h-model-btn" class="pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="h-model-menu"><span id="h-model-label" class="pill-label">Model</span><svg class="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+              <div id="h-model-menu" class="pop" role="menu" aria-label="Model and effort" hidden></div>
+            </div>
             <span class="spacer"></span>
-            <button id="h-loop" class="pill loop-toggle" type="button" aria-pressed="false" aria-controls="h-loopf" title="Let LumaCode keep improving this for hours, keeping only what gets better">&#8635; Loop</button>
+            <button id="h-loop" class="pill loop-toggle" type="button" aria-pressed="false" aria-controls="h-loopf" title="Plan it, build it, then keep improving it for as long as you say"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.6M13 2.5v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> Loop</button>
             <button id="h-start" class="send-btn" type="submit" aria-label="Start (Cmd+Enter)" title="Start (Cmd+Enter)"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           </div>
-          <div id="h-loopf" class="loop-fields" hidden>
-            <label for="h-hours">Hours</label>
-            <input id="h-hours" class="loop-hours" type="number" min="0.5" max="12" step="0.5" value="1">
-            <span class="loop-quick" role="group" aria-label="Quick hours"><button type="button" class="chip-btn" data-hours="1">1h</button><button type="button" class="chip-btn" data-hours="4">4h</button><button type="button" class="chip-btn" data-hours="8">8h</button></span>
-            <label for="h-check">How to check it <span class="muted">(optional)</span></label>
-            <input id="h-check" class="loop-check" type="text" placeholder="e.g. npm test, or index.html" autocomplete="off" spellcheck="false">
-          </div>
+          <div id="h-loopf" class="loop-fields" role="group" aria-label="Loop settings" hidden></div>
           <p id="h-error" class="error-text" role="alert" hidden></p>
         </form>
         <p class="home-hint muted"><kbd>&#8984;&#9166;</kbd> to start &middot; <kbd>/</kbd> or <kbd>@</kbd> for skills &middot; drop or paste files to attach</p>
@@ -103,15 +101,13 @@
       <button id="attach-btn" class="btn icon" type="button" aria-label="Attach files" title="Attach files">&#128206;</button>
       <label for="input" class="sr-only">Message</label>
       <textarea id="input" rows="1" placeholder="Message LumaCode (Enter sends, Shift+Enter for a new line)" disabled></textarea>
-      <button id="c-loop" class="btn loop-toggle" type="button" aria-pressed="false" aria-controls="c-loopf" title="Let LumaCode keep improving this for hours, keeping only what gets better">&#8635; Loop</button>
+      <div class="c-model pop-anchor">
+        <button id="c-model-btn" class="pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="c-model-menu"><span id="c-model-label" class="pill-label">Model</span><svg class="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+        <div id="c-model-menu" class="pop up" role="menu" aria-label="Model and effort" hidden></div>
+      </div>
+      <button id="c-loop" class="btn loop-toggle" type="button" aria-pressed="false" aria-controls="c-loopf" title="Plan it, build it, then keep improving it for as long as you say"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13 8a5 5 0 11-1.5-3.6M13 2.5v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg> Loop</button>
       <button id="send" class="btn primary" type="submit" disabled>Send</button>
-      <div id="c-loopf" class="loop-fields" hidden>
-            <label for="c-hours">Hours</label>
-            <input id="c-hours" class="loop-hours" type="number" min="0.5" max="12" step="0.5" value="1">
-            <span class="loop-quick" role="group" aria-label="Quick hours"><button type="button" class="chip-btn" data-hours="1">1h</button><button type="button" class="chip-btn" data-hours="4">4h</button><button type="button" class="chip-btn" data-hours="8">8h</button></span>
-            <label for="c-check">How to check it <span class="muted">(optional)</span></label>
-            <input id="c-check" class="loop-check" type="text" placeholder="e.g. npm test, or index.html" autocomplete="off" spellcheck="false">
-          </div>
+      <div id="c-loopf" class="loop-fields" role="group" aria-label="Loop settings" hidden></div>
       <div id="c-meta" class="c-meta muted"><span id="c-kind"></span><span id="c-gauge"></span><span class="c-hint">Enter sends, Shift+Enter for a new line</span></div>
     </form>
     <div id="drop-overlay" class="drop-overlay" hidden aria-hidden="true">Drop files to attach</div>
@@ -124,7 +120,7 @@
     <label for="pv-list" class="sr-only">Artifacts</label>
     <select id="pv-list" class="pv-list" aria-label="Artifacts"></select>
     <div class="pv-bar">
-      <span id="pv-name" class="pv-name mono"></span>
+      <span id="pv-name" class="pv-name mono" tabindex="0" aria-haspopup="menu"></span>
       <button id="pv-reload" class="btn icon" type="button" aria-label="Reload page" hidden>&#8635;</button>
       <button id="pv-open" class="btn" type="button">Open</button>
       <button id="pv-reveal" class="btn" type="button">Reveal in Finder</button>

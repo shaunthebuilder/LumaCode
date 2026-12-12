@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #05060f; }
+canvas { display: block; width: 100vw; height: 100vh; touch-action: none; user-select: none; -webkit-user-select: none; }
+</style>
+</head>
+<body>
+<canvas id="game" role="img" aria-label="Game"></canvas>
+<script>
+/* ===== KIT: window, loop, input, screens, drawing, effects, sound, music. Tested; call it, don't rewrite it.
+   It takes five global names: K, ctx, W, H, U. Everything else is K.something. ===== */
+var ctx = document.getElementById("game").getContext("2d"), W = 0, H = 0, U = 1;
+var K = { mode: "title", time: 0, slow: 1, intensity: 0.3, keys: {}, pointer: { x: 0, y: 0, down: false, used: false }, best: 0 };
+(() => {
+  const cv = ctx.canvas, TAU = Math.PI * 2, calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let dpr = 1, game = {}, last = 0, overAt = 0, result = null;
+  K.TAU = TAU;
+  K.rand = (a = 1, b) => b === undefined ? Math.random() * a : a + Math.random() * (b - a);
+  K.pick = (a) => a[Math.floor(Math.random() * a.length)];
+  K.clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  K.lerp = (a, b, t) => a + (b - a) * t;
+  K.dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  K.hit = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < (a.r || 0) + (b.r || 0);
+  const rgb = (c) => { c = c.replace("#", ""); if (c.length === 3) c = [...c].map((x) => x + x).join(""); return [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16)); };
+  K.rgba = (c, a) => `rgba(${rgb(c).join(",")},${a})`;
+  K.mix = (a, b, t) => { const x = rgb(a), y = rgb(b); return "#" + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, "0")).join(""); };
+
+  // ---- window
+  function fit() {
+    const ow = W, oh = H;
+    dpr = Math.min(devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight; U = Math.min(W, H) / 900;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    if (ow && game.resize) game.resize(W / ow, H / oh);
+  }
+  addEventListener("resize", fit); fit();
+
+  // ---- input
+  const go = () => { K.unlockSound(); if (K.mode === "title" || (K.mode === "over" && K.time - overAt > 0.6)) begin(); else if (K.mode === "pause") K.mode = "play"; };
+  addEventListener("keydown", (e) => {
+    const k = e.key.toLowerCase(); if (e.repeat) { if (k.startsWith("arrow") || k === " ") e.preventDefault(); return; }
+    K.keys[k] = true;
+    if (k === " " || k === "enter") { e.preventDefault(); go(); }
+    else if (k.startsWith("arrow")) e.preventDefault();
+    if (/^(arrow|[wasd]$)/.test(k)) K.pointer.used = false;
+    if (k === "p" || k === "escape") K.mode = K.mode === "play" ? "pause" : K.mode === "pause" ? "play" : K.mode;
+    if (k === "m") K.mute();
+    if (K.mode === "play" && game.key) game.key(k);
+  });
+  addEventListener("keyup", (e) => { K.keys[e.key.toLowerCase()] = false; });
+  addEventListener("blur", () => { K.keys = {}; });
+  document.addEventListener("visibilitychange", () => { if (document.hidden && K.mode === "play") K.mode = "pause"; });
+  const at = (e) => { K.pointer.x = e.clientX; K.pointer.y = e.clientY; K.pointer.used = true; };
+  cv.addEventListener("pointermove", at);
+  cv.addEventListener("pointerdown", (e) => { at(e); K.pointer.down = true; const was = K.mode; go(); if (was === "play" && game.tap) game.tap(e.clientX, e.clientY); });
+  addEventListener("pointerup", () => { K.pointer.down = false; });
+  // Move o with the mouse, a finger, arrows or WASD, inside the window. Sets o.vx, o.vy and o.tilt (-1 to 1).
+  K.steer = (o, dt, { speed = 900, pad = 30, top = 0, axis = "xy" } = {}) => {
+    const k = K.keys, s = speed * U, kx = (k.arrowright || k.d ? 1 : 0) - (k.arrowleft || k.a ? 1 : 0), ky = (k.arrowdown || k.s ? 1 : 0) - (k.arrowup || k.w ? 1 : 0);
+    let tx = 0, ty = 0;
+    if (kx || ky) { const n = Math.hypot(kx, ky); tx = kx / n * s * 0.75; ty = ky / n * s * 0.75; }
+    else if (K.pointer.used) { const dx = K.pointer.x - o.x, dy = K.pointer.y - o.y, d = Math.hypot(dx, dy), v = Math.min(s * 1.6, d * 14); if (d > 1) { tx = dx / d * v; ty = dy / d * v; } }
+    const e = 1 - Math.exp(-dt * 22);
+    o.vx = K.lerp(o.vx || 0, axis.includes("x") ? tx : 0, e); o.vy = K.lerp(o.vy || 0, axis.includes("y") ? ty : 0, e);
+    o.x = K.clamp(o.x + o.vx * dt, pad * U, W - pad * U); o.y = K.clamp(o.y + o.vy * dt, top + pad * U, H - pad * U);
+    o.tilt = K.lerp(o.tilt || 0, K.clamp(o.vx / s, -1, 1), 1 - Math.exp(-dt * 10));
+  };
+
+  // ---- pictures, drawn once and stamped
+  const glows = new Map();
+  function glowOf(c) {
+    if (!glows.has(c)) {
+      const g = document.createElement("canvas"); g.width = g.height = 128; const x = g.getContext("2d"), r = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+      r.addColorStop(0, K.rgba(c, 1)); r.addColorStop(0.25, K.rgba(c, 0.45)); r.addColorStop(0.6, K.rgba(c, 0.1)); r.addColorStop(1, K.rgba(c, 0));
+      x.fillStyle = r; x.fillRect(0, 0, 128, 128); glows.set(c, g);
+    }
+    return glows.get(c);
+  }
+  K.glow = (x, y, r, color = "#ffffff", alpha = 1) => {
+    if (alpha <= 0 || r <= 0) return; const a = ctx.globalAlpha, o = ctx.globalCompositeOperation;
+    ctx.globalAlpha = a * Math.min(1, alpha); ctx.globalCompositeOperation = "lighter"; ctx.drawImage(glowOf(color), x - r, y - r, r * 2, r * 2);
+    ctx.globalAlpha = a; ctx.globalCompositeOperation = o;
+  };
+  // K.sprite(120, 120, g => {...}): draw around 0,0 in a 120 by 120 box; units are pixels at a 900-high window.
+  K.sprite = (w, h, paint, { glow = null } = {}) => {
+    const q = 2.5, pad = glow ? 24 : 4, c = document.createElement("canvas"); c.width = Math.ceil((w + pad * 2) * q); c.height = Math.ceil((h + pad * 2) * q);
+    const g = c.getContext("2d"); g.translate(c.width / 2, c.height / 2); g.scale(q, q); g.lineJoin = "round"; g.lineCap = "round";
+    if (glow) { const t = document.createElement("canvas"); t.width = c.width; t.height = c.height; const tg = t.getContext("2d"); tg.translate(c.width / 2, c.height / 2); tg.scale(q, q); tg.lineJoin = "round"; tg.lineCap = "round"; paint(tg);
+      g.save(); g.shadowColor = glow; g.shadowBlur = 16 * q; g.drawImage(t, -c.width / 2 / q, -c.height / 2 / q, c.width / q, c.height / q); g.restore(); }
+    paint(g);
+    return { c, w: c.width / q, h: c.height / q, white: null };
+  };
+  K.stamp = (s, x, y, { angle = 0, scale = 1, alpha = 1, flash = 0, sx = 1, sy = 1 } = {}) => {
+    ctx.save(); ctx.translate(x, y); if (angle) ctx.rotate(angle); ctx.scale(scale * U * sx, scale * U * sy); ctx.globalAlpha *= alpha;
+    ctx.drawImage(s.c, -s.w / 2, -s.h / 2, s.w, s.h);
+    if (flash > 0) {
+      if (!s.white) { const w = document.createElement("canvas"); w.width = s.c.width; w.height = s.c.height; const g = w.getContext("2d"); g.drawImage(s.c, 0, 0); g.globalCompositeOperation = "source-in"; g.fillStyle = "#fff"; g.fillRect(0, 0, w.width, w.height); s.white = w; }
+      ctx.globalAlpha *= Math.min(1, flash); ctx.drawImage(s.white, -s.w / 2, -s.h / 2, s.w, s.h);
+    }
+    ctx.restore();
+  };
+  // A shaded, mirrored body from the points of its right half, top to bottom: K.hull(g, [[0,-30],[10,0],[26,18],[0,12]], "#7fd8ff")
+  K.hull = (g, pts, color, { dark = K.mix(color, "#05060f", 0.72), mirror = true } = {}) => {
+    const all = mirror ? [...pts, ...[...pts].reverse().map(([x, y]) => [-x, y])] : pts, ys = all.map((p) => p[1]), y0 = Math.min(...ys), y1 = Math.max(...ys), xm = Math.max(...all.map((p) => Math.abs(p[0])));
+    const path = () => { g.beginPath(); all.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); };
+    let f = g.createLinearGradient(0, y0, 0, y1); f.addColorStop(0, K.mix(color, "#ffffff", 0.35)); f.addColorStop(0.45, color); f.addColorStop(1, dark); path(); g.fillStyle = f; g.fill();
+    g.save(); path(); g.clip(); f = g.createLinearGradient(-xm, 0, xm, 0); f.addColorStop(0, "rgba(255,255,255,.28)"); f.addColorStop(0.5, "rgba(255,255,255,0)"); f.addColorStop(1, "rgba(0,0,0,.38)"); g.fillStyle = f; g.fillRect(-xm, y0, xm * 2, y1 - y0); g.restore();
+    path(); g.lineWidth = 1.6; g.strokeStyle = K.mix(color, "#ffffff", 0.55); g.stroke();
+  };
+  K.eye = (g, x, y, r, color = "#ffffff") => { const f = g.createRadialGradient(x, y, 0, x, y, r); f.addColorStop(0, "#fff"); f.addColorStop(0.4, color); f.addColorStop(1, K.rgba(color, 0)); g.fillStyle = f; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill(); };
+  // Ready silhouettes. K.body("crab", "#ff5d5d", 60) gives a sprite 60 wide. Pass your own points to make more.
+  K.shapes = {
+    fighter: [[0, -50], [7, -22], [11, 2], [44, 26], [46, 38], [14, 30], [9, 42], [0, 36]], dart: [[0, 48], [8, 10], [30, -30], [12, -22], [0, -40]],
+    saucer: [[0, -20], [16, -18], [24, -6], [50, 4], [30, 18], [0, 22]], crab: [[0, -22], [20, -30], [46, -14], [50, 22], [36, 4], [28, 14], [32, 36], [14, 18], [0, 26]],
+    beetle: [[0, -44], [18, -36], [34, -10], [34, 18], [20, 40], [0, 46]], moth: [[0, -30], [8, -14], [48, -38], [42, 4], [20, 12], [30, 36], [6, 22], [0, 38]],
+    tank: [[0, -38], [30, -38], [46, -20], [46, 22], [28, 40], [10, 40], [8, 48], [0, 48]], spike: [[0, 50], [9, 14], [40, 8], [13, -6], [22, -42], [0, -16]],
+    orb: [[0, -40], [22, -34], [36, -18], [40, 0], [36, 18], [22, 34], [0, 40]], gem: [[0, -46], [30, -14], [22, 26], [0, 46]],
+    boss: [[0, -30], [14, -44], [26, -24], [60, -34], [86, 2], [78, 40], [62, 18], [44, 22], [40, 48], [24, 30], [12, 52], [0, 40]],
+  };
+  K.body = (shape, color, size = 60, { eye = "#ffffff", core = true } = {}) => {
+    const pts = Array.isArray(shape) ? shape : K.shapes[shape] || K.shapes.orb, w = Math.max(...pts.map((p) => Math.abs(p[0]))) * 2, f = size / w, p = pts.map(([x, y]) => [x * f, y * f]), h = (Math.max(...p.map((q) => q[1])) - Math.min(...p.map((q) => q[1])));
+    return K.sprite(size * 1.15, Math.max(h, size) * 1.15, (g) => {
+      K.hull(g, p, color); K.hull(g, p.map(([x, y]) => [x * 0.48, y * 0.55]), K.mix(color, "#0a0c1c", 0.45));
+      if (core) K.eye(g, 0, 0, size * 0.17, eye);
+    }, { glow: color });
+  };
+  K.bolt = (x, y, { len = 26, width = 5, color = "#7fd8ff", angle = 0 } = {}) => {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(angle); ctx.globalCompositeOperation = "lighter"; const l = len * U, w = width * U;
+    ctx.drawImage(glowOf(color), -w * 3, -l * 1.1, w * 6, l * 2.2); ctx.fillStyle = color; ctx.beginPath(); ctx.roundRect(-w / 2, -l / 2, w, l, w / 2); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.roundRect(-w / 4, -l / 2.4, w / 2, l / 1.2, w / 4); ctx.fill(); ctx.restore();
+  };
+  K.beam = (x1, y1, x2, y2, width = 14, color = "#b48bff") => {
+    ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.lineCap = "round";
+    for (const [w, a, c] of [[4, 0.12, color], [2.2, 0.25, color], [1, 0.8, color], [0.4, 1, "#ffffff"]]) { ctx.lineWidth = width * U * w * (0.92 + Math.random() * 0.16); ctx.strokeStyle = K.rgba(c, a); ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
+    ctx.restore();
+  };
+
+  // ---- background: "space" (clouds, three star layers), "grid" (neon floor lines) or "soft" (gradient, dust)
+  let back = null;
+  K.backdrop = ({ kind = "space", colors = ["#2b3f9e", "#7a2a8c", "#11706e"], base = "#05060f", speed = 60 } = {}) => {
+    const c = document.createElement("canvas"); c.width = 512; c.height = 1024; const g = c.getContext("2d"); g.globalCompositeOperation = "lighter";
+    for (let i = 0; i < 70; i++) { const col = colors[i % colors.length], band = (i % colors.length + 0.5) / colors.length, x = K.lerp(Math.random(), band, 0.45) * 512, y = Math.random() * 1024, r = 50 + Math.random() * 130;
+      for (const o of [-1024, 0, 1024]) { g.globalAlpha = 0.14 + Math.random() * 0.12; g.drawImage(glowOf(col), x - r, y + o - r * 0.8, r * 2, r * 1.6); } }
+    back = { kind, colors, base, speed, c, y: 0, dots: Array.from({ length: 260 }, (_, i) => ({ x: Math.random(), y: Math.random(), z: i % 10 === 0 ? 1 : i % 3 === 0 ? 0.5 : 0.2, p: Math.random() * TAU, c: K.mix("#ffffff", K.pick(colors), 0.35) })) };
+  };
+  function drawBack(dt) {
+    if (!back) { ctx.fillStyle = "#05060f"; ctx.fillRect(0, 0, W, H); return; }
+    const b = back, v = b.speed * U * (1 + K.intensity); b.y = (b.y + v * 0.25 * dt) % (H * 2);
+    const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, b.base); g.addColorStop(1, K.mix(b.base, b.colors[0], 0.22)); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = 0.9; for (const o of [-H * 2, 0]) ctx.drawImage(b.c, 0, b.y + o, W, H * 2 + 1); ctx.globalAlpha = 1;
+    if (b.kind === "grid") {
+      const hz = H * 0.45; ctx.strokeStyle = K.rgba(b.colors[0], 0.55); ctx.lineWidth = 1.5; ctx.beginPath();
+      for (let i = -14; i <= 14; i++) { ctx.moveTo(W / 2 + i * W * 0.03, hz); ctx.lineTo(W / 2 + i * W * 0.22, H); }
+      for (let i = 0; i < 12; i++) { const t = ((i + K.time * v / 220) % 12) / 12, y = hz + (H - hz) * t * t; ctx.moveTo(0, y); ctx.lineTo(W, y); } ctx.stroke(); K.glow(W / 2, hz, W * 0.4, b.colors[1] || b.colors[0], 0.35);
+    }
+    for (const d of b.dots) {
+      d.y += v * (0.3 + d.z * 2.2) * dt / H; if (d.y > 1.02) { d.y = -0.02; d.x = Math.random(); }
+      const s = (0.8 + d.z * 1.8) * Math.max(U, 0.7), tw = 0.55 + 0.45 * Math.sin(K.time * (1 + d.z * 2) + d.p); ctx.globalAlpha = (0.35 + d.z * 0.6) * tw; ctx.fillStyle = d.c;
+      if (b.kind === "soft") { ctx.beginPath(); ctx.arc(d.x * W, d.y * H, s, 0, TAU); ctx.fill(); } else { const l = s * (1 + d.z * 5 * (0.4 + K.intensity)); ctx.fillRect(d.x * W - s / 2, d.y * H - l, s, l); }
+      if (d.z === 1 && b.kind === "space") K.glow(d.x * W, d.y * H, s * 5, d.c, 0.6);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ---- effects. The kit moves and draws them.
+  let parts = [], rings = [], floats = [], banners = [], shake = 0, freeze = 0, flash = null;
+  const clear = () => { parts = []; rings = []; floats = []; banners = []; shake = freeze = 0; flash = null; };
+  K.burst = (x, y, color = "#ffd36b", n = 16, { speed = 320, size = 3, life = 0.6, angle = 0, spread = TAU } = {}) => {
+    for (let i = 0; i < n && parts.length < 700; i++) { const a = angle + (Math.random() - 0.5) * spread, v = speed * U * (0.25 + Math.random()); parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, t: 0, life: life * (0.5 + Math.random() * 0.8), r: size * U * (0.6 + Math.random()), c: Math.random() < 0.25 ? "#ffffff" : color }); }
+  };
+  K.trail = (x, y, color = "#7fd8ff", r = 8) => { if (parts.length < 700) parts.push({ x: x + K.rand(-2, 2) * U, y, vx: K.rand(-20, 20) * U, vy: K.rand(120, 240) * U, t: 0, life: 0.35, r: r * U, c: color, soft: true }); };
+  K.ring = (x, y, color = "#ffffff", r = 90, life = 0.45) => { rings.push({ x, y, c: color, r: r * U, t: 0, life }); };
+  K.float = (x, y, str, color = "#ffe9a8", size = 20) => { if (floats.length < 40) floats.push({ x, y, s: String(str), c: color, z: size, t: 0 }); };
+  K.shake = (px = 8) => { if (!calm) shake = Math.max(shake, px * U); };
+  K.freeze = (ms = 50) => { freeze = Math.max(freeze, ms / 1000); };
+  K.flash = (color = "#ffffff", alpha = 0.35) => { if (!calm) flash = { c: color, a: alpha }; };
+  K.banner = (big, small = "", color = game.accent || "#7fd8ff") => { banners = [{ big, small, color, t: 0 }]; };
+  // size 1 is a small enemy, 2 a big one, 4 a boss
+  K.explode = (x, y, color = "#ff9d3b", size = 1) => {
+    K.burst(x, y, color, 14 + size * 12, { speed: 260 + size * 90, size: 2.4 + size * 0.7, life: 0.5 + size * 0.15 }); K.ring(x, y, color, 50 + size * 45, 0.35 + size * 0.08); if (size >= 2) K.ring(x, y, "#ffffff", 30 + size * 70, 0.5);
+    parts.push({ x, y, vx: 0, vy: 0, t: 0, life: 0.22 + size * 0.05, r: (36 + size * 22) * U, c: "#fff1c9", soft: true }); if (size >= 2) { K.shake(3 + size * 3); K.freeze(25 + size * 12); } if (size >= 4) K.flash(color, 0.4);
+    K.sound(size >= 2 ? "boom" : "explode");
+  };
+  function moveFx(dt) {
+    for (const p of parts) { p.t += dt; const d = Math.exp(-dt * 2.6); p.vx *= d; p.vy *= d; p.x += p.vx * dt; p.y += p.vy * dt; }
+    parts = parts.filter((p) => p.t < p.life); for (const r of rings) r.t += dt; rings = rings.filter((r) => r.t < r.life);
+    for (const f of floats) { f.t += dt; f.y -= 60 * U * dt; } floats = floats.filter((f) => f.t < 0.9);
+    for (const b of banners) b.t += dt; banners = banners.filter((b) => b.t < 2);
+    shake *= Math.exp(-dt * 9); if (flash && (flash.a -= dt * 1.6) <= 0) flash = null;
+  }
+  function drawFx() {
+    ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.lineCap = "round";
+    for (const p of parts) { const k = 1 - p.t / p.life; ctx.globalAlpha = k;
+      if (p.soft) ctx.drawImage(glowOf(p.c), p.x - p.r * k, p.y - p.r * k, p.r * 2 * k, p.r * 2 * k);
+      else { ctx.strokeStyle = p.c; ctx.lineWidth = p.r * k; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.035, p.y - p.vy * 0.035); ctx.stroke(); } }
+    for (const r of rings) { const t = r.t / r.life, e = 1 - (1 - t) ** 3; ctx.globalAlpha = 1 - t; ctx.strokeStyle = r.c; ctx.lineWidth = (1 - t) * 7 * U + 0.5; ctx.beginPath(); ctx.arc(r.x, r.y, r.r * e, 0, TAU); ctx.stroke(); }
+    ctx.restore();
+    for (const f of floats) { const a = f.t < 0.5 ? 1 : 1 - (f.t - 0.5) / 0.4; K.text(f.s, f.x, f.y, { size: f.z * (1 + Math.max(0, 0.15 - f.t) * 4), color: f.c, align: "center", alpha: a }); }
+  }
+
+  // ---- text and panels
+  K.text = (str, x, y, { size = 20, color = "#ffffff", align = "left", weight = 700, alpha = 1, glow = false, spacing = 0 } = {}) => {
+    ctx.save(); ctx.globalAlpha *= alpha; ctx.font = `${weight} ${Math.max(11, size * Math.max(U, 0.75))}px ui-rounded, "SF Pro Rounded", system-ui, sans-serif`; ctx.textAlign = align; ctx.textBaseline = "middle"; if ("letterSpacing" in ctx) ctx.letterSpacing = spacing + "px";
+    if (glow) { ctx.shadowColor = glow === true ? color : glow; ctx.shadowBlur = size * 0.7; } ctx.fillStyle = color; ctx.fillText(str, x, y); ctx.restore();
+  };
+  K.bar = (x, y, w, h, frac, color = "#7fd8ff") => {
+    ctx.save(); ctx.fillStyle = "rgba(255,255,255,.12)"; ctx.beginPath(); ctx.roundRect(x, y, w, h, h / 2); ctx.fill(); const f = K.clamp(frac, 0, 1) * w;
+    if (f > 1) { const g = ctx.createLinearGradient(x, 0, x + w, 0); g.addColorStop(0, color); g.addColorStop(1, K.mix(color, "#ffffff", 0.45)); ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(x, y, f, h, h / 2); ctx.fill(); } ctx.restore();
+  };
+  K.hearts = (n, max, x, y, color = "#ff5d7a", size = 22) => { for (let i = 0; i < max; i++) K.text("♥", x + i * size * 1.15 * Math.max(U, 0.75), y, { size, color: i < n ? color : "#39405c", glow: i < n }); };
+  // Active power-ups, bottom left: K.chips([{ name: "TRIPLE", color: "#7fd8ff", left: 0.6 }]); left is 0 to 1, leave it out if it doesn't run out
+  K.chips = (list) => { const z = Math.max(U, 0.75), w = 112 * z, h = 30 * z; list.forEach((c, i) => { const per = Math.max(1, Math.floor((W - 40) / (w + 8))), x = 20 + (i % per) * (w + 8), y = H - 20 - h - Math.floor(i / per) * (h + 8);
+    ctx.fillStyle = "rgba(8,10,28,.72)"; ctx.strokeStyle = K.rgba(c.color, 0.7); ctx.lineWidth = 1.2; ctx.beginPath(); ctx.roundRect(x, y, w, h, 9 * z); ctx.fill(); ctx.stroke(); K.text(c.name, x + w / 2, y + h * 0.42, { size: 13, color: c.color, align: "center", spacing: 0.5 });
+    if (c.left !== undefined) K.bar(x + 9 * z, y + h - 7 * z, w - 18 * z, 3 * z, c.left, c.color); }); };
+
+  // ---- loop and screens
+  function begin() { clear(); K.mode = "play"; K.slow = 1; K.intensity = 0.3; result = null; if (game.start) game.start(); K.sound("level"); }
+  // End the run: K.over(score, ["Wave 7", "Best combo x9"])
+  K.over = (score = 0, lines = []) => {
+    if (K.mode !== "play") return; K.mode = "over"; overAt = K.time; const record = score > K.best; if (record) { K.best = score; try { localStorage.setItem("best:" + game.title, score); } catch {} } result = { score, lines, record }; K.sound("over"); K.intensity = 0.1;
+  };
+  K.game = (g) => { game = g; document.title = g.title || "Game"; try { K.best = +localStorage.getItem("best:" + g.title) || 0; } catch {} if (!back) K.backdrop(); requestAnimationFrame((t) => { last = t; frame(t); }); };
+  function shade(a) { ctx.fillStyle = `rgba(4,5,16,${a})`; ctx.fillRect(0, 0, W, H); }
+  function frame(now) {
+    requestAnimationFrame(frame); const dt = Math.min(1 / 30, Math.max(0, (now - last) / 1000)); last = now; if (K.mode !== "pause") K.time += dt;
+    if (K.mode === "play") { if (freeze > 0) freeze -= dt; else if (game.update) game.update(dt * K.slow); }
+    if (K.mode !== "pause") moveFx(dt);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over"; if (game.background) game.background(dt); else drawBack(K.mode === "pause" ? 0 : dt);
+    ctx.save(); if (shake > 0.3) ctx.translate(K.rand(-shake, shake), K.rand(-shake, shake)); if (K.mode !== "title" && game.draw) game.draw(); drawFx(); ctx.restore();
+    if (flash) { ctx.fillStyle = K.rgba(flash.c, flash.a); ctx.fillRect(0, 0, W, H); }
+    if (K.mode === "play" && game.hud) game.hud();
+    for (const b of banners) { const a = Math.min(1, b.t * 5, (2 - b.t) * 2), z = 1 + Math.max(0, 0.25 - b.t) * 2; K.text(b.big, W / 2, H * 0.34, { size: 64 * z, color: b.color, align: "center", weight: 800, alpha: a, glow: true, spacing: 4 }); if (b.small) K.text(b.small, W / 2, H * 0.34 + 52 * U, { size: 22, align: "center", alpha: a * 0.9 }); }
+    const accent = game.accent || "#7fd8ff", pulse = 0.65 + 0.35 * Math.sin(K.time * 4);
+    if (K.mode === "title") { shade(0.25); if (game.attract) game.attract(dt); K.text(game.title || "Game", W / 2, H * 0.36, { size: 104, color: accent, align: "center", weight: 800, glow: true, spacing: 6 }); if (game.tagline) K.text(game.tagline, W / 2, H * 0.36 + 84 * U, { size: 25, align: "center", weight: 500, alpha: 0.9 });
+      K.text("Click or press Space to play", W / 2, H * 0.62, { size: 30, align: "center", alpha: pulse }); K.text(game.help || "Mouse or WASD to move  ·  P pause  ·  M mute", W / 2, H * 0.62 + 46 * U, { size: 18, align: "center", weight: 500, alpha: 0.7 }); if (K.best) K.text(`Best ${K.best.toLocaleString()}`, W / 2, H * 0.78, { size: 22, color: "#ffe9a8", align: "center" }); }
+    if (K.mode === "pause") { shade(0.55); K.text("Paused", W / 2, H * 0.44, { size: 64, align: "center", glow: true }); K.text("P or click to carry on", W / 2, H * 0.44 + 60 * U, { size: 22, align: "center", alpha: 0.8 }); }
+    if (K.mode === "over" && result) { shade(Math.min(0.6, (K.time - overAt) * 1.5)); const y = H * 0.3; K.text(result.record ? "New best!" : "Game over", W / 2, y, { size: 60, color: result.record ? "#ffe9a8" : "#ffffff", align: "center", glow: true }); K.text(result.score.toLocaleString(), W / 2, y + 96 * U, { size: 92, color: accent, align: "center", weight: 800, glow: true });
+      result.lines.forEach((l, i) => K.text(l, W / 2, y + (176 + i * 34) * U, { size: 22, align: "center", alpha: 0.85 })); K.text("Click or press Space to play again", W / 2, H * 0.74, { size: 28, align: "center", alpha: pulse }); }
+  }
+
+  // ---- sound: K.sound("shoot"), K.sound("pickup", { pitch: 1.2 })
+  let ac = null, out = null, sfx = null, tune = null, echo = null, noise = null, muted = false, step = 0, next = 0, song = { bpm: 112, root: 45, mood: "dark" }; const lastAt = {};
+  K.unlockSound = () => {
+    if (ac) { if (ac.state === "suspended") ac.resume(); return; } const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+    ac = new A(); const comp = ac.createDynamicsCompressor(); comp.threshold.value = -16; comp.ratio.value = 5; out = ac.createGain(); out.gain.value = 0.8; out.connect(comp); comp.connect(ac.destination);
+    sfx = ac.createGain(); sfx.gain.value = 0.55; sfx.connect(out); tune = ac.createGain(); tune.gain.value = 0.3; tune.connect(out);
+    echo = ac.createDelay(1); echo.delayTime.value = 0.27; const fb = ac.createGain(); fb.gain.value = 0.35; echo.connect(fb); fb.connect(echo); const wet = ac.createGain(); wet.gain.value = 0.35; echo.connect(wet); wet.connect(out);
+    noise = ac.createBuffer(1, ac.sampleRate, ac.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; next = ac.currentTime + 0.05; setInterval(play, 50);
+  };
+  K.mute = () => { muted = !muted; if (out) out.gain.value = muted ? 0 : 0.8; return muted; };
+  function tone(t, f0, f1, len, type, vol, to = sfx, wet = 0, attack = 0.003) { const o = ac.createOscillator(), g = ac.createGain(); o.type = type; o.frequency.setValueAtTime(Math.max(20, f0), t); if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + len); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + attack); g.gain.exponentialRampToValueAtTime(0.0001, t + len); o.connect(g); g.connect(to); if (wet) { const s = ac.createGain(); s.gain.value = wet; g.connect(s); s.connect(echo); } o.start(t); o.stop(t + len + 0.02); }
+  function hiss(t, len, vol, f0, f1, kind = "lowpass", to = sfx) { const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(); s.buffer = noise; s.loop = true; f.type = kind; f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(Math.max(30, f1), t + len); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + len); s.connect(f); f.connect(g); g.connect(to); s.start(t, Math.random() * 0.5); s.stop(t + len + 0.02); }
+  const run = (t, notes, gap, type, vol, p) => notes.forEach((n, i) => tone(t + i * gap, 440 * p * 2 ** (n / 12), 440 * p * 2 ** (n / 12), 0.22, type, vol, sfx, 0.5));
+  K.sounds = {
+    shoot: (t, p, v) => { tone(t, 980 * p, 260 * p, 0.09, "square", 0.1 * v); tone(t, 1500 * p, 500 * p, 0.05, "sine", 0.12 * v); }, laser: (t, p, v) => tone(t, 1700 * p, 160 * p, 0.22, "sawtooth", 0.14 * v, sfx, 0.3),
+    hit: (t, p, v) => { tone(t, 420 * p, 190 * p, 0.07, "triangle", 0.3 * v); hiss(t, 0.05, 0.16 * v, 4200, 900); }, explode: (t, p, v) => { hiss(t, 0.32, 0.5 * v, 3000 * p, 120); tone(t, 210 * p, 42, 0.28, "sine", 0.5 * v); },
+    boom: (t, p, v) => { hiss(t, 0.9, 0.75 * v, 2200 * p, 60); tone(t, 130 * p, 28, 0.8, "sine", 0.85 * v); tone(t + 0.04, 90 * p, 24, 0.6, "triangle", 0.4 * v); }, pickup: (t, p, v) => run(t, [0, 4, 7], 0.05, "triangle", 0.24 * v, p),
+    power: (t, p, v) => { run(t, [0, 4, 7, 12, 16], 0.06, "triangle", 0.26 * v, p); tone(t, 220 * p, 880 * p, 0.4, "sawtooth", 0.07 * v, sfx, 0.5); }, hurt: (t, p, v) => { tone(t, 320 * p, 60, 0.4, "sawtooth", 0.32 * v); hiss(t, 0.25, 0.35 * v, 1400, 120); },
+    shield: (t, p, v) => tone(t, 520 * p, 1300 * p, 0.2, "sine", 0.3 * v, sfx, 0.5), warn: (t, p, v) => [0, 0.28, 0.56].forEach((d) => tone(t + d, 330 * p, 290 * p, 0.2, "sawtooth", 0.2 * v, sfx, 0.4)),
+    level: (t, p, v) => run(t, [0, 7, 12, 19], 0.08, "square", 0.1 * v, p), jump: (t, p, v) => tone(t, 260 * p, 720 * p, 0.16, "square", 0.14 * v), click: (t, p, v) => tone(t, 900 * p, 700 * p, 0.04, "sine", 0.2 * v), over: (t, p, v) => run(t, [12, 7, 3, 0, -5], 0.15, "triangle", 0.28 * v, p),
+  };
+  K.sound = (name, { pitch = 1, volume = 1 } = {}) => { if (!ac || muted || !K.sounds[name]) return; const t = ac.currentTime; if (t - (lastAt[name] || 0) < 0.035) return; lastAt[name] = t; K.sounds[name](t, pitch * K.rand(0.96, 1.04), volume); };
+
+  // ---- music: K.music({ bpm: 112, root: 45, mood: "dark" | "bright" | "calm" }). It gets fuller as K.intensity goes from 0 to 1.
+  K.music = (o) => { song = { ...song, ...o }; };
+  const CHORDS = { dark: [[0, 3, 7], [-4, 0, 3], [3, 7, 10], [-2, 2, 5]], bright: [[0, 4, 7], [7, 11, 14], [9, 12, 16], [5, 9, 12]], calm: [[0, 3, 7], [5, 8, 12], [-4, 0, 3], [-2, 2, 5]] }, hz = (n) => 440 * 2 ** ((n - 69) / 12);
+  function play() {
+    if (!ac || muted || K.mode === "pause") { if (ac) next = Math.max(next, ac.currentTime + 0.05); return; } if (next < ac.currentTime) next = ac.currentTime + 0.02;
+    while (next < ac.currentTime + 0.16) {
+      const s = step % 16, ch = (CHORDS[song.mood] || CHORDS.dark)[Math.floor(step / 16) % 4], k = K.intensity, t = next, drums = song.mood !== "calm" && K.mode === "play";
+      if (s % 4 === 0 && drums && k > 0.15) { tone(t, 150, 42, 0.16, "sine", 0.9, tune); } if (s % 8 === 4 && drums && k > 0.4) hiss(t, 0.12, 0.35, 5200, 1400, "bandpass", tune); if (s % 2 === 1 && drums && k > 0.55) hiss(t, 0.04, 0.16, 9000, 7000, "highpass", tune);
+      if (s % 2 === 0 && (s % 4 === 2 || k > 0.35)) tone(t, hz(song.root + ch[0] - 12), hz(song.root + ch[0] - 12), 0.17, "sawtooth", 0.32, tune);
+      if (s % 2 === 0 || k > 0.7) { const n = song.root + 24 + ch[(step * 2 + Math.floor(s / 4)) % 3] + (s % 8 > 5 ? 12 : 0); tone(t, hz(n), hz(n), 0.16, "triangle", 0.2 + k * 0.1, tune, 0.5); } if (s === 0) for (const n of ch) tone(t, hz(song.root + 12 + n), hz(song.root + 12 + n), 60 / song.bpm * 4, "sine", 0.14, tune, 0.3, 0.4);
+      next += 60 / (song.bpm * (1 + k * 0.12)) / 4; step++;
+    }
+  }
+})();
+/* ===== END OF KIT ===== */
+</script>
+<script>
+/* GAME GOES HERE */
+</script>
+</body>
+</html>

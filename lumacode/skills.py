@@ -193,13 +193,14 @@ def dir_hash(folder: Path) -> str:
     return h.hexdigest()[:16]
 
 
-def load_skill(folder: Path, source: str, available=HARNESS_TOOLS) -> Skill | None:
+def load_skill(folder: Path, source: str, available=HARNESS_TOOLS, skill_md_only: bool = False) -> Skill | None:
     md = folder / "SKILL.md"
     if not md.is_file():
         return None
     text = md.read_text(errors="replace")
     meta, body = parse_frontmatter(text)
-    texts = [text] + [p.read_text(errors="replace") for p in _text_files(folder) if p != md]
+    # A Luma-adapted SKILL.md is the contract; the copied scripts and README may still name Claude-only tools.
+    texts = [text] if skill_md_only else [text] + [p.read_text(errors="replace") for p in _text_files(folder) if p != md]
     # Built-ins are written for LumaCode's own tools; a prose word like "Task" is not a Claude Code tool here.
     req = set() if source == "builtin" else required_tools(meta, texts)
     name = str(meta.get("name") or folder.name)
@@ -254,7 +255,11 @@ def discover(claude_home: Path | None = None, project: Path | None = None,
             folders += [(p, "project") for p in sorted(ps.iterdir()) if p.is_dir() and not p.name.startswith(".")]
     out, names, hashes = [], set(), set()
     for folder, source in folders:
-        s = load_skill(folder, source, available)
+        adapted = config.DATA / "skills-adapted" / folder.name
+        if source == "user" and (ADAPTED / folder.name / "SKILL.md").is_file() and (adapted / "SKILL.md").is_file():
+            s = load_skill(adapted, source, available, skill_md_only=True)
+        else:
+            s = load_skill(folder, source, available)
         if s is None or s.name in names or s.hash in hashes:
             continue
         names.add(s.name)
@@ -267,7 +272,7 @@ def discover(claude_home: Path | None = None, project: Path | None = None,
 
 BUILTIN = Path(__file__).parent / "builtin_skills"
 BUILTIN_KINDS = {"deck": ["write"], "doc": ["write"], "email": ["write"], "study": ["build"],
-                 "webapp": ["build"], "macapp": ["build"], "research": ["research"]}
+                 "webapp": ["build"], "game": ["build"], "macapp": ["build"], "research": ["research"]}
 
 
 def ensure_builtins(home: Path | None = None, available=None) -> list[str]:
@@ -288,6 +293,44 @@ def ensure_builtins(home: Path | None = None, available=None) -> list[str]:
             reg[sk.name]["kinds"] = BUILTIN_KINDS.get(sk.name, [])
             save_registry(reg, home)
         done.append(sk.name)
+    return done
+
+
+ADAPTED = Path(__file__).parent / "adapted_skills"
+
+
+def ensure_adapted(home: Path | None = None, claude_home: Path | None = None) -> list[str]:
+    """Copy each original skill that has a Luma-adapted SKILL.md to <home>/skills-adapted/<name>/ and overwrite
+    its SKILL.md with ours, when the original exists and the copy is missing or older."""
+    home = home or config.DATA
+    claude_home = claude_home or Path.home() / ".claude"
+    done = []
+    for folder in sorted(ADAPTED.iterdir()) if ADAPTED.is_dir() else []:
+        ours, orig = folder / "SKILL.md", claude_home / "skills" / folder.name
+        if not ours.is_file() or not (orig / "SKILL.md").is_file():
+            continue
+        dest = home / "skills-adapted" / folder.name
+        newest = max([ours.stat().st_mtime] + [f.stat().st_mtime for f in orig.rglob("*") if f.is_file()])
+        if (dest / "SKILL.md").is_file() and (dest / "SKILL.md").stat().st_mtime >= newest:
+            continue
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(orig, dest, ignore=shutil.ignore_patterns("*.zip", ".git"))
+        shutil.copyfile(ours, dest / "SKILL.md")
+        done.append(folder.name)
+    # An installed copy (home/skills/<name>) is what sessions run; refresh it when the adapted copy moved on,
+    # or fixes to the original never reach a session (stress run 4, 2026-12-10). install() keeps the kinds.
+    reg = load_registry(home)
+    for folder in sorted(ADAPTED.iterdir()) if ADAPTED.is_dir() else []:
+        dest = home / "skills-adapted" / folder.name
+        entry = reg.get(folder.name)
+        if not entry or not (dest / "SKILL.md").is_file():
+            continue
+        sk = load_skill(dest, entry.get("source", "user"), skill_md_only=True)
+        if sk is not None and entry.get("source_hash") != sk.hash:
+            install(sk, home)
+            if folder.name not in done:
+                done.append(folder.name)
     return done
 
 

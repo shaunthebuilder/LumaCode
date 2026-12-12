@@ -19,6 +19,9 @@ def test_settings_disable_non_user_skill_levels(tmp_path, monkeypatch):
     cfg = json.loads((qh / "settings.json").read_text())
     assert cfg["skills"]["disabledLevels"] == ["project", "extension", "bundled"]
     assert cfg["ui"]["enableFollowupSuggestions"] is False
+    # Qwen Code can't tell Qwen4 takes images from its name; without this read_file refuses every image
+    mp = cfg["modelProviders"]["openai"][0]
+    assert mp["id"] in dm.VISION_MODELS and mp["generationConfig"]["modalities"] == {"image": True}
 
 
 def test_stop_pid_waits_kills_and_removes_pidfile(tmp_path):

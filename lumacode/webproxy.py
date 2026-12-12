@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from .gateway import GW_PORT
 
 log = logging.getLogger("lumad.webproxy")
-WEB_PROXY_PORT = 7790
+WEB_PROXY_PORT = GW_PORT + 1
 PORTS = {80, 443}
 LOCAL_NAMES = {"127.0.0.1", "localhost", "::1"}
 HEAD_LIMIT = 64 * 1024

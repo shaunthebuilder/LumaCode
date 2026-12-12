@@ -42,3 +42,52 @@ def test_swift_not_supported(tmp_path):
     (tmp_path / "Package.swift").write_text("")
     with pytest.raises(ValueError, match="not supported yet"):
         appcheck.check("Package.swift", tmp_path)
+
+
+GAME = """<!doctype html><meta charset=utf-8><style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block}</style>
+<canvas id=c></canvas><button id=b style="position:fixed;left:40%;top:50%">Start</button><script>
+const c=document.getElementById('c'),x=c.getContext('2d');let on=false,t=0;
+function fit(){c.width=WIDTH;c.height=innerHeight}fit();addEventListener('resize',fit);
+document.getElementById('b').onclick=e=>{on=true;e.target.remove()};
+(function f(){x.fillStyle='#000';x.fillRect(0,0,c.width,c.height);if(on){t++;CRASH x.fillStyle='#0f0';x.fillRect((t*9)%c.width,200,220,220)}requestAnimationFrame(f)})()</script>"""
+
+
+def test_play_full_window_game_has_no_problems(tmp_path):
+    (tmp_path / "g.html").write_text(GAME.replace("WIDTH", "innerWidth").replace("CRASH", ""))
+    r = appcheck.play("g.html", tmp_path, seconds=3)
+    assert r["ok"] and r["problems"] == [], r
+    assert r["facts"]["started_with"] == "Start" and r["facts"]["canvas_share"] >= 0.99 and Path(r["sheet"]).exists()
+
+
+def test_play_catches_crash_after_start_and_small_canvas(tmp_path):
+    (tmp_path / "g.html").write_text(GAME.replace("WIDTH", "400").replace("CRASH", "if(t>30)undefined.length;"))
+    r = appcheck.play("g.html", tmp_path, seconds=3)
+    text = " ".join(r["problems"])
+    assert not r["ok"] and "throws errors" in text and "(line " in text and "fills only 28%" in text and "froze" in text
+    assert appcheck.check("g.html", tmp_path)["ok"]  # the old check never pressed Start, so it saw nothing wrong
+
+
+def test_play_ordinary_page_checks_phone_width(tmp_path):
+    _page(tmp_path, "w.html", "<h1>Hi</h1><div style='width:900px'>wide</div>")
+    r = appcheck.play("w.html", tmp_path, seconds=3)
+    assert r["problems"] == ["The page scrolls sideways at phone width."]
+
+
+# ---- the game kit ----------------------------------------------------------
+KIT = Path(__file__).resolve().parents[1] / "lumacode" / "builtin_skills" / "game"
+
+
+def test_kit_example_plays_without_problems(tmp_path):
+    page, mark = (KIT / "kit/game.html").read_text(), "/* GAME GOES HERE */"
+    assert page.count(mark) == 1
+    (tmp_path / "index.html").write_text(page.replace(mark, (KIT / "kit/example.js").read_text()))
+    r = appcheck.play("index.html", tmp_path, 6)
+    assert r["ok"] and r["problems"] == [] and r["facts"]["canvas_share"] == 1, r
+
+
+def test_guide_names_only_what_the_kit_has():
+    import re
+    used = set(re.findall(r"\bK\.([a-zA-Z]+)", (KIT / "SKILL.md").read_text() + (KIT / "kit/example.js").read_text()))
+    page = (KIT / "kit/game.html").read_text()
+    missing = [n for n in used if not re.search(rf"\bK\.{n} = |\bK = \{{[^\n]*\b{n}:", page)]
+    assert used and not missing, missing

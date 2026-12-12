@@ -10,11 +10,11 @@ You write the content as a JSON spec and `study_build` turns it into one HTML fi
 ## Work in this order
 
 1. **Pin the level.** Grade or age, board or syllabus if known (check the profile), and how long the reading and the quiz should take. Default: 15 minutes reading, 10 questions.
-2. **List what must be learned**: the key ideas, terms and skills the syllabus expects at this level, and the common mistakes. If sources or photos of a textbook were given, cover everything in them and nothing beyond the level.
-3. **Write `study.json`** (spec below), then run `study_build`.
+2. **List what must be learned**: the key ideas, terms and skills the syllabus expects at this level, and the common mistakes. If sources were given, cover everything in them and nothing beyond the level. If photos were attached, read ALL their OCR `.txt` files in full first (one `cat` over `attachments/**/*.txt`; never `head -c`), and list every textbook section heading (like `2.4 Expanding brackets`): each one needs a section or example on the page.
+3. **Write `study.json`** (spec below, with `minutes` for reading and `quiz_minutes` for the quiz), then run `study_build`. It measures reading words, quiz minutes and textbook coverage. If it doesn't report `checks_ok`, do what its message says and rebuild, at most 3 builds.
 4. **Run `app_check`** on the page if it's available: no console errors, the quiz scores correctly.
 5. **Run `visual_review`** on the file and fix every high-severity issue, then build and review once more. Stop after two review rounds.
-6. **Reply** with the path, the topics covered, and the reading and quiz times.
+6. **Reply** with the path, the topics covered, and the reading and quiz minutes study_build measured, never an estimate of your own.
 
 ## Teaching rules
 
@@ -39,6 +39,7 @@ Write simple inline SVG: `viewBox="0 0 640 360"`, shapes and arrows with `stroke
   "subject": "Science",
   "grade": "Grade 6",
   "minutes": 15,
+  "quiz_minutes": 15,
   "intro": "Water on Earth keeps moving. In this page you'll learn **how** and **why**.",
   "sections": [
     {

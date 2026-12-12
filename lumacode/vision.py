@@ -43,13 +43,13 @@ def collect(path: str, root) -> tuple[str, list[Path]]:
     if not p.is_file():
         raise ValueError(f"not found: {path}")
     ext = p.suffix.lower()
-    if ext == ".png":
+    if ext in (".png", ".jpg", ".jpeg"):
         return "web", [p]
     if ext in (".html", ".htm"):
         from . import appcheck
         return "web", [Path(appcheck.check(str(p), root)["screenshot"])]
     if ext not in (".pptx", ".docx"):
-        raise ValueError("path must be a .pptx, .docx, .html or .png")
+        raise ValueError("path must be a .pptx, .docx, .html, .png or .jpg")
     kind = "deck" if ext == ".pptx" else "doc"
     base = Path(root).resolve() if root is not None else p.parent
     outdir = base / ".luma" / "render" / p.stem

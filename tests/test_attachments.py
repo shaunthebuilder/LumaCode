@@ -143,3 +143,90 @@ def test_model_text_gets_block_user_event_does_not(tmp_path):
     assert "[Attached files]" in text
     assert "- attachments/report.pdf (PDF, 2 pages; text in attachments/report.pdf.txt; read_file shows the pages)" in text
     assert "attachments/chart.png (image; look at it with read_file" in text
+
+
+# ---- zip pipeline: unzip, convert HEIC, load ------------------------------------
+def make_heic(tmp_path):
+    png = tmp_path / "p.png"
+    subprocess.run(["sips", "-s", "format", "png", "-z", "64", "48", "/System/Library/CoreServices/CoreTypes.bundle/"
+                    "Contents/Resources/GenericDocumentIcon.icns", "--out", str(png)], capture_output=True)
+    heic = tmp_path / "p.heic"
+    subprocess.run(["sips", "-s", "format", "heic", str(png), "--out", str(heic)], capture_output=True)
+    if not heic.exists():
+        pytest.skip("sips can't write HEIC here")
+    return heic.read_bytes()
+
+
+def make_zip(entries):
+    import io
+    import zipfile
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        for name, data in entries:
+            z.writestr(name, data)
+    return b.getvalue()
+
+
+@pytest.mark.skipif(not shutil.which("sips"), reason="macOS sips needed")
+def test_zip_unpacks_converts_and_lists(tmp_path):
+    s, _, root = fake(tmp_path)
+    heic = make_heic(tmp_path)
+    z = make_zip([("Scans/IMG_1.HEIC", heic), ("Scans/IMG_2.heic", heic), ("Scans/notes.txt", b"unit 2"),
+                  ("__MACOSX/Scans/._IMG_1.HEIC", b"junk"), ("Scans/.DS_Store", b"junk"),
+                  ("../escape.txt", b"x"), ("/abs.txt", b"x")])
+
+    async def fn(c):
+        r = await c.post("/sessions/s1/attachments", data=form([("Archive.zip", z)]), headers=H)
+        return r.status, await r.json()
+    st, res = run(s, fn)
+    assert st == 200 and len(res) == 1
+    it = res[0]
+    assert it["type"] == "zip" and it["folder"] == "attachments/Archive" and it["files"] == 3 and it["converted"] == 2
+    assert sorted(it["skipped"]) == ["../escape.txt (unsafe path)", "/abs.txt (unsafe path)"]
+    out = root / "attachments/Archive/Scans"
+    assert sorted(p.name for p in out.iterdir()) == ["IMG_1.jpg", "IMG_2.jpg", "notes.txt"]
+    assert (out / "IMG_1.jpg").read_bytes()[:2] == b"\xff\xd8"  # real JPEG
+    assert not (tmp_path / "escape.txt").exists() and not (root / "escape.txt").exists()
+    text = dm.describe_attachment("attachments/Archive.zip", root)
+    assert text.startswith("- attachments/Archive.zip (zip, unpacked into attachments/Archive/: 3 files; "
+                           "2 HEIC photos converted to JPEG)")
+    assert "  - attachments/Archive/Scans/IMG_1.jpg (image; look at it with read_file)" in text
+    assert "skipped: " in text
+
+
+@pytest.mark.skipif(not shutil.which("sips"), reason="macOS sips needed")
+def test_loose_heic_becomes_jpeg(tmp_path):
+    s, _, root = fake(tmp_path)
+    heic = make_heic(tmp_path)
+
+    async def fn(c):
+        r = await c.post("/sessions/s1/attachments", data=form([("IMG_9.HEIC", heic)]), headers=H)
+        return await r.json()
+    it = run(s, fn)[0]
+    assert it["path"] == "attachments/IMG_9.jpg" and it["name"] == "IMG_9.jpg" and it["type"] == "image"
+    assert not (root / "attachments/IMG_9.HEIC").exists()
+
+
+def test_zip_caps(tmp_path, monkeypatch):
+    s, _, root = fake(tmp_path)
+    monkeypatch.setattr(dm, "ATTACH_MAX_FILE", 10)    # files 10 B, zips 2000 B
+    monkeypatch.setattr(dm, "ATTACH_MAX_ZIP", 2000)
+    z = make_zip([("small.txt", b"ok"), ("big.txt", b"x" * 50)])
+
+    async def fn(c):
+        ok = await c.post("/sessions/s1/attachments", data=form([("a.zip", z)]), headers=H)
+        big = await c.post("/sessions/s1/attachments", data=form([("b.zip", b"x" * 3000)]), headers=H)
+        plain = await c.post("/sessions/s1/attachments", data=form([("c.txt", b"x" * 50)]), headers=H)
+        return await ok.json(), big.status, (await big.json())["error"], plain.status
+    ok, big, err, plain = run(s, fn)
+    assert ok[0]["files"] == 1 and ok[0]["skipped"] == ["big.txt (over 50 MB)"]
+    assert (big, plain) == (413, 413) and "200 MB for a zip" in err
+
+
+def test_bad_zip_is_kept_with_note(tmp_path):
+    s, _, root = fake(tmp_path)
+
+    async def fn(c):
+        return await (await c.post("/sessions/s1/attachments", data=form([("x.zip", b"not a zip")]), headers=H)).json()
+    it = run(s, fn)[0]
+    assert it["note"].startswith("not a readable zip") and (root / "attachments/x.zip").exists()
