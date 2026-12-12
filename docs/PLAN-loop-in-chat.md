@@ -1,0 +1,106 @@
+# Plan: goal and loop in the ordinary chat
+
+Written 2026-12-12. Nothing below is built yet. Steps run in order; each has one acceptance check.
+
+## What this is based on
+
+Session `1212-50f259` (the Starfall game, 5 turns, 31.5 minutes of work, Extra high) and loop `1212-1431-8ec4` (Nova Storm, 28 minutes, default effort).
+
+| Finding | Evidence |
+|---|---|
+| The "out of context" stop was false. | The gateway adds "Budget: call N this turn, context NK of 72K" to every model call (`lumacode/gateway.py:118`). The real window is 131K. Turn 2 ended at 75K with "this session ran out of context". |
+| The same line shrank work in every turn. | The thinking text says "budget" 184 times. In turn 4 the model turned down a framework rewrite as "unrealistic" in "48K" of remaining context, and added two small effects instead. |
+| 72K was never a limit. | It was the point where the gateway was meant to mask old tool output. That was never built (`docs/DESIGN.md` section 1, Compaction). |
+| Compaction worked the one time it ran. | Turn 3 went from 98,771 to 11,596 tokens, and the model carried on with the same file. One case, so step 4 tests it properly. |
+| The goal on the card goes stale. | `daemon.py:370` sets the goal from the first message and never changes it. After you dropped the single-file rule, the card still said "1 file HTML", and the model wrote "There's tension". |
+| The model is a poor judge of "done". | Turn 3 ended "polished and done" after visual reviews of 2, 2, 3, 2 and 3 out of 5. |
+| The first model call has none of LumaCode's own tools. | True in both sessions checked. The model looked for `update_plan`, didn't find it, and never used it in 5 turns, though you had asked it to plan first. |
+| Enter during a run stops the run. | `ui/app.js:1881`. You can't correct it while it works, which matters far more in a 30-minute loop. |
+| The separate loop wasted time a chat would have saved. | 571 of its 1,680 seconds went on a fault that the previous step had already checked and found absent. Each improvement starts in a fresh session, so it didn't know. |
+
+The two runs used different effort levels, so they don't prove that chat beats the loop engine. Step 9 tests that.
+
+## The design
+
+One conversation. Goal and Loop are switches on a message, not a place you go.
+
+- **Goal** sets the finish line. After each turn the harness uses the result itself (runs the check, opens and plays the page) and a separate critic call compares it with the goal. If something is broken or missing, the chat carries on with that list. If not, it stops.
+- **Loop** sets the clock. It works the same way, but when the goal is met and time is left, it picks the next most noticeable improvement. It always has a time, 30 minutes unless you change it.
+- **Both on:** the finish line is your goal text, and the clock is the limit. It stops at whichever comes first.
+- **Goal alone** has no clock. It stops after three passes in a row that fix nothing, or after 2 hours.
+
+The harness decides when it's done, never the model in the chat. That is the main difference from Qwen Code's built-in `/goal`, whose verifier only reads the transcript and only runs when the model says it has finished.
+
+Claude Code's `/loop` means something else: repeat a prompt on an interval. LumaCode's Loop is closer to Claude Code's `/goal` with a time limit. Interval repeats are out of scope.
+
+## Steps
+
+### 0. Commit what's there
+The loop rewrite, the game kit and the 0.3 build are uncommitted. Run the privacy grep, then commit, so this work can be undone on its own.
+**Check:** `git status --short` is empty and the suite passes.
+
+### 1. Take the budget off the card
+- `lumacode/gateway.py`: remove the Budget line from `build_card`, plus `CONTEXT_K` and the two arguments that fed it. Show no call count either: the model read "call 3 this turn" as a limit of three.
+- `lumacode/daemon.py`: update `gateway_card`. Delete `Session.focus()` and `MAX_TURNS`, which nothing uses.
+- `prompts/build.md`, `write.md`, `research.md`, under "Harness messages": "Context is managed for you. Old history is compacted automatically. Never stop, shrink or postpone work to save context or calls."
+- `docs/DESIGN.md` section 1: correct the steering and compaction paragraphs.
+
+**Check:** `tests/test_gateway.py` asserts the card has no "Budget", "context" or call count. In a live session that passes 75K tokens, the thinking text never mentions a budget.
+
+### 2. Keep the goal current
+- `lumacode/daemon.py`: the card shows "First asked" and "Latest from the user (this wins where they differ)". A bare go-ahead ("go ahead", "yes") doesn't replace the latest request; reuse the test for that in `lumacode/reviewer.py`.
+- `meta["goal"]` stays as it is, because the sidebar title uses it.
+
+**Check:** a unit test replays the five Starfall messages. After message 4 the card carries the dropped single-file rule, and after "go ahead" it still does.
+
+### 3. Give the first call its tools
+`Session.wait_mcp` returns when Qwen Code asks for the tool list, which is before Qwen Code has registered it. Hold the first prompt until registration is done.
+**Check:** in three fresh sessions, the first `model_call` event lists `mcp__luma__update_plan`.
+
+### 4. Prove compaction before relying on it
+- Let an environment variable override `COMPACT_AT` for tests.
+- Run one build task at a low threshold so that it compacts at least four times.
+- If the model loses the thread, have the harness add the goal and the plan to the first message after a compaction. It can spot one because the prompt shrinks by more than half.
+
+**Check:** after every compaction the next turn works on the right file, redoes nothing that was finished, and keeps the goal. This gates step 5: if it fails even with the added text, passes in a long loop start in fresh contexts behind the scenes, and the chat looks the same to you.
+
+### 5. The engine, inside the chat session
+- New `lumacode/pursue.py`. Move `verify()`, `critic()` and `review()` out of the `Loop` class so both engines share them.
+- `daemon.py`, `_run_prompt`: when a turn ends with a goal or loop on, check the result, then send the findings as the next turn in the same session. Any normal turn behaves as it does today.
+- `POST /sessions/{id}/prompt` takes `goal` and `minutes`. Loop without minutes is refused.
+- Save a checkpoint after each good pass under `refs/luma/<session>/`, not as commits on your branch. If time runs out on a broken version, go back to the last good one and say so.
+- The harness keeps the clock. The model hears about time once, in the last 3 minutes, so it doesn't ration its work again.
+- A finding the model has checked and shown to be wrong is dropped, not sent again.
+- Version 1 plays and reviews pages, and runs your check command. For Word, PowerPoint and research it reviews the rendered file or the text.
+
+**Check:** unit tests with a fake runner cover: goal met, gaps sent back, time up, three passes with no progress, Stop, a daemon restart mid-pass, and going back to the last good version.
+
+### 6. Let people talk to it while it runs
+Enter with text in the box queues the message for the next pass, and it counts as the latest request. With an empty box the button is Stop. Esc still stops.
+**Check:** a UI test sends a message mid-run. The run carries on, and the next pass has the message.
+
+### 7. The composer
+- Goal and Loop buttons on the home and chat composers, and `/goal` and `/loop` in the slash menu. `/goal` works anywhere in a message, since you typed it mid-sentence.
+- Switching Loop on shows the time row at 30 minutes. It is 60 today, and it remembers the last value; it should open at 30 every time. Send stays off until the time is valid. A time in the text ("/loop 2h", "for 45 minutes") fills it in.
+- Plain words switch Loop on while you type, and one click takes it off: "in a loop", "keep looping", "loop until", "loop for 30 minutes". "Game loop", "for loop" and "fix the loop" don't.
+
+**Check:** your own message from 15:43 ("Keep going in a loop untill ... the /goal of a very polished game") switches both on and shows 30 minutes. "Fix the game loop stutter" switches on neither.
+
+### 8. Show the run in the chat
+- A strip above the composer: "Loop, pass 3, 18 min left", with Stop and "+15 min".
+- A divider per pass with one plain line, such as "Pass 2: played it, 2 things missing". One summary at the end: what improved, what was tried and undone, and what's next.
+- The sidebar row shows the time left. The separate loop board goes; old loops stay readable.
+
+**Check:** the UI tests pass, and one screenshot each of the home and chat composers looks right.
+
+### 9. Compare, then delete one
+Run the Starfall prompt for 30 minutes each way: chat loop against the current engine, both at Extra high. Score both with the existing playtest judge, beside the Starfall you already have. Then run the chat loop once at the default effort, to decide whether Loop should default to Extra high.
+**Check:** if the chat loop is as good or better, delete the old engine and its board (most of `loop.py`, 1,114 lines) and point `luma loop` at the new one. If it's worse, find out why before deleting anything.
+
+### 10. Release
+Full suite, build 0.4, replace the zip at the repo root, and update the README link, the loop section and DESIGN section 5, all in one commit.
+**Check:** the README link opens the new file, and no other zip is in the tree.
+
+## Not doing
+- Interval repeats ("every 5 minutes"). Nothing in LumaCode needs polling yet.
+- Qwen Code's built-in `/goal`. Less code, but the model has to say it's finished before anything checks it, and that check can't play the game.
