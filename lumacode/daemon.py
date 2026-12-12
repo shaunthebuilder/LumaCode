@@ -42,8 +42,7 @@ from .policy import Ctx, Decision, decide_tool, load_policy
 
 STANDBY_AFTER = 10  # seconds of quiet after a finished turn before the model is released (a stopped turn: at once)
 log = logging.getLogger("lumad")
-UNATTENDED_WAIT = 60  # seconds a loop's step waits for an approval before it carries on without
-RUN_WAIT = 180  # the same for a goal or loop in a chat, where the user may well be looking
+RUN_WAIT = 180  # seconds a goal or loop waits for an approval before it carries on without; the user may well be looking
 MAX_FOLLOW_UPS = 3  # notes the harness may send to keep one turn going
 EFFORTS = ("low", "medium", "high", "xhigh")  # Splash maps medium to high
 
@@ -126,7 +125,6 @@ class Session:
         self.busy = False
         self.mcp_ready = asyncio.Event()  # set when Qwen Code's tools/list reaches our /mcp
         self.mcp_waited = False
-        self.listeners: list = []  # loop engine hooks: fn(kind, data) on every event
         self.aside: asyncio.Task | None = None  # a goal or loop run's work between turns (pursue.py)
         self.stop_asked = self.cut_off = False
         self.last_stop = None
@@ -157,11 +155,6 @@ class Session:
         ev = {"ts": now(), "type": kind, **data}
         with open(self.events, "a") as f:
             f.write(json.dumps(ev) + "\n")
-        for cb in list(self.listeners):
-            try:
-                cb(kind, data)
-            except Exception:
-                log.exception("listener failed")
         dead = []
         for ws in self.subscribers:
             try:
@@ -329,7 +322,7 @@ class Session:
         """Focus card the gateway appends to agent-loop model calls."""
         goal = self.meta.get("goal") or self.meta.get("title") or self.last_request
         step = next((e.get("content", "") for e in getattr(self, "plan", []) if e.get("status") == "in_progress"),
-                    "") or self.meta.get("step") or ""
+                    "") or ""
         step = pursue.card_line(self) or step
         return build_card(goal, step, self.meta.get("latest", ""))
 
@@ -412,8 +405,8 @@ class Session:
         self.last_request = text
         self.meta["last_request"] = text
         self.meta.pop("error", None)
-        # The first message is the goal; a later request is what counts now. A loop's steps aren't the user talking.
-        if self.meta.setdefault("goal", text) != text and not self.meta.get("loop") and not go_ahead(text):
+        # The first message is the goal; a later request is what counts now.
+        if self.meta.setdefault("goal", text) != text and not go_ahead(text):
             self.meta["latest"] = text
         self.save()
         await self.emit("user", {"text": text, **({"attachments": attachments} if attachments else {}),
@@ -461,12 +454,11 @@ class Session:
             # Skills the user names (/news) get their folders and sites in the sandbox before Qwen Code starts.
             # min: a skill first named after the session's Qwen Code process started gets its guide but not its
             # sandbox sites until that process restarts; restart it when such a skill shows up if this bites.
-            asked = self.meta.get("goal", text) if self.meta.get("loop") else text
-            for n in crafts.named_skills(asked):
+            for n in crafts.named_skills(text):
                 if n not in self.meta.setdefault("named", []):
                     self.meta["named"].append(n)
             # a fresh process hasn't read the guides this chat already uses
-            guide, picked = crafts.preamble(asked, self.meta.get("kind", "build"), [] if self._fresh() else had,
+            guide, picked = crafts.preamble(text, self.meta.get("kind", "build"), [] if self._fresh() else had,
                                             attachments=attachments, project=self.meta["dir"], again=had if self._fresh() else ())
         except OSError:
             guide, picked = "", []
@@ -487,7 +479,7 @@ class Session:
         self.refused, self.follow_ups, self.sent_back = 0, 0, False
         asked = pursue.asks(self) if self._fresh() and self.meta.get("acp_sessions") else []
         before = [a for a in asked if a != text]
-        if len(asked) > 1 and not self.meta.get("loop"):  # chats from before "latest" was kept get it here
+        if len(asked) > 1:  # chats from before "latest" was kept get it here
             self.meta.setdefault("latest", asked[-1])
         await self.ensure_acp()
         await self.wait_mcp()
@@ -831,10 +823,6 @@ class Daemon:
         self.sandbox = os.environ.get("LUMA_SANDBOX", "1") != "0"  # srt on by default
         self.started = now()
         self.tools = skills.available_tools()  # verdicts are recomputed against these at start
-        self.loops: dict = {}  # id -> loop.Loop
-        self.loop_tasks: dict = {}
-        self.loop_runner = None  # tests inject a fake; default is loop.SessionRunner(self)
-        self.loop_opts: dict = {}  # extra Loop kwargs (tests)
         self.run_opts: dict = {}  # tests replace parts of a goal or loop run: checklist, look, judge, power
 
     def load(self) -> None:
@@ -937,7 +925,7 @@ class Daemon:
             fut = asyncio.get_running_loop().create_future()
             self.waiters[aid] = fut
             audit({**rec, "final": "park", "approval": aid})
-            wait = UNATTENDED_WAIT if s.meta.get("unattended") else RUN_WAIT if pursue.live(s) else None
+            wait = RUN_WAIT if pursue.live(s) else None
             if wait:
                 # A loop doesn't stand still for an answer: a short wait to approve, then it finds another way.
                 try:
@@ -982,67 +970,6 @@ class Daemon:
         return {"id": aid, "status": status}
 
     # ---- HTTP ----------------------------------------------------------------
-    # -- loops
-    def loop_index_path(self) -> Path:
-        return DATA / "loops.json"
-
-    def _loop_index(self) -> dict:
-        p = self.loop_index_path()
-        return json.loads(p.read_text()) if p.exists() else {}
-
-    def start_loop(self, lp) -> None:
-        self.loops[lp.id] = lp
-        idx = self._loop_index()
-        idx[lp.id] = lp.root
-        try:
-            self.loop_index_path().parent.mkdir(parents=True, exist_ok=True)
-            self.loop_index_path().write_text(json.dumps(idx, indent=1))
-        except OSError:
-            log.exception("loop index write failed")
-        t = self.loop_tasks[lp.id] = asyncio.create_task(lp.run())
-        t.add_done_callback(lambda _: self.schedule_standby())
-
-    def make_loop(self, d: str, **kw):
-        from .loop import Loop, SessionRunner, splash_choice
-        jcfg = self.policy.get("judge", {})
-
-        async def choose(question, state, options):
-            return await splash_choice(jcfg["url"], jcfg.get("model", "qwen4-35b-a3b"), question, state, options)
-        opts = {"choose": choose if jcfg.get("url") else None, **self.loop_opts, **kw}
-        return Loop(d, self.loop_runner or SessionRunner(self), **opts)
-
-    async def resume_loops(self) -> None:
-        """After a daemon start: a loop cut off moments ago carries on by itself (a crash or an update at night
-        shouldn't end it). One cut off longer ago waits for the user to press Resume; it never starts on its own."""
-        from .loop import LIVE, RESUME_GAP
-        for lid, d in self._loop_index().items():
-            sp = Path(d) / ".luma" / "loops" / lid / "state.json"
-            try:
-                st = json.loads(sp.read_text())
-            except (OSError, ValueError):
-                continue
-            lp = self.make_loop(d, id=lid)
-            self.loops[lid] = lp
-            st = lp.state
-            if st.get("status") not in (*LIVE, "interrupted", "setup") or "phase" not in st:
-                if st.get("status") in (*LIVE, "setup"):  # from before loops had phases: can't be continued
-                    st["status"] = "stopped"
-                    lp.save()
-                continue
-            beat = st.get("beat") or 0
-            gap = time.time() - beat
-            if st["status"] == "stopping":
-                st["status"] = "stopped"
-                st["ended"] = beat
-                lp.save()
-            elif gap < RESUME_GAP:
-                st["status"], st["deadline"] = "running", st["deadline"] + gap
-                st.pop("left", None)
-                self.start_loop(lp)
-            elif st["status"] != "interrupted" or not st.get("left"):
-                st["status"], st["left"] = "interrupted", max(0, st["deadline"] - beat)
-                lp.save()
-
     def app(self) -> web.Application:
         r = web.RouteTableDef()
 
@@ -1249,10 +1176,8 @@ class Daemon:
             except ValueError as e:
                 return web.json_response({"error": str(e)}, status=400)
             if run:
-                from .loop import LIVE
                 d = os.path.realpath(s.meta["dir"])
-                if any(l.root == d and l.state["status"] in LIVE for l in self.loops.values()) or \
-                        any(o is not s and pursue.live(o) and os.path.realpath(o.meta["dir"]) == d for o in self.sessions.values()):
+                if any(o is not s and pursue.live(o) and os.path.realpath(o.meta["dir"]) == d for o in self.sessions.values()):
                     return web.json_response({"error": "another loop is already working in this folder"}, status=409)
             q = await (s.submit(b["text"], clean, run) if run else s.submit(b["text"], clean) if clean else s.submit(b["text"]))
             return web.json_response({"queued": q}, status=202)
@@ -1477,101 +1402,23 @@ class Daemon:
             crafts.save_settings(cur)
             return web.json_response({"voice_skill": cur.get("voice_skill")})
 
-        @r.post("/loops")
-        async def loop_new(req):
-            from .loop import LIVE, MAX_MINUTES, MIN_MINUTES
-            b = await req.json()
-            try:
-                minutes = float(b["minutes"]) if b.get("minutes") is not None else float(b.get("hours", 1)) * 60
-                if not b.get("dir") or not str(b.get("goal") or "").strip():
-                    raise ValueError("need dir and goal")
-                if not (MIN_MINUTES <= minutes <= MAX_MINUTES):
-                    raise ValueError(f"give it between {MIN_MINUTES} minutes and {MAX_MINUTES // 60} hours")
-                if b.get("mode") not in (None, "auto", "build", "improve"):
-                    raise ValueError("mode must be auto, build or improve")
-                if b.get("effort") and b["effort"] not in EFFORTS:
-                    raise ValueError(f"effort must be one of {', '.join(EFFORTS)}")
-                d = os.path.realpath(os.path.expanduser(b["dir"]))
-                if not os.path.isdir(d):
-                    raise ValueError("dir does not exist")
-            except (ValueError, TypeError) as e:
-                return web.json_response({"error": str(e)}, status=400)
-            busy = [l for l in self.loops.values() if l.root == d and l.state["status"] in LIVE]
-            if busy:
-                return web.json_response({"error": "a loop is already running in this folder", "id": busy[0].id}, status=409)
-            lp = self.make_loop(d, goal=b["goal"].strip(), minutes=minutes, kind=mcp_http.kind_of(b.get("kind") or "build"),
-                                check=b.get("check"), main=b.get("main"), mode=b.get("mode") or "auto",
-                                model=b.get("model"), effort=b.get("effort"))
-            atts = [a for a in b.get("attachments") or [] if isinstance(a, str) and (Path(d) / a).is_file()
-                    and (Path(d) / a).resolve().is_relative_to(d)]
-            if atts:
-                lp.state["attached"] = "[Attached files]\n" + "\n".join(describe_attachment(a, Path(d)) for a in atts)
-                lp.save()
-            self.start_loop(lp)
-            return web.json_response({"id": lp.id}, status=201)
-
         @r.get("/loops")
         async def loop_list(req):
-            # A chat's own goal or loop is listed too while it's going, so the Mac app knows about it when you quit.
-            chats = [{"id": f"run-{s.id}", "session": s.id, "dir": s.meta["dir"], "goal": s.meta.get("goal", ""), "title": s.meta.get("title", ""),
+            """The goals and loops at work, for the Mac app's menu and its question when you quit."""
+            chats = [{"id": f"run-{s.id}", "session": s.id, "dir": s.meta["dir"], "goal": s.meta.get("goal", ""), "title": " ".join((s.meta.get("title") or s.meta.get("goal") or "").split())[:80],
                       "status": "running", "phase": run["phase"], "started": run["started"], "deadline": run["deadline"], "minutes": run["minutes"]}
                      for s in self.sessions.values() if (run := pursue.live(s))]
-            return web.json_response([l.summary() for l in self.loops.values()] + chats)
-
-        def the_loop(req):
-            lp = self.loops.get(req.match_info["lid"])
-            if not lp:
-                raise web.HTTPNotFound(text="no such loop")
-            return lp
-
-        @r.get("/loops/{lid}")
-        async def loop_get(req):
-            from .loop import dumps_strict
-            return web.json_response(the_loop(req).detail(), dumps=dumps_strict)
+            return web.json_response(chats)
 
         @r.post("/loops/{lid}/stop")
         async def loop_stop(req):
             s = self.sessions.get(req.match_info["lid"].removeprefix("run-"))
-            if s:
-                await s.stop()
-                if s.worker and not s.worker.done():
-                    await asyncio.wait({s.worker}, timeout=5)
-                return web.json_response({"stopping": True, "status": (s.meta.get("run") or {}).get("status")})
-            lp = the_loop(req)
-            lp.stop()
-            t = self.loop_tasks.get(lp.id)
-            if t and not t.done():
-                await asyncio.wait({t}, timeout=5)  # usually done well within this, so the reply says "stopped"
-            return web.json_response({"stopping": True, "status": lp.state["status"]})
-
-        @r.post("/loops/{lid}/resume")
-        async def loop_resume(req):
-            """Carry on a loop that isn't running, with the time it had left or with {"minutes": n} more."""
-            from .loop import LIVE, MAX_MINUTES, MIN_MINUTES
-            lp = the_loop(req)
-            try:
-                b = await req.json() if req.can_read_body else {}
-                minutes = float(b["minutes"]) if b.get("minutes") is not None else None
-                if minutes is not None and not (MIN_MINUTES <= minutes <= MAX_MINUTES):
-                    raise ValueError
-            except (ValueError, TypeError, AttributeError):
-                return web.json_response({"error": f"minutes must be between {MIN_MINUTES} and {MAX_MINUTES}"}, status=400)
-            if "phase" not in lp.state:
-                return web.json_response({"error": "this loop is from an older version; start a new one in the same folder"}, status=409)
-            if any(l.root == lp.root and l.state["status"] in LIVE for l in self.loops.values()):
-                return web.json_response({"error": "a loop is already running in this folder"}, status=409)
-            lp.prolong(minutes)
-            self.start_loop(lp)
-            return web.json_response(lp.summary())
-
-        @r.get("/loops/{lid}/shots/{name}")
-        async def loop_shot(req):
-            folder = (the_loop(req).folder / "shots").resolve()
-            p = (folder / req.match_info["name"]).resolve()
-            if p.parent != folder or not p.is_file():
-                raise web.HTTPNotFound(text="no such picture")
-            return web.Response(body=p.read_bytes(), content_type="image/png" if p.suffix == ".png" else "image/jpeg",
-                                headers={"Cache-Control": "no-store"})
+            if not s:
+                raise web.HTTPNotFound(text="no such loop")
+            await s.stop()
+            if s.worker and not s.worker.done():
+                await asyncio.wait({s.worker}, timeout=5)
+            return web.json_response({"stopping": True, "status": (s.meta.get("run") or {}).get("status")})
 
         @r.get("/health")
         async def health(req):
@@ -1612,10 +1459,6 @@ class Daemon:
             except OSError as e:
                 self.webproxy = None
                 log.warning("web proxy not started: %s", e)
-            try:
-                await self.resume_loops()
-            except Exception:
-                log.exception("loop resume failed")
             for s in list(self.sessions.values()):
                 try:
                     if await pursue.after_restart(s):
@@ -1633,16 +1476,14 @@ class Daemon:
         return app
 
     def schedule_standby(self, after: float | None = None) -> None:
-        """Once no session is working and no loop is running, ask the model server to hand back the model's
+        """Once no session is working, ask the model server to hand back the model's
         memory (Splash keeps serving and reloads on the next request), so it idles at standby size."""
         if getattr(self, "_standby", None):
             self._standby.cancel()
         self._standby = asyncio.get_running_loop().create_task(self._standby_after(STANDBY_AFTER if after is None else after))
 
     def _all_idle(self) -> bool:
-        if any(getattr(s, "busy", False) for s in self.sessions.values()):
-            return False
-        return not any(l.state.get("status") in ("running", "stopping") for l in getattr(self, "loops", {}).values())
+        return not any(getattr(s, "busy", False) for s in self.sessions.values())
 
     async def _standby_after(self, delay: float, tries: int = 180) -> None:
         await asyncio.sleep(delay)
@@ -1705,11 +1546,6 @@ class Daemon:
                 except Exception:
                     log.exception("interrupt notice failed")
         await self.close_streams()
-        loops = [t for t in self.loop_tasks.values() if not t.done()]
-        for t in loops:
-            t.cancel()  # each saves itself as interrupted, with the time it had left
-        if loops:
-            await asyncio.wait(loops, timeout=15)
         workers = [s.worker for s in self.sessions.values() if getattr(s, "worker", None) and not s.worker.done()]
         for w in workers:
             w.cancel()

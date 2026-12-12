@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import os
 import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -246,23 +244,19 @@ def main() -> None:
     k.add_argument("action", choices=["ls", "install", "enable", "disable", "update", "remove"])
     k.add_argument("name", nargs="?")
     k.add_argument("--kinds", default="", help="comma list, e.g. write,build")
-    lo = sp.add_parser("loop", help="plan, build and keep improving a project unattended",
-                       description="Give it a goal and some time. It plans, builds a full first version if there isn't one, "
-                                   "then improves it one change at a time, undoing whatever doesn't work.")
+    lo = sp.add_parser("loop", help="work on a project for as long as you say",
+                       description="Opens a chat in the folder with Loop on: it builds what you ask, checks the result itself, and "
+                                   "keeps improving it until the time is up. The chat is in the app like any other.")
     lsp = lo.add_subparsers(dest="loop_cmd", required=True)
-    ls_ = lsp.add_parser("start", help="start a loop on a project folder")
+    ls_ = lsp.add_parser("start", help="start a loop in a project folder")
     ls_.add_argument("dir", help="project folder")
     ls_.add_argument("--goal", required=True, help="what to build or improve, in plain words")
-    ls_.add_argument("--time", default="1h", help="how long to run, e.g. 15m, 1h30m or 8h (default 1h)")
-    ls_.add_argument("--mode", choices=["auto", "build", "improve"], default="auto",
-                     help="build from nothing, improve what's there, or let it look and decide (default)")
-    ls_.add_argument("--kind", default="build", help="session kind (default: build)")
-    ls_.add_argument("--check", help="command that must pass for a change to be kept, e.g. \"npm test\"")
-    ls_.add_argument("--main", help="main file to screenshot and check, e.g. index.html")
-    lsp.add_parser("ls", help="list loops and their progress")
-    for c, h in (("status", "show a loop's state and its last 5 journal lines"), ("stop", "stop a loop now"),
-                 ("resume", "carry on a loop that stopped"), ("report", "print a loop's report")):
-        lsp.add_parser(c, help=h).add_argument("id", help="loop id (see luma loop ls)")
+    ls_.add_argument("--time", default="30m", help="how long to run, e.g. 15m, 1h30m or 8h (default 30m)")
+    ls_.add_argument("--kind", default="build", choices=["write", "build", "research"], help="session kind (default: build)")
+    ls_.add_argument("--check", help="command that must pass, e.g. \"npm test\"")
+    lsp.add_parser("ls", help="list the chats with a loop or goal")
+    for c, h in (("status", "show where a loop stands and its checklist"), ("stop", "stop a loop now"), ("resume", "carry on a loop that ended")):
+        lsp.add_parser(c, help=h).add_argument("id", help="chat id (see luma loop ls)")
     args = ap.parse_args()
 
     if args.cmd == "daemon":
@@ -331,35 +325,41 @@ def minutes_of(text: str) -> float:
 def loop_cmd(args) -> None:
     c = args.loop_cmd
     if c == "start":
-        body = {"dir": os.path.abspath(args.dir), "goal": args.goal, "minutes": minutes_of(args.time), "kind": args.kind,
-                "mode": args.mode}
-        body.update({k: getattr(args, k) for k in ("check", "main") if getattr(args, k)})
-        print(call("POST", "/loops", body)["id"])
+        from .pursue import options
+        body = {"text": args.goal, "loop": True, "minutes": minutes_of(args.time), **({"check": args.check} if args.check else {})}
+        try:
+            options(body)
+        except ValueError as e:
+            sys.exit(str(e))
+        d = os.path.realpath(args.dir)
+        if any(os.path.realpath(x["dir"]) == d for x in call("GET", "/loops")):  # before there's a chat that can't start
+            sys.exit("another loop is already working in this folder")
+        sid = call("POST", "/sessions", {"dir": d, "title": "", "kind": args.kind, "request": args.goal})["id"]
+        call("POST", f"/sessions/{sid}/prompt", body)
+        print(sid)
     elif c == "ls":
-        for x in call("GET", "/loops"):
-            n = x.get("counts") or {}
-            print(f"{x['id']}  {x['status']:8} {x.get('phase') or '':8} kept={n.get('kept', 0)} "
-                  f"undone={n.get('reverted', 0) + n.get('failed', 0)}  {(x.get('title') or x['goal'])[:40]:40}  {x['dir']}")
+        for x in call("GET", "/sessions"):
+            if x.get("run"):
+                print(f"{x['id']}  {loop_line(x['run']):44}  {(x['title'] or x['goal'])[:40]:40}  {x['dir']}")
     elif c == "status":
-        x = call("GET", f"/loops/{args.id}")
-        n = x.get("counts") or {}
-        left = max(0, round((x.get("deadline", 0) - time.time()) / 60))
-        print(f"{x['id']}  {x['status']}  {x.get('phase') or ''}  kept {n.get('kept', 0)}, undone "
-              f"{n.get('reverted', 0) + n.get('failed', 0)}  ({left} min left)")
-        print(f"goal: {x.get('goal')}\ndir: {x.get('dir')}")
-        for r in (x.get("journal") or [])[-5:]:
-            print(f"  #{r.get('n')} {r.get('outcome')}: {r.get('item')} ({str(r.get('reason'))[:100]})")
+        x = call("GET", f"/sessions/{args.id}")
+        if not x.get("run"):
+            sys.exit("no loop or goal in this chat")
+        print(f"{x['id']}  {loop_line(x['run'])}\ngoal: {x['goal']}\ndir: {x['dir']}")
+        for k in x["run"]["checks"]:
+            print(f"  [{'x' if k['met'] else ' '}] {k['text']}")
+        if x["run"].get("why"):
+            print(x["run"]["why"])
     elif c == "resume":
-        print(call("POST", f"/loops/{args.id}/resume", {})["status"])
+        print(loop_line(call("POST", f"/sessions/{args.id}/run", {"action": "resume"})["run"]))
     elif c == "stop":
-        print(call("POST", f"/loops/{args.id}/stop"))
-    elif c == "report":
-        x = call("GET", f"/loops/{args.id}")
-        if x.get("report"):
-            print(x["report"], end="")
-        else:
-            p = Path(x["dir"]) / ".luma" / "loops" / x["id"] / "report.md"
-            print(p.read_text() if p.exists() else f"no report yet (loop is {x['status']})", end="")
+        print(call("POST", f"/loops/{args.id}/stop")["status"])
+
+
+def loop_line(r: dict) -> str:
+    met = sum(bool(k["met"]) for k in r["checks"])
+    left = f", {max(0, round((r['deadline'] - time.time()) / 60))} min left" if r["status"] == "running" else ""
+    return f"{r['status']}, pass {r['pass']}, {met} of {len(r['checks'])} checks{left}"
 
 
 def skills_cmd(args) -> None:

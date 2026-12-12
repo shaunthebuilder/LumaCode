@@ -351,57 +351,6 @@ kbd { font: 11px var(--mono); opacity: .8; }
 .queued { flex-basis: 100%; display: grid; gap: 2px; }
 .q-item { font-size: 12.5px; color: var(--muted); padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* ---- sidebar loops ---- */
-.loop-list { display: flex; flex-direction: column; }
-.loop-row { align-items: flex-start; }
-.loop-row .dot { margin-top: 5px; }
-.lr-text { display: flex; flex-direction: column; min-width: 0; flex: 1; text-align: left; }
-.lr-text .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lr-meta { font-size: 11.5px; color: var(--muted); }
-
-/* ---- loop board ---- */
-.loop-board { max-width: 720px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; padding-bottom: 32px; }
-.lb-top { display: flex; align-items: center; gap: 8px; min-height: 32px; }
-.lb-top .spacer { flex: 1; }
-.lb-top .btn { font-size: 13px; padding: 5px 12px; }
-.lb-status { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-variant-numeric: tabular-nums; }
-.lb-headline { margin: 0; font-size: 15px; line-height: 1.55; }
-.lb-goal p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.lb-goal.open p { display: block; }
-.lb-phases { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; font-size: 13px; }
-.lb-phases li { display: flex; align-items: center; gap: 7px; color: var(--muted); }
-.lb-phases li + li::before { content: ""; width: 28px; height: 1px; margin: 0 10px; background: var(--line); }
-.lb-mark { display: grid; place-items: center; width: 14px; height: 14px; border: 1.5px solid var(--line); border-radius: 50%; }
-.lb-phases .past { color: var(--ink); }
-.lb-phases .past .lb-mark { color: var(--card); background: var(--ok); border-color: var(--ok); }
-.lb-phases .on { color: var(--ink); font-weight: 600; }
-.lb-phases .on .lb-mark { border-color: var(--accent); border-right-color: transparent; animation: lb-spin 1s linear infinite; }
-.lb-phases .cut .lb-mark { border-color: var(--muted); }
-@keyframes lb-spin { to { transform: rotate(360deg); } }
-.lb-now { padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); display: flex; flex-direction: column; gap: 4px; }
-.lb-live { display: flex; gap: 12px; font-size: 13px; color: var(--muted); }
-.lb-doing { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lb-time { min-width: 52px; text-align: right; }
-.lb-clock, .lb-time { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.lb-item { font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
-.lb-shot { width: 100%; border: 1px solid var(--line); border-radius: var(--r-lg); display: block; }
-.lb-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.lb-step { display: flex; align-items: baseline; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
-.lb-step:first-child { border-top: 0; }
-.lb-ic { flex: none; align-self: flex-start; margin-top: 4px; color: var(--muted); }
-.lb-step.o-kept .lb-ic, .lb-step.o-done .lb-ic { color: var(--ok); }
-.lb-step.o-broken .lb-ic { color: var(--wait); }
-.lb-step.o-undone .lb-item, .lb-step.o-failed .lb-item { color: var(--muted); }
-.lb-main { flex: 1; min-width: 0; }
-.lb-why { font-size: 13px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
-.lb-view { opacity: 0; transition: opacity var(--ease); }
-.lb-step:hover .lb-view, .lb-view:focus-visible { opacity: 1; }
-.lb-fold > summary { font-size: 13px; cursor: pointer; padding: 4px 0; }
-.lb-todo { margin: 6px 0 0; padding-left: 20px; font-size: 14px; line-height: 1.6; }
-.lb-plan { font-size: 14px; padding: 4px 0 0; }
-.lb-plan h1 { font-size: 18px; margin: 8px 0; } .panel .lb-plan h2 { font: 600 14px var(--sans); margin: 16px 0 4px; }
-@media (prefers-reduced-motion: reduce) { .lb-phases .on .lb-mark { animation: none; border-right-color: var(--accent); } }
-
 /* ---- 2026-12 UX pass: project sidebar, one-box composer, menus, skill switches ---- */
 .side-link kbd { margin-left: auto; font: 11px var(--sans); color: var(--muted); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; }
 .side-link svg { flex: none; color: var(--muted); }
@@ -426,7 +375,6 @@ kbd { font: 11px var(--mono); opacity: .8; }
 .more-link:hover { color: var(--ink); }
 .older > summary { font-size: 12px; color: var(--muted); padding: 6px 8px; cursor: pointer; list-style: none; }
 .older > summary::-webkit-details-marker { display: none; }
-.loop-row .lr-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .side-empty { color: var(--muted); font-size: 13px; padding: 8px; }
 
 .home { display: flex; flex-direction: column; }

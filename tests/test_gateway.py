@@ -93,9 +93,6 @@ def test_card_follows_the_latest_request(tmp_path, monkeypatch):
     assert s.meta["goal"] == ASKS[0]  # the sidebar names the session by it
     st = (tmp_path / "p" / ".luma" / "state.md").read_text()
     assert st.count("Latest request: ") == 1 and "Latest request: I'm removing the constraint" in st and "like galactica" in st
-    s.meta["loop"] = "L1"
-    asyncio.run(s._run_prompt("[Harness] Make one improvement"))
-    assert "[Harness] Make" not in s.gateway_card()
 
 
 def test_usage_parsed_from_recorded_sse_tail():

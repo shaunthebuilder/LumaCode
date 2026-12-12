@@ -39,7 +39,7 @@ Mac app: SwiftUI shell (menu bar, notifications, hotkey, drag-and-drop, Quick Lo
      |                    '-- every model call --> gateway :7789/s/<session>/v1
      |-- model gateway --> Splash :8002 (Qwen4): focus card, stream guard, retries, priority, telemetry
      |-- permission gateway (rules, judge via /v1/judgments, park queue)
-     |-- loop engine (iterations, verify, keep/revert, stuck ladder)
+     |-- goal and loop (use the result, judge it, send back what's missing)
      |-- memory writer + SQLite FTS5 index
      |-- model manager (Inkling swap, claude -p advisor)
      '-- notifier, audit log, event log (JSONL)
@@ -104,29 +104,31 @@ Qwen fills small JSON specs; scripts do the building and refuse bad input with n
    No send tool exists at all.
 3. **Taint.** A session that has read web content can't take an outbound action without you.
 4. **Judge** for the gray zone. Qwen4 itself through Splash's `/v1/judgments` gives zero-decode logits in 0.3 s with no extra RAM. It sees the canonicalised action and your original request, never tool output. AgentDoG-Qwen3-4B (2.5 GB) is the fallback if our replay set shows Qwen4 judging badly.
-5. **Decisions go to you.** The dependent task parks, everything else keeps running, and a native notification offers Approve and Deny. Away from the Mac, ntfy can carry the same buttons with a signed one-time token; Work projects can be set to send status only. When Qwen needs your input it ends its turn with the question (Qwen Code's ask-user tool is off); in an unattended run the loop answers from `program.md` or parks the item.
+5. **Decisions go to you.** The dependent task parks, everything else keeps running, and a native notification offers Approve and Deny. Away from the Mac, ntfy can carry the same buttons with a signed one-time token; Work projects can be set to send status only. When Qwen needs your input it ends its turn with the question (Qwen Code's ask-user tool is off); during a goal or loop, an approval nobody answers within 3 minutes is refused and the model finds another way.
 6. **Undo.** A git checkpoint at every step (a shadow repo if the project has none), `cp -c` clones for documents, and an append-only audit log (`chflags uappnd`).
 7. **The daemon's own API is locked.** It listens only on 127.0.0.1, rejects any request whose Host isn't its own (which stops DNS rebinding), and needs a token from a file the sandbox can't read. The sandbox's network allow-list includes the gateway port and never the control port, so the model can't approve its own actions.
 
-## 5. Loop engine (long and overnight work)
+## 5. Goal and Loop (long work in an ordinary chat)
 
-Give it a goal and some time (5 minutes to 24 hours). It decides whether there's already something to improve, plans, builds a complete first version if there isn't one, then improves it one change at a time.
+Two switches on a message, not a separate workflow. **Goal** is a finish line: work until everything asked for is there, 2 hours at most. **Loop** is a clock: work for 5 minutes to 24 hours, 30 minutes unless the user changes it. With both on, whichever comes first ends it. The engine is `lumacode/pursue.py`, and the parts that look at the work are in `lumacode/checks.py`.
 
-**Decide.** An empty folder means build. A folder with code gets one zero-decode question: is a working version of this request already here? The board shows the answer and the reason.
+**One pass.** The model takes an ordinary turn in the chat. Then the harness uses the result, a separate model call judges it, and whatever is missing or broken goes back as the next turn of the same chat. The harness decides when it's done, never the model in the chat.
 
-**Plan.** One session turns the request into `plan.md`: every ask and what it means here, one decision about the screen, the full inventory with names and numbers, the look, the build order, and 8 to 12 checks for "done". A second turn reads the plan against the request and fills the gaps. For an existing project the harness uses it first, and the plan lists what to change.
+**The checklist.** One call turns the user's own messages into checks, and it's redone when the user says something new. A message typed while the model works reaches it after its next tool call.
 
-**Build.** One long session builds the whole plan. Then the harness uses the result itself, a critic reads the request, the checks, the code and the pictures and lists what's broken or missing, and the builder fixes that, for up to four rounds. The first version is never compared with an empty folder and never thrown away; if a later round breaks it, the last version that worked comes back. It's allowed to run past the given time (by half of it, at most 20 minutes), because half a build is worth nothing.
+**Using it.** The user's check command, if there is one. A web page or game is opened at 1440x900, played for 20 seconds and photographed (`appcheck.play`), which reports facts: errors with line numbers, whether the picture moves, how much of the window the canvas fills, frames a second. Word and PowerPoint files are rendered to pictures. The model has the page check as a tool too (`app_check` with `play`).
 
-**Improve.** Each change gets a fresh session. The harness uses the result before and after. A crash, a frozen screen, a shrunken canvas or a lost frame rate gets one repair turn, then the change is undone. Otherwise the critic sees the full code change and both sets of pictures and answers two questions: was it really done, and did anything get worse? Only a "no" to the first or a named "yes" to the second undoes it. When the list runs out, a new review refills it; two empty reviews end the loop early.
+**The judge** sees the messages, the checklist, the code, the facts and the pictures, and says which checks aren't met, what's broken, and whether a person could use it at all. It can be wrong, so when the builder has looked twice and says a check is already met, that settles it.
 
-**Using it** (`appcheck.play`). Opens the page at 1440x900, presses Start, steers with mouse and keys for 20 seconds, takes four pictures, resizes the window, and reports facts: errors with line numbers, whether the picture moves, how much of the window the canvas fills, frames a second. Builders have the same tool as `app_check` with `play`.
+**Improving.** When a loop has everything and time is left, its own call scores the areas that matter for this kind of work, takes the weakest, and asks for one big change in each. The next round moves to other areas, and an idea that was tried isn't offered again. Asked together with the checklist, the model kept refining its last idea: 7 of 10 passes on one detail.
 
-**Stop, quit and restart.** Stop cancels whatever is running, in any phase, within a second or two. An improvement that was half done is undone; a first build that was half done stays. Quitting the app asks whether a running loop should carry on. After a daemon crash or update the loop carries on by itself if the gap was under 10 minutes; after a longer one it waits for Resume. Time spent paused isn't charged.
+**Going back.** Each version that works is kept in a private git in the session's own folder, never in the project's. If the last one doesn't work at the end, the newest one that did comes back. If nothing usable exists when the time is up, the run gets half as much time again (5 to 20 minutes) to fix only that.
 
-**Limits.** 200 tool calls for a build, 60 for an improvement, 7 minutes of silence ends a session, 2 attempts per improvement. A loop pauses on battery only at 20% or less. An approval nobody answers in a minute is refused and the model finds another way.
+**When it stops by itself.** Goal met, time up, three passes without progress (a loop leaves what it can't crack and works on something else), two checks in a row that fail to run, a nearly empty battery, or four failed turns in a row. A turn may run 3 minutes past the end before it's cut off. The model hears about time once, in the last 3 minutes; shown a budget earlier, it wrapped up too soon.
 
-**What the first version got wrong** (2026-12-12). It split the goal into 15 small items and judged each one against an empty folder through `git diff --stat`, which leaves out new files, so it saw "no change" and threw away seven complete games in the first 13 minutes. Its picture check only ever saw the start screen. The planning step had no plan in it. And the web guide asked for a fixed-size canvas, so games came out phone-shaped.
+**Stop, quit and restart.** Stop works within a second or two, in any phase. Quitting the app asks whether a running loop should carry on. After a crash or update of the service it carries on by itself if the gap was under 10 minutes; after a longer one it waits for Resume. A fresh Qwen Code process is given the user's earlier requests and the guides the chat was using.
+
+**What came before** (until 2026-12-12). The first engine split the goal into 15 small items and judged each against an empty folder through `git diff --stat`, which leaves out new files, so it threw away seven complete games in 13 minutes. The second planned, built and improved in separate sessions, with its own board. On the same prompt and the same 30 minutes it spent all its time on a first version, while the chat's loop had one in under 7 minutes and improved it in four passes; the comparison is in [PLAN-loop-in-chat.md](PLAN-loop-in-chat.md), step 9. Its handoffs cost more than the clean context was worth.
 
 ## 6. The app (native shell around a web UI)
 
@@ -135,8 +137,8 @@ Give it a goal and some time (5 minutes to 24 hours). It decides whether there's
 - A transcript with streamed thinking, collapsible tool cards, inline approvals and a pinned task list from Qwen Code's plan updates.
 - A preview pane: HTML live, decks and docs as rendered pages that refresh after every build, images, and a diff view.
 - An approvals inbox for parked actions.
-- A loop board: the phase, what it's doing right now, the latest pictures, every step with its outcome and reason, what's next, and the plan.
-- A composer with the work-kind pill, a Loop toggle with hours and minutes, attachments, and a Stop button.
+- For a goal or loop: a bar with the pass, the time left and the checklist, one line per pass in the chat, and a summary at the end.
+- A composer with the work-kind pill, Goal and Loop buttons with a time row, attachments, and a Stop button.
 - Model status from the gateway: the loaded model, tok/s and a context gauge.
 - An email card with a Copy button that puts both rich text and plain text on the clipboard.
 

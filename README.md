@@ -4,7 +4,7 @@ LumaCode is a local-first agent harness for Qwen4 on Apple Silicon. It runs codi
 
 ## Download
 
-[LumaCode-0.3.zip](LumaCode-0.3.zip) is the native Mac app: a window onto the LumaCode UI with a menu-bar item, approval notifications you can answer in place, a Dock badge for pending approvals, and Option+Cmd+L to bring it forward. It is ad-hoc signed, so the first launch needs right-click > Open.
+[LumaCode-0.4.zip](LumaCode-0.4.zip) is the native Mac app: a window onto the LumaCode UI with a menu-bar item, approval notifications you can answer in place, a Dock badge for pending approvals, and Option+Cmd+L to bring it forward. It is ad-hoc signed, so the first launch needs right-click > Open.
 
 It has six parts:
 
@@ -13,7 +13,7 @@ It has six parts:
 - **Permission gateway**: every tool call is allowed, denied, or sent to a judge and then to you.
 - **Memory**: a global profile plus per-project notes in `<project>/.luma/`, which the harness writes itself; changes the agent proposes wait for your review.
 - **Work kinds**: each session runs as Write, Build or Research, with its own short prompt and only the tools that kind needs.
-- **Loops**: give it a goal and some time, from 15 minutes to a night, and it plans, builds and then improves the result on its own.
+- **Goal and Loop**: two switches on any message. Goal keeps working until everything you asked for is there; Loop keeps improving the result for as long as you say.
 
 The design is in [docs/DESIGN.md](docs/DESIGN.md) and the build plan in [docs/PLAN.md](docs/PLAN.md).
 
@@ -52,22 +52,29 @@ bin/luma memory proposals           # review memory the agent proposed
 bin/luma daemon stop
 ```
 
-## Loops
+## Goal and Loop
 
-Press Loop in the composer, set the hours and minutes, and describe what you want. Or from the command line:
+Both are buttons under the message box, and both work in an ordinary chat. You can also type `/goal` or `/loop`, or just write "keep going in a loop for an hour".
+
+- **Goal** works until everything you asked for is there. It stops after 2 hours, or after three passes in a row that bring it no further.
+- **Loop** works for a set time, from 5 minutes to 24 hours. It starts at 30 minutes, every time. Once everything you asked for is there, it picks the weakest areas and improves those.
+- **Both on** stops at whichever comes first.
+
+After each pass LumaCode uses the result itself: it runs your check command, opens the page, plays the game, or looks at the document's pages. A separate call to the model compares what it found with a checklist made from your messages, and whatever is missing or broken goes back into the chat. You can write to it while it works, and what you say joins the checklist.
+
+Stop ends it within seconds. If the final version doesn't work when the time is up, LumaCode puts back the last one that did. It keeps working versions only for that, not as a history, so commit your own work if you want to go back further. When you quit the app during a loop, it asks whether the loop should carry on. After a break of more than 10 minutes a loop waits for you to press Resume.
+
+From the command line, a loop is the same kind of chat, so you can open it in the app:
 
 ```sh
 bin/luma loop start ~/code/mygame --goal "An arcade shooter in one HTML file" --time 45m
 bin/luma loop ls
+bin/luma loop status <id>
 bin/luma loop stop <id>
 bin/luma loop resume <id>
 ```
 
-A loop first works out whether there's already something to improve. If there isn't, it writes a plan and builds the whole first version before any polishing starts. Then it makes one improvement at a time: it uses the result itself (opens the page, plays the game, takes pictures), keeps what got better and undoes what didn't. Every step is a git commit, so you can go back to any of them.
-
-Stop takes effect within seconds and keeps the last good version. When you quit the app while a loop is running, it asks whether the loop should carry on. After a long break a loop waits for you to press Resume.
-
-What to expect: the model is small, so a first version takes 10 to 30 minutes and can run a little past the time you gave. The time is spent on your Mac, so it's best plugged in.
+What to expect: the model is small, so a first version of a game took 7 to 11 minutes in testing, and a loop can run a few minutes past the time you gave. If the result still can't be used when the time is up, it gets 5 to 20 minutes more to fix only that. All of it runs on your Mac, so it's best plugged in.
 
 To start the daemon at login: `luma daemon install` (and `luma daemon uninstall` to remove it). This renders `launchd/lumacode.plist.template` into `~/Library/LaunchAgents`.
 

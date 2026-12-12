@@ -1,5 +1,4 @@
-"""Looking at the work: find it, use it, and ask the model about it. Shared by the chat's goal and loop runs (pursue.py)
-and the older loop engine (loop.py)."""
+"""Looking at the work: find it, use it, and ask the model about it. Used by the chat's goal and loop runs (pursue.py)."""
 from __future__ import annotations
 
 import asyncio

@@ -178,20 +178,19 @@ function isTestDir(dir, sessions) {
 const PROJECT_SHOW = 5;
 const sideState = JSON.parse(localStorage.getItem("luma-side") || '{"closed":{},"more":{}}');
 const saveSide = () => localStorage.setItem("luma-side", JSON.stringify(sideState));
-// Loop iterations run as their own sessions titled "loop"; the loop itself stands for them in the list.
-const isLoopRun = (s) => s.title === "loop";
+// Up to 0.3 each step of a loop ran as its own session titled "loop". They stay out of the list.
+const isOldStep = (s) => s.title === "loop";
 
 function renderSidebar() {
   const list = $("session-list");
   list.replaceChildren();
   const projects = new Map();
   const touch = (dir, t) => {
-    if (!projects.has(dir)) projects.set(dir, { dir, last: "", sessions: [], loops: [] });
+    if (!projects.has(dir)) projects.set(dir, { dir, last: "", sessions: [] });
     const p = projects.get(dir); if ((t || "") > p.last) p.last = t || "";
     return p;
   };
-  for (const s of state.sessions) { if (!isLoopRun(s)) touch(s.dir, s.created).sessions.push(s); }
-  for (const l of state.loops || []) touch(l.dir, l.started ? new Date(l.started * 1000).toISOString() : "").loops.push(l);
+  for (const s of state.sessions) { if (!isOldStep(s)) touch(s.dir, s.created).sessions.push(s); }
   if (!projects.size) {
     list.append(el("p", "side-empty", "No projects yet. Describe a task on the home screen to start one."));
     return;
@@ -217,14 +216,11 @@ function renderSidebar() {
     add.addEventListener("click", () => goHome(p.dir));
     head.append(tog, add); g.append(head);
     if (closed) return g;
-    const rows = [...p.loops.map((l) => ({ t: String(l.started || ""), loop: l })),
-      ...p.sessions.map((s) => ({ t: s.created || "", s }))].sort((a, b) => {
-        const live = (x) => (x.loop ? LOOP_LIVE.has(x.loop.status) : sessionStatus(x.s) === "running") ? 1 : 0;
-        return live(b) - live(a) || (b.s?.created || "").localeCompare(a.s?.created || "");
-      });
+    const live = (x) => sessionStatus(x) === "running" ? 1 : 0;
+    const rows = [...p.sessions].sort((a, b) => live(b) - live(a) || (b.created || "").localeCompare(a.created || ""));
     const showAll = !!sideState.more[p.dir];
     const shown = showAll ? rows : rows.slice(0, PROJECT_SHOW);
-    for (const r of shown) g.append(r.loop ? loopRow(r.loop) : sessionRow(r.s));
+    for (const r of shown) g.append(sessionRow(r));
     if (rows.length > PROJECT_SHOW) {
       const more = el("button", "more-link", showAll ? "Show less" : `Show ${rows.length - PROJECT_SHOW} more`); more.type = "button";
       more.addEventListener("click", () => { sideState.more[p.dir] = !showAll || undefined; saveSide(); renderSidebar(); });
@@ -598,21 +594,14 @@ function skillMenu(ta) {
   }, true);
 }
 
-// ---- loops ------------------------------------------------------------------
-state.loops = []; state.loopId = null; state.loop = null;
-const LOOP_LIVE = new Set(["running", "paused", "stopping"]);
-const LOOP_PHASE = { decide: "Starting", plan: "Planning", build: "Building", improve: "Improving" };
-const LOOP_LABEL = { paused: "Paused", stopping: "Stopping", done: "Finished", stopped: "Stopped", interrupted: "Interrupted", failed: "Failed" };
-const LOOP_DOT = { running: "running", paused: "approval", stopping: "running", done: "idle", stopped: "ended", interrupted: "approval", failed: "error" };
-const loopState = (l) => l.status === "running" ? LOOP_PHASE[l.phase] || "Running" : LOOP_LABEL[l.status] || "Finished";
-const loopTitle = (l) => l.title || short(l.goal, 60);
+// ---- goal and loop ----------------------------------------------------------
 const svgIcon = (d, size = 14) => {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), q = document.createElementNS("http://www.w3.org/2000/svg", "path");
   for (const [k, v] of [["viewBox", "0 0 16 16"], ["width", size], ["height", size], ["aria-hidden", "true"]]) s.setAttribute(k, v);
   for (const [k, v] of [["d", d], ["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "1.6"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"]]) q.setAttribute(k, v);
   s.append(q); return s;
 };
-const ICON = { ok: "M3.5 8.5l3 3 6-7", undo: "M5.5 3.5L2.5 6.5l3 3M3 6.5h6.2a3.8 3.8 0 010 7.6H6", warn: "M8 4v5M8 12v.01", stop: "M5 5h6v6H5z", no: "M4.5 4.5l7 7M11.5 4.5l-7 7" };
+const ICON = { ok: "M3.5 8.5l3 3 6-7" };
 
 // Goal and loop in the composers. Either button switches one on; so do the words of the message (runWords), until the
 // user clicks it off. A loop always needs a time: it starts at 30 minutes, every time.
@@ -777,64 +766,6 @@ function renderQueued() {
   box.replaceChildren(...q.map((t) => el("div", "q-item", `Goes in next: ${short(t, 140)}`)));
 }
 
-// Sidebar
-function fmtLeft(l) {
-  if (!LOOP_LIVE.has(l.status)) return "";
-  const s = (l.deadline || 0) - Date.now() / 1000;
-  if (s <= 0) return l.phase === "improve" ? "wrapping up" : "finishing the first version";
-  return s < 60 ? "under a minute left" : fmtMin(s / 60) + " left";
-}
-const loopLine = (l) => [loopState(l), fmtLeft(l)].filter(Boolean).join(" · ");
-function loopDot(l) {
-  const d = el("span", "dot " + (LOOP_DOT[l.status] || "idle"));
-  d.setAttribute("role", "img"); d.setAttribute("aria-label", loopState(l)); d.title = loopState(l);
-  return d;
-}
-async function refreshLoops() {
-  try { state.loops = (await api("GET", "/loops")).filter((l) => !l.id.startsWith("run-")); } catch { return; }  // a chat's own loop shows on its row
-  renderLoops();
-}
-function loopRow(l) {
-  const b = el("button", "session-row loop-row"); b.type = "button";
-  if (state.panel === "loop" && state.loopId === l.id) b.setAttribute("aria-current", "true");
-  const txt = el("span", "lr-text");
-  txt.append(el("span", "t", "↻ " + loopTitle(l)), el("span", "lr-meta", loopLine(l)));
-  b.append(txt, loopDot(l));
-  b.title = short(l.goal, 300);
-  b.setAttribute("aria-label", `Loop: ${loopTitle(l)}, ${loopLine(l)}`);
-  b.addEventListener("click", () => { openLoop(l.id); $("sidebar").classList.remove("open"); });
-  return b;
-}
-function renderLoops() {
-  const live = state.loops.filter((l) => LOOP_LIVE.has(l.status) || l.status === "interrupted").sort((a, b) => (b.started || 0) - (a.started || 0));
-  const nav = $("loop-list"); nav.hidden = !live.length;
-  nav.replaceChildren(el("div", "side-h", "Loops"), ...live.map(loopRow));
-  renderSidebar();
-}
-function openLoop(id) {
-  if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
-  state.current = null; state.running = false;
-  pvReset(); setPreviewOpen(false, false); setPlan(null); setGauge(0);
-  $("reconnect").hidden = true;
-  state.loopId = id; state.loop = null; state.loopSig = "";
-  $("panel").replaceChildren();
-  renderHeader(); showPanel("loop"); renderSidebar();
-}
-window.lumaOpenLoop = (id) => id.startsWith("run-") ? openSession(id.slice(4)) : openLoop(id);
-
-// The board. Rebuilt only when something happened; between times just the clock and the live line move.
-const loopShots = new Map();
-async function loopImage(d, name, alt) {
-  const key = `${d.id}/${name}`;
-  if (!loopShots.has(key)) {
-    const r = await fetch(`/loops/${d.id}/shots/${encodeURIComponent(name)}`, { headers: { "X-Luma-Token": TOKEN } });
-    if (!r.ok) return null;
-    if (loopShots.size > 24) { const [k, u] = loopShots.entries().next().value; URL.revokeObjectURL(u); loopShots.delete(k); }
-    loopShots.set(key, URL.createObjectURL(await r.blob()));
-  }
-  const img = el("img", "lb-shot"); img.src = loopShots.get(key); img.alt = alt; return img;
-}
-const fmtSecs = (s) => s == null ? "" : s < 60 ? `${Math.round(s)}s` : `${Math.floor(s / 60)}m ${String(Math.round(s % 60)).padStart(2, "0")}s`;
 function loopBtn(label, cls, fn) {
   const b = el("button", "btn " + cls, label); b.type = "button";
   b.addEventListener("click", async () => {
@@ -843,107 +774,8 @@ function loopBtn(label, cls, fn) {
   });
   return b;
 }
-async function stopLoop(id, b) {
-  b.textContent = "Stopping…";
-  await api("POST", `/loops/${id}/stop`);
-  await refreshLoops(); await renderLoop();
-}
-const STEP_ICON = { kept: "ok", done: "ok", broken: "warn", undone: "undo", failed: "no", stopped: "stop" };
-const STEP_WORD = { undone: "Undone", failed: "Didn't work out", broken: "Needs fixing", stopped: "" };
-function loopStep(j) {
-  const li = el("li", "lb-step o-" + j.outcome), ic = el("span", "lb-ic"), main = el("div", "lb-main");
-  ic.append(svgIcon(ICON[STEP_ICON[j.outcome] || "ok"], 13));
-  main.append(el("div", "lb-item", j.item || ""));
-  const why = [STEP_WORD[j.outcome], j.reason].filter(Boolean).join(": ");
-  if (why) main.append(el("div", "lb-why", short(why, 320)));
-  li.append(ic, main);
-  if (j.session && state.sessions.some((s) => s.id === j.session)) {
-    const b = el("button", "lf-link lb-view", "View"); b.type = "button"; b.setAttribute("aria-label", `View the work for: ${short(j.item, 60)}`);
-    b.addEventListener("click", () => openSession(j.session)); li.append(b);
-  }
-  li.append(el("span", "lb-time", fmtSecs(j.seconds)));
-  return li;
-}
-function loopFold(key, label, count, body, open) {
-  const d = el("details", "lb-fold"); d.dataset.key = key; d.open = !!open;
-  const s = el("summary", "", label); if (count) s.append(el("span", "muted", " " + count));
-  d.append(s, body); return d;
-}
-function loopPhases(d) {
-  const order = d.mode === "improve" ? ["plan", "improve"] : ["plan", "build", "improve"], at = order.indexOf(d.phase === "decide" ? "plan" : d.phase);
-  const over = !LOOP_LIVE.has(d.status), ol = el("ol", "lb-phases");
-  order.forEach((k, i) => {
-    const st = i < at || (d.status === "done" && i <= at) ? "past" : i === at ? (over ? "cut" : "on") : "next";
-    const li = el("li", st); if (st === "on") li.setAttribute("aria-current", "step");
-    const m = el("span", "lb-mark"); if (st === "past") m.append(svgIcon(ICON.ok, 10));
-    li.append(m, document.createTextNode({ plan: "Plan", build: "Build", improve: "Improve" }[k])); ol.append(li);
-  });
-  return ol;
-}
-function loopTick(d) {
-  const q = (s) => $("panel").querySelector(s);
-  if (q(".lb-status-text")) q(".lb-status-text").textContent = [loopState(d), fmtLeft(d)].filter(Boolean).join(" · ");
-  const last = (d.live || []).at(-1);
-  if (q(".lb-doing")) q(".lb-doing").textContent = d.status === "paused" ? d.note || "Paused" : last ? last.text : "Thinking it through";
-  if (q(".lb-clock") && d.now) q(".lb-clock").textContent = fmtSecs(Math.max(0, Date.now() / 1000 - d.now.started));
-}
-async function renderLoop() {
-  const id = state.loopId; if (!id) return;
-  let d;
-  try { d = await api("GET", `/loops/${id}`); }
-  catch (e) { if (!state.loop) $("panel").replaceChildren(el("p", "error-text", `Could not load the loop: ${e.message || e}`)); return; }
-  if (state.panel !== "loop" || state.loopId !== id) return;
-  state.loop = d;
-  $("s-title").textContent = loopTitle(d); $("s-dir").textContent = tildify(d.dir);
-  const live = LOOP_LIVE.has(d.status), journal = d.journal || [];
-  const sig = JSON.stringify([d.status, d.phase, d.title, d.now && [d.now.title, d.now.session], journal.length, d.backlog, d.last?.shot, d.plan?.length, d.headline]);
-  if (sig === state.loopSig) { loopTick(d); return; }
-  const shot = d.last?.shot ? await loopImage(d, d.last.shot, "The latest version in use, at four moments") : null;
-  if (state.panel !== "loop" || state.loopId !== id) return;
-  const panel = $("panel"), y = panel.scrollTop, open = new Map([...panel.querySelectorAll("details[data-key]")].map((x) => [x.dataset.key, x.open]));
-  const wasOpen = (k, def) => open.has(k) ? open.get(k) : def;
-  const board = el("div", "loop-board");
-
-  // Where it stands, and the one thing to do about it
-  const top = el("div", "lb-top"), st = el("div", "lb-status");
-  st.append(loopDot(d), el("span", "lb-status-text"));
-  top.append(st, el("span", "spacer"));
-  const sid = d.session || journal.findLast?.((j) => j.session)?.session, page = d.last?.page;
-  if (page && sid) top.append(loopBtn(`Open ${page.split("/").pop()}`, live ? "" : "primary", () => api("POST", `/sessions/${sid}/open`, { path: page, reveal: false })));
-  if (live) { const b = loopBtn("Stop", "", (x) => stopLoop(id, x)); if (d.status === "stopping") { b.disabled = true; b.textContent = "Stopping…"; } top.append(b); }
-  else if ("phase" in d) {
-    const left = (d.left || 0) / 60;
-    top.append(loopBtn(left > 1 ? `Resume · ${fmtMin(left)} left` : `Keep going · ${fmtMin(d.minutes || 60)}`, page ? "" : "primary",
-      async () => { await api("POST", `/loops/${id}/resume`, {}); await refreshLoops(); await renderLoop(); }));
-  }
-  board.append(top);
-  const head = [d.headline, d.status === "interrupted" && "It was cut off when LumaCode's background service stopped, and it carries on only if you resume it."].filter(Boolean).join(" ");
-  if (!live && head) board.append(el("p", "lb-headline", head));
-
-  const goal = el("div", "lb-goal"); goal.append(el("p", "", d.goal));
-  board.append(goal);
-  if ("phase" in d) board.append(loopPhases(d));
-  if (live && d.now) {
-    const now = el("div", "lb-now"), line = el("div", "lb-live"); now.append(el("div", "lb-item", d.now.title));
-    const doing = el("span", "lb-doing"); doing.setAttribute("role", "status");
-    line.append(doing, el("span", "lb-clock"));
-    if (d.now.session) { const w = el("button", "lf-link", "Watch"); w.type = "button"; w.addEventListener("click", () => openSession(d.now.session)); line.append(w); }
-    now.append(line); board.append(now);
-  }
-  if (shot) board.append(shot);
-  if (journal.length) { const ul = el("ol", "lb-steps"); ul.append(...[...journal].reverse().map(loopStep)); board.append(ul); }
-  const todo = (d.backlog || []).filter((b) => b.status === "open");
-  if (todo.length) { const ul = el("ul", "lb-todo"); ul.append(...todo.map((b) => el("li", "", b.text))); board.append(loopFold("todo", live ? "Up next" : "Not done yet", todo.length, ul, wasOpen("todo", false))); }
-  if (d.plan) { const m = el("div", "msg assistant lb-plan"); renderMarkdown(m, d.plan); board.append(loopFold("plan", "Plan", "", m, wasOpen("plan", false))); }
-  panel.replaceChildren(board); panel.scrollTop = y; state.loopSig = sig;
-  const txt = goal.firstChild;
-  if (txt.scrollHeight > txt.clientHeight + 2) {
-    const more = el("button", "lf-link", "Show all"); more.type = "button"; more.setAttribute("aria-expanded", "false");
-    more.addEventListener("click", () => { const on = goal.classList.toggle("open"); more.textContent = on ? "Show less" : "Show all"; more.setAttribute("aria-expanded", String(on)); });
-    goal.append(more);
-  }
-  loopTick(d);
-}
+// The Mac app's menu opens the chat a loop belongs to.
+window.lumaOpenLoop = (id) => openSession(id.replace(/^run-/, ""));
 function bootLoops() {
   for (const p of ["h", "c"]) {
     loopFields(p);
@@ -951,9 +783,6 @@ function bootLoops() {
     $(p === "h" ? "h-input" : "input").addEventListener("input", () => syncWords(p));
   }
   setInterval(renderRun, 5000);
-  setInterval(() => {
-    if (state.panel === "loop" && !document.hidden && (!state.loop || LOOP_LIVE.has(state.loop.status))) renderLoop();
-  }, 2000);
 }
 
 // ---- command palette --------------------------------------------------------
@@ -980,9 +809,7 @@ function palActions() {
 }
 function renderPalette() {
   const q = $("pal-input").value.trim().toLowerCase();
-  const loops = [...state.loops].sort((a, b) => (b.started || 0) - (a.started || 0)).map((l) => ({
-    label: "Loop: " + loopTitle(l), hint: loopLine(l), run: () => openLoop(l.id) }));
-  const all = [...palActions(), ...loops, ...state.sessions.filter((s) => !isTestDir(s.dir)).sort(byNewest).map((s) => ({
+  const all = [...palActions(), ...state.sessions.filter((s) => !isTestDir(s.dir)).sort(byNewest).map((s) => ({
     label: displayTitle(s), hint: basename(s.dir) + " · " + rel(s.created), kind: s.kind, session: true, run: () => openSession(s.id) }))];
   pal.items = all.map((it) => [fuzzy(q, it.label + " " + it.hint), it]).filter(([sc]) => sc > 0)
     .sort((a, b) => (q ? b[0] - a[0] : 0)).map(([, it]) => it).slice(0, 40);
@@ -1116,7 +943,6 @@ async function refresh() {
       if (cur) { state.current = { ...cur, preview_base: state.current.preview_base }; renderHeader(); }
     }
     renderSidebar();
-    refreshLoops();
     if (!state.current && !state.panel) renderHome();
     setModelDot(status.model);
     syncModelLabel("h"); if (state.current) syncModelLabel("c");
@@ -2062,9 +1888,8 @@ function showPanel(name) {
   syncHome();
   if (name === "inbox") renderInbox();
   if (name === "settings") renderSettings();
-  if (name === "loop") renderLoop(); else state.loopId = name ? null : state.loopId;
   renderRun();
-  renderLoops();
+  renderSidebar();
 }
 
 async function decideApproval(id, decision, status, btns) {

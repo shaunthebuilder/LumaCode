@@ -35,10 +35,6 @@ def test_release_only_when_all_idle():
         await d._standby_after(0)
         assert hits == []
         d.sessions["a"].busy = False
-        d.loops = {"l1": SimpleNamespace(state={"status": "running"})}
-        await d._standby_after(0)
-        assert hits == []
-        d.loops["l1"].state["status"] = "done"
         await d._standby_after(0)
         await runner.cleanup()
     asyncio.run(go())

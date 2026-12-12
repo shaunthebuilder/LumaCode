@@ -6,7 +6,7 @@ import time
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from lumacode import daemon, memory, pursue
+from lumacode import checks, cli, daemon, memory, pursue
 from lumacode.config import PORT
 
 TOKEN = "t"
@@ -460,8 +460,11 @@ def test_extend_resume_and_restore_endpoints(kit):
             out += [await act(action="extend", minutes=15), await act(action="extend", minutes=1), await act(action="resume"),
                     await act(action="restore")]
             loops = await (await c.get("/loops", headers=H)).json()
-            return out, loops
-    out, loops = asyncio.run(fn())
+            # the Mac app's Stop, by the id it was given, and an id from before 0.4
+            stops = [(await c.post(f"/loops/{i}/stop", headers=H)).status for i in ("run-s1", "1212-0800-aaaa")]
+            return out, loops, stops
+    out, loops, stops = asyncio.run(fn())
+    assert stops == [200, 404]
     assert out == [404, 200, 400, 409, 409]
     assert s.meta["run"]["minutes"] == 45 and s.meta["run"]["deadline"] == t + 60 + 900
     assert loops[0]["id"] == "run-s1" and loops[0]["status"] == "running"
@@ -475,3 +478,72 @@ def test_asks_skip_go_aheads_and_long_histories_keep_the_newest(kit):
     assert pursue.asks(s) == ["make a game", "make it blue"]
     t = pursue.asks_text(["a" * 9000, "the newest ask"], 1000)
     assert t.endswith("2. the newest ask") and len(t) < 1100
+
+
+# ---- small parts ------------------------------------------------------------------------
+def test_regressions_are_measured():
+    a = {"ok": True, "problems": [], "facts": {"canvas_share": 1.0, "fps": 60}}
+    assert checks.regressions(a, {"ok": True, "problems": [], "facts": {"canvas_share": 0.35, "fps": 60}}) == ["The canvas went from 100% of the window to 35%."]
+    assert "slowed from 60 to 20" in checks.regressions(a, {"ok": True, "problems": ["It runs at 20"], "facts": {"canvas_share": 1.0, "fps": 20}})[0]
+    assert checks.regressions(a, a) == []
+
+
+def test_json_is_found_in_prose():
+    assert checks.parse_json('Sure:\n```json\n{"items": [1]}\n```')["items"] == [1]
+    with pytest.raises(ValueError):
+        checks.parse_json("no")
+
+
+def test_a_loop_does_not_wait_forever_for_an_approval(kit, tmp_path, monkeypatch):
+    s, _ = kit([], Judge({}))
+    monkeypatch.setattr(daemon, "APPROVALS", tmp_path / "approvals.jsonl")
+    monkeypatch.setattr(daemon, "AUDIT", tmp_path / "audit.log")
+    monkeypatch.setattr(daemon.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(daemon, "RUN_WAIT", 0.1)
+    s.d.policy["judge"]["url"] = "http://127.0.0.1:9/v1/judgments"  # nothing listens, so it goes to the user
+    s.d.policy["reviewer"] = {"enabled": False}
+    s.meta["run"] = {"status": "running", "checks": []}
+    params = {"toolCall": {"kind": "execute", "_meta": {"toolName": "run_shell_command"}, "rawInput": {"command": "npm install left-pad"}},
+              "options": [{"optionId": "proceed_once", "kind": "allow_once"}, {"optionId": "cancel", "kind": "reject_once"}]}
+    res = asyncio.run(asyncio.wait_for(s.d.gateway(s, params), 20))
+    assert res["outcome"].get("optionId") != "proceed_once"
+    assert [a["status"] for a in daemon.approvals_state().values()] == ["expired"]
+
+
+def test_cli_loop_commands(tmp_path, monkeypatch, capsys):
+    calls, here = [], []
+    run = {"status": "running", "pass": 2, "deadline": time.time() + 600, "why": "",
+           "checks": [{"text": "It has a score", "met": True}, {"text": "It has sound", "met": False}]}
+    chat = {"id": "s1", "dir": "/d", "title": "", "goal": "a game", "run": run}
+
+    def call(method, path, body=None):
+        calls.append((method, path, body))
+        if path == "/loops":
+            return here
+        if path == "/sessions":
+            return {"id": "s1"} if method == "POST" else [chat, {**chat, "id": "s2", "run": None}]
+        return {"status": "stopped"} if path.endswith("/stop") else chat
+    monkeypatch.setattr(cli, "call", call)
+
+    def luma(*argv):
+        calls.clear()
+        monkeypatch.setattr("sys.argv", ["luma", "loop", *argv])
+        cli.main()
+        return capsys.readouterr().out
+    assert luma("start", str(tmp_path), "--goal", "fun", "--time", "1h15m", "--check", "make") == "s1\n"
+    assert calls[-1] == ("POST", "/sessions/s1/prompt", {"text": "fun", "loop": True, "minutes": 75, "check": "make"})
+    luma("start", str(tmp_path), "--goal", "fun")
+    assert calls[-1][2]["minutes"] == 30
+    # a loop that can't start leaves no empty chat behind
+    here.append({"dir": str(tmp_path)})
+    for argv in (["--time", "2m"], []):
+        with pytest.raises(SystemExit):
+            luma("start", str(tmp_path), "--goal", "fun", *argv)
+        assert not any(c[0] == "POST" for c in calls)
+    out = luma("ls")
+    assert "s1  running, pass 2, 1 of 2 checks, 10 min left" in out and "s2" not in out
+    out = luma("status", "s1")
+    assert "[x] It has a score" in out and "[ ] It has sound" in out
+    luma("resume", "s1")
+    assert calls == [("POST", "/sessions/s1/run", {"action": "resume"})]
+    assert luma("stop", "s1") == "stopped\n" and calls == [("POST", "/loops/s1/stop", None)]

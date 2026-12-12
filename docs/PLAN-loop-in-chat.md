@@ -105,7 +105,7 @@ Enter with text in the box hands the message to the model at its next step, not 
 
 **Check:** the UI tests pass, and one screenshot each of the home and chat composers looks right.
 
-### 9. Compare, then delete one
+### 9. Compare, then delete one (done)
 Run the Starfall prompt for 30 minutes each way: chat loop against the current engine, both at Extra high. Score both with the existing playtest judge, beside the Starfall you already have. Then run the chat loop once at the default effort, to decide whether Loop should default to Extra high.
 **Check:** if the chat loop is as good or better, delete the old engine and its board (most of `loop.py`, 1,114 lines) and point `luma loop` at the new one. If it's worse, find out why before deleting anything.
 
@@ -125,7 +125,7 @@ Run the Starfall prompt for 30 minutes each way: chat loop against the current e
 - The old loop's game starts with 45 seconds of invulnerability, and nothing in that loop noticed.
 - Read the scores with care: one run each, the judge is the model that built the games, it misread some pictures, and the two Extra high games of the new loop need Space held to fire, which the mouse-only player never did.
 
-### 10. Release
+### 10. Release (done: 0.4)
 Full suite, build 0.4, replace the zip at the repo root, and update the README link, the loop section and DESIGN section 5, all in one commit.
 **Check:** the README link opens the new file, and no other zip is in the tree.
 
