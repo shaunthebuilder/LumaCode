@@ -47,10 +47,10 @@ class Judge:
 
     async def __call__(self, run, items, v, said, model=None):
         self.calls.append({"items": list(items), "said": said})
-        r = self.v.pop(0) if len(self.v) > 1 else self.v[0]
+        r = self.last = self.v.pop(0) if len(self.v) > 1 else self.v[0]
         if isinstance(r, Exception):
             raise r
-        return {"unmet": [], "broken": [], "landed": [], "better": [], **r}
+        return {"unmet": [], "broken": [], "landed": [], **r}
 
 
 def miss(*n):
@@ -91,7 +91,9 @@ def kit(tmp_path, monkeypatch):
 
         async def no_power_trouble():
             return False
-        d.run_opts = {"look": look, "judge": judge, "checklist": checklist, "power": no_power_trouble}
+        async def ideas(run, items, v, n, model=None):
+            return d.run_opts["judge"].last.get("better", [])
+        d.run_opts = {"ideas": ideas, "look": look, "judge": judge, "checklist": checklist, "power": no_power_trouble}
         s.ensure_acp = s.wait_mcp = noop
         s.acp, s.acp_sid = Agent(s, steps), "a1"
         return s, proj
@@ -278,6 +280,13 @@ def test_an_unusable_result_gets_extra_time(kit):
     assert len(s.acp.sent) == 4 and "still can't be used: the ball never moves" in run["why"] and not run["good"]
 
 
+def test_improvements_move_on_to_other_areas():
+    run = {"dropped": ["a boss"], "improved": [], "areas": ["feel"]}
+    got = [{"text": "more sparks", "area": "feel"}, {"text": "a boss", "area": "variety"}, {"text": "three music tracks", "area": "sound"}]
+    assert [x["text"] for x in pursue.fresh_ideas(run, got, 3)] == ["three music tracks"]
+    assert [x["text"] for x in pursue.fresh_ideas(run, got[:2], 3)] == ["more sparks"]  # nothing else left
+
+
 # ---- safe copies -----------------------------------------------------------------
 def test_goes_back_to_the_last_version_that_works(kit):
     state = {}
@@ -348,8 +357,8 @@ def test_message_typed_during_the_check_is_the_next_pass(kit):
         calls.append(items)
         if len(calls) == 1:
             await s.submit("use red")
-            return {"unmet": [], "broken": [], "landed": [], "better": []} | miss(1)
-        return {"unmet": [], "broken": [], "landed": [], "better": []}
+            return {"unmet": [], "broken": [], "landed": []} | miss(1)
+        return {"unmet": [], "broken": [], "landed": []}
     s.d.run_opts["judge"] = judge
     s.acp.steps = [write(proj, "1"), write(proj, "2"), write(proj, "3")]
     run = go(s, goal=True)
@@ -364,7 +373,7 @@ def test_message_typed_while_the_last_check_runs_keeps_the_goal_open(kit):
         calls.append(list(items))
         if len(calls) == 1:
             await s.submit("use red")
-        return {"unmet": [], "broken": [], "landed": [], "better": []}
+        return {"unmet": [], "broken": [], "landed": []}
     s.d.run_opts["judge"] = judge
     s.acp.steps = [write(proj, "1"), write(proj, "2")]
     run = go(s, goal=True)

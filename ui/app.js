@@ -710,7 +710,7 @@ function clearRun(p) {
 }
 
 // The bar above the composer while a goal or loop works, and when one was cut off.
-const RUN_PHASE = { planning: "Writing the checklist", checking: "Checking the result" };
+const RUN_PHASE = { planning: "Writing the checklist", checking: "Checking the result", choosing: "Choosing what to improve" };
 const runName = (r) => r.goal && r.minutes ? "Goal and loop" : r.goal ? "Goal" : "Loop";
 const runLive = (r = state.view?.run) => r?.status === "running";
 function runLeft(r) {
@@ -757,7 +757,7 @@ function renderRun() {
     : `${runName(r)} ${{ interrupted: "was cut off", stopped: "stopped", stuck: "got stuck", failed: "ran into a problem" }[r.status] || "ended"}` + (r.minutes && r.left > 60 ? ` with ${fmtMin(r.left / 60)} left` : "");
 }
 function passLine(ev) {
-  const d = el("details", "msg pass-line" + (ev.ok === false ? " bad" : "")), s = el("summary", "", `Pass ${ev.n}. ${ev.text}`);
+  const d = el("details", "msg pass-line" + (ev.ok === false ? " bad" : "")), s = el("summary", "", ev.n ? `Pass ${ev.n}. ${ev.text}` : ev.text);
   d.append(s);
   if (ev.items?.length) { const ul = el("ul"); ul.append(...ev.items.map((t) => el("li", "", t))); d.append(ul); }
   else d.classList.add("flat");
@@ -1615,6 +1615,7 @@ function onEvent(ev) {
     case "error": closeBlocks(); settleSteps(); notice(`Error: ${short(ev.error || ev.message || ev.text || "unknown", 300)}`, "error"); setRunning(false); break;
     case "run": v.run = ev.run; if (runLive()) v.sinceRun = false; setRunning(runLive()); renderRun(); break;
     case "pass": append(passLine(ev)); break;
+    case "next": append(passLine({ text: `Improving next: ${(ev.areas || []).join(", ") || "what's weakest"}`, items: ev.items })); break;
     case "run_end": append(runEndCard(ev)); v.sinceRun = false; break;
     case "turn_end": {
       closeBlocks(); settleSteps();

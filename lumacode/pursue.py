@@ -112,9 +112,25 @@ Answer with JSON only:
 {{"usable": true,
 "unmet": [{{"check": 3, "text": "what to do about it, under 30 words", "evidence": "what shows it, under 20 words"}}],
 "broken": [{{"text": "a fault outside the checklist that a person using it would hit", "evidence": "what shows it"}}],
-"landed": [1],
-"better": [{{"text": "one complete change that would most lift how it looks, sounds, feels or works", "evidence": "what shows it"}}]}}
-"usable" is false only when a person can't use it for its main purpose at all: it won't start, it freezes, or its core action does nothing. "landed" lists the numbers from LAST ROUND that a person would now notice. Biggest effect first; at most 6 unmet, 3 broken and 4 better. Empty lists are fine."""
+"landed": [1]}}
+"usable" is false only when a person can't use it for its main purpose at all: it won't start, it freezes, or its core action does nothing. "landed" lists the numbers from LAST ROUND that a person would now notice. Biggest effect first; at most 6 unmet and 3 broken. Empty lists are fine."""
+
+IDEAS = """You've used the best there is of this kind, and you're deciding whether to recommend this one to a friend.
+
+WHAT WAS ASKED FOR, in order. Where two messages differ, the later one wins.
+{asks}
+
+WHAT HAPPENED WHEN IT WAS USED
+{used}
+
+{done}THE WORK
+{code}
+
+{pictures}First pick the 5 areas that matter most for this kind of thing and score each from 1 to 10 against the best of its kind. For a game that could be look, sound, variety, progression, feel, screens; for a document argument, evidence, structure, wording, layout; for an app the main flow, look, speed, edge cases, help.
+Then take the {n} weakest areas and name the one change that would lift each most. Think big: something people notice in the first minute and mention to a friend, worth ten minutes of a good builder's time. Not a finishing touch on a detail that's already there, and not a tweak of a number, colour or label. Say exactly what to build. Nothing the user ruled out.
+Answer with JSON only:
+{{"areas": [{{"area": "sound", "score": 4}}],
+"changes": [{{"area": "sound", "text": "what to build, under 50 words", "evidence": "what shows the area is weak, under 20 words"}}]}}"""
 
 INTRO = """
 
@@ -127,10 +143,12 @@ FIX = """[Harness] I used it and compared it with what the user asked for: {met}
 
 Fix the cause of each and keep everything that works. Look before you change anything: if one is already there and works, leave it and write a line "ALREADY THERE <number>: <what you saw>". Use it yourself ({howto}) before you end your turn."""
 
-IMPROVE = """[Harness] Everything the user asked for is there, so now make it better. Do these one at a time, each complete enough that a person using it would notice:
+IMPROVE = """[Harness] Everything the user asked for is there, so now make it better where it's weakest. Do these one at a time, each in full, so that a person notices it in the first minute:
 {items}
 
 Keep everything that works. If one is already there, leave it and write a line "ALREADY THERE <number>: <what you saw>". Use it yourself ({howto}) before you end your turn."""
+
+SELF = """[Harness] Everything the user asked for is there, so now make it better. Compare it with the best of its kind, pick its three weakest areas, and lift each with one big change that a person notices in the first minute. Not finishing touches. Use it yourself before you end your turn."""
 
 RESCUE = """[Harness] The time is up, but it can't be used yet. Fix only this, and nothing else:
 {items}
@@ -195,7 +213,7 @@ async def look(sess, run: dict, tag: str) -> dict:
 
 
 async def judge(run: dict, items: list[str], v: dict, said: str, model: str | None = None) -> dict:
-    """Compare the work with the checklist: {unmet, broken, landed, better}, cleaned up."""
+    """Compare the work with the checklist: {usable, unmet, broken, landed}, cleaned up."""
     def line(i, c):
         return f"{i}. {c['text']}" + (" (met before)" if c.get("met") else "")
     extra = ""
@@ -221,8 +239,32 @@ async def judge(run: dict, items: list[str], v: dict, said: str, model: str | No
         return out[:cap]
     n = len(run["checks"])
     unmet = [x for x in rows("unmet", 10) if isinstance(x["check"], int) and 1 <= x["check"] <= n]
-    return {"usable": r.get("usable") is not False, "unmet": unmet, "broken": rows("broken", 3), "better": rows("better", 4),
+    return {"usable": r.get("usable") is not False, "unmet": unmet, "broken": rows("broken", 3),
             "landed": [i for i in r.get("landed") or [] if isinstance(i, int) and 1 <= i <= len(run["sent"])]}
+
+
+async def ideas(run: dict, items: list[str], v: dict, n: int, model: str | None = None) -> list[dict]:
+    """What to improve next, in a call of its own: asked together with the checklist, it kept refining the last change."""
+    done = run["improved"] + run["dropped"]
+    r = parse_json(await ask(IDEAS.format(
+        asks=asks_text(items), used=looking.used_text(v), n=n, code=v["code"] or "(no source files)",
+        done="DONE OR TRIED ALREADY. Leave these details alone and look elsewhere:\n" + "\n".join(f"- {t}" for t in done[-25:]) + "\n\n" if done else "",
+        pictures="The pictures show it in use, in order.\n" if v["pictures"] else ""), v["pictures"], model=model))
+    score = {str(a.get("area")).lower(): a.get("score") for a in r.get("areas") or [] if isinstance(a, dict)}
+    out, seen = [], set()
+    for x in r.get("changes") or []:
+        if isinstance(x, dict) and str(x.get("text") or "").strip() and (area := str(x.get("area") or "").strip().lower()) not in seen:
+            seen.add(area)
+            out.append({"text": str(x["text"]).strip()[:500], "why": str(x.get("evidence") or "").strip()[:200], "area": area, "score": score.get(area)})
+    return out
+
+
+def fresh_ideas(run: dict, got: list[dict], n: int) -> list[dict]:
+    """Drop what was tried, and leave last round's areas alone while there are others."""
+    old = run["dropped"] + run["improved"]
+    got = [{**x, "check": None, "better": True} for x in got if x["text"] not in old]
+    other = [x for x in got if x.get("area") not in run.get("areas", [])]
+    return (other or got)[:n]
 
 
 def fingerprint(folder: str, root: str, since: float) -> str:
@@ -456,7 +498,7 @@ async def next_note(sess) -> str | None:
             except Exception as e:
                 blind = str(e)[:150]
     run["blind"] = 0 if j else run["blind"] + 1
-    j = j or {"unmet": [], "broken": [], "landed": [], "better": []}
+    j = j or {"unmet": [], "broken": [], "landed": []}
 
     settled = {k for k, c in run["claims"].items() if c["times"] >= CLAIMS}
     if run["blind"] == 0:
@@ -492,7 +534,7 @@ async def next_note(sess) -> str | None:
         f"{met} of {total} checks met" if run["blind"] == 0 else blind or "no reason given")
     if hard:
         line += f", {len(hard)} fault{'s' if len(hard) > 1 else ''} found"
-    await sess.emit("pass", {"n": run["pass"], "text": line + ".", "items": [x["text"] for x in todo] or [x["text"] for x in j["better"][:3] if run["minutes"] and not run["goal"]],
+    await sess.emit("pass", {"n": run["pass"], "text": line + ".", "items": [x["text"] for x in todo],
                              "ok": v["ok"], "met": met, "total": total, "changed": changed})
 
     if run["blind"] >= 2:
@@ -524,13 +566,23 @@ async def next_note(sess) -> str | None:
             run["checks"][x["check"] - 1].update(stuck=True, met=False)
         run["dropped"] += [x["text"] for x in broken]
         run["stale"], run["low"], todo = 0, None, hard
-    better = [{**x, "check": None, "better": True} for x in j["better"] if x["text"] not in run["dropped"] + run["improved"]][:3]
-    if not todo and not better and run["blind"] == 0:
-        return await finish(sess, "done", "Everything is there, and the check found nothing more worth changing.")
+    better = []
+    if not todo and run["blind"] == 0:
+        n = 3 if run["deadline"] - time.time() > 480 else 1  # near the end there's only time for one
+        await tell(sess, phase="choosing")
+        try:
+            better = fresh_ideas(run, await aside(sess, opt.get("ideas", ideas)(run, items, v, 3, model)), n)
+        except Stopped:
+            raise
+        except Exception as e:
+            log.info("no ideas for %s: %s", sess.id, e)
+        run["areas"] = [x["area"] for x in better if x.get("area")]
+        if better:
+            await sess.emit("next", {"items": [x["text"] for x in better], "areas": run["areas"]})
     run["sent"], run["pass"] = todo or better, run["pass"] + 1
     await tell(sess, phase="working")
-    if not run["sent"]:  # the check itself failed once: carry on without its list
-        return "[Harness] Use what you built, compare it with each of the user's messages, and fix what's missing or broken."
+    if not run["sent"]:  # the check or the search for improvements failed: carry on without a list
+        return SELF if run["blind"] == 0 else "[Harness] Use what you built, compare it with each of the user's messages, and fix what's missing or broken."
     return (FIX if todo else IMPROVE).format(
         met=met, total=total, howto=howto(v["folder"], run, items), items=numbered(run["sent"]))
 
