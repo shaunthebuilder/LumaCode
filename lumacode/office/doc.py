@@ -35,6 +35,7 @@ from .deck import _need, col_shares, EM, pick_row, render as _render, safe
 THEMES = tuple(k for k in theme.THEMES if k != "ink")  # ink is for dark pages, which paper is not
 PAGES = {"A4": (Cm(21.0), Cm(29.7)), "Letter": (Inches(8.5), Inches(11))}
 MARGIN = Cm(2.54)
+FIGURE_SCALE = 1.3  # figures are drawn larger and placed at column width, so their labels match the text size
 COVERS = ("band", "page", "none")
 TINTS = {"info": ("tint_info", "info"), "accent": ("tint_info", "info"), "positive": ("tint_positive", "positive"), "gold": ("tint_gold", "gold"),
          "negative": ("tint_negative", "negative"), "neutral": ("tint_neutral", "soft")}  # tone -> fill, strong
@@ -350,6 +351,9 @@ def _props(doc, spec):
     cp.created = cp.modified = datetime.now(timezone.utc)
     for lang in doc.styles.element.iter(qn("w:lang")):
         lang.set(qn("w:val"), "en-GB")
+    for x in doc.settings.element.iter(qn("w:compatSetting")):
+        if x.get(qn("w:name")) == "compatibilityMode":  # the stock template says 14, so Word titles it Compatibility Mode
+            x.set(qn("w:val"), "15")
 
 
 def _styles(doc, c):
@@ -543,12 +547,19 @@ def _callout(doc, c, b, i):
 
 
 def _quote(doc, c, b, i):
-    _inline(doc.add_paragraph(style="Quote"), b["text"])
-    if b.get("by"):
-        _keep_last(doc)
-        p = doc.add_paragraph()
-        p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-        _run(p, b["by"], 10, c.c("muted"))
+    """The words, then who said them, beside one bar in the accent colour."""
+    by = b.get("by")
+    ps = [doc.add_paragraph(style="Quote")]
+    _inline(ps[0], b["text"])
+    if by:
+        ps.append(doc.add_paragraph())
+        _run(ps[1], by, 10, c.c("muted"))
+    for n, p in enumerate(ps):
+        _space(p, before=8 * (n == 0), after=10 * (p is ps[-1]), keep=p is not ps[-1])
+        p.paragraph_format.left_indent = Inches(0.2)
+        bar = _el("pBdr")
+        bar.append(_el("left", val="single", sz=24, space=10, color=c.t["accent"]))
+        p._p.get_or_add_pPr().insert_element_before(bar, "w:shd", "w:tabs", "w:spacing", "w:ind", "w:jc", "w:rPr")
 
 
 def _kpis(doc, c, b, i):
@@ -637,7 +648,7 @@ def _figure(doc, c, b, i):
     if i not in c.pngs:
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "figure.png"
-            c.warnings += [f"block {i} ({b['type']}): {x}" for x in figures.png(spec, c.t["name"], f, w / 914400)]
+            c.warnings += [f"block {i} ({b['type']}): {x}" for x in figures.png(spec, c.t["name"], f, FIGURE_SCALE * w / 914400)]
             c.pngs[i] = f.read_bytes()
     _picture(doc, c, io.BytesIO(c.pngs[i]), w, f"{spec['kind']} figure: {', '.join(_labels(spec))}", b.get("caption"))
 

@@ -1,5 +1,8 @@
 # Plan: visual decks, documents and workbooks
 
+Status: packages 1 to 7 are built and tested. The figure table below is the spec they were built from; the guides in
+`lumacode/builtin_skills/` are the current reference.
+
 One theme, one set of figures, three file types. Figures come from the owner's visual-assets design system, rebuilt so
 they live inside `deck`, `doc` and the new `sheet` skill. No extra skill is added for them.
 
@@ -47,6 +50,8 @@ Both back ends share one `fit_size()` so a figure breaks lines the same way in b
 | `layers` | `layers: [{label, items: [str | {label, icon?}]}]` 2-6, `side?` | stacked architecture bands with chips |
 | `pipeline` | `stages: [{label, items: [{label, text?, icon?}]}]` 2-6 | columns of cards, coloured rule, arrows between |
 | `swimlane` | `stages: [str], lanes: [{label, cells: [str | null | {text, tone?}]}]` | roles by stages grid with tinted chips |
+| `roadmap` | `periods: [str], lanes: [{label, bars: [{text, from, to?, tone?}]}], now?` | workstreams over time |
+| `matrix` | `x, y, quadrants?: [4 texts], items: [{label, x, y, highlight?}]` | items on two scales from 0 to 100 |
 | `graph` | `nodes: [{id, label, kind?: step/decision/start/end/store, icon?}], edges: [{from, to, label?}], dir?: right/down` | flowchart or system map, laid out automatically, max 12 nodes |
 
 ## Work packages

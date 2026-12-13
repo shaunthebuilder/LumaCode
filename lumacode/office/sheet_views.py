@@ -643,7 +643,7 @@ def _strip(book, ws, s: dict, status: int | None, done: list[str]) -> None:
     if s.get("due"):
         late = f"{t['table']}[{s['due']}],\"<\"&TODAY()"
         minus = "".join(f'-COUNTIFS({late},{col},"{d}")' for d in done)
-        items.append(("Overdue", f"=COUNTIFS({late}){minus}", "int", "negative"))
+        items.append(("Overdue", f"=COUNTIFS({late}){minus}", "int", "ink"))
     row, n = t["header"] - 3, len(t["cols"])
     ws.set_row(row, 18)
     ws.set_row(row + 1, 26)
@@ -657,6 +657,9 @@ def _strip(book, ws, s: dict, status: int | None, done: list[str]) -> None:
                        num_format=book.num(kind), **base)
         _put(ws, row + 1, a, b, None, fmt)
         book.formula(ws, row + 1, a, f, fmt)
+        if label == "Overdue":
+            ws.conditional_format(row + 1, a, row + 1, a, {"type": "cell", "criteria": ">", "value": 0, "format":
+                                                           book.wb.add_format({"font_color": book.t["negative"]})})
 
 
 def _periods(book, s: dict, rows: list) -> tuple[int, int]:

@@ -67,6 +67,7 @@ Qwen fills small JSON specs; scripts do the building and refuse bad input with n
 |---|---|---|
 | PowerPoint, new and edit | `deck_build(spec)`, `deck_edit(ops)` on the deck builder (python-pptx) | Anthropic `validate.py` (Apache 2.0), LibreOffice render to PNG (1.9 s for 5 slides), untouched slides rendering the same as before, a vision pass for overflow and overlap |
 | Word, new and edit | `doc_build(spec)`, `doc_edit(ops)` on the doc builder (python-docx), with tracked changes | validator, render, a check that each edit lands and nothing else moved |
+| Excel, new and edit | `sheet_build(spec)` on XlsxWriter; `sheet_read` and `sheet_edit(ops)`, which patch only the XML parts an edit touches | `sheet_check` recalculates the file and flags errors, text numbers and empty charts; render; charts, pivots and macros byte-identical unless a range they read grew |
 | Email | `email_draft` gives copy-ready rich text, with no mail integration | voice rules as a skill plus code checks (no em dashes, length) |
 | Web | `web_search`: Tavily, then DuckDuckGo. `fetch_page`: trafilatura text, capped at about 3K tokens; a longer page returns the passages that best match the question, with no model call. Qwen Code's own web tools are switched off | every cited link is re-fetched and checked against its claim |
 | Study page | the learning-material pipeline: local OCR, outline, sections sized to a 25-minute read, quiz | source coverage check, timing by word count, quiz answers hidden |

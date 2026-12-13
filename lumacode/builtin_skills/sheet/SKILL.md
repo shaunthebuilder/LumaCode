@@ -14,6 +14,7 @@ For a new workbook you write a JSON spec and `sheet_build` turns it into an Exce
 | A dashboard or analysis from data (CSV, pasted rows, an existing workbook) | Build: the data on `table` sheets, then a `dashboard` in front |
 | A tracker, task list, plan, log or Gantt | Build: one `tracker` sheet, plus a `dashboard` only if they ask |
 | A calculation, budget or list with totals | Build: `table` sheets with formulas, `notes` for assumptions |
+| A change to a workbook you built | Edit its `.sheet.json` and rebuild, so the charts follow |
 | A change to their own workbook | `sheet_read`, then `sheet_edit`. Never rebuild their file |
 | A new look or a dashboard for their workbook | `sheet_read` with `"csv": true`, then build a **new** file from the CSVs. Leave the original alone |
 | An answer from a spreadsheet | `sheet_read`, work it out with a short script on the CSV, reply with the number |

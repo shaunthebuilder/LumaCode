@@ -123,7 +123,7 @@ def test_png(tmp_path):
     from PIL import Image
     assert figures.png(SPECS["bars"], "blue", tmp_path / "a.png", 6.3) == []
     im = Image.open(tmp_path / "a.png")
-    assert im.width == 2 * 605 and im.mode == "RGBA" and im.getpixel((im.width - 1, im.height - 1))[3] == 0
+    assert im.width == 2 * 605 and im.mode == "RGB" and im.getpixel((im.width - 1, im.height - 1)) == (255, 255, 255)
 
 
 def test_ring_line_and_icons(tmp_path):

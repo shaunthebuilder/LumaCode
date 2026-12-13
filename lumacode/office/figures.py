@@ -374,7 +374,8 @@ def draw(cv, spec: dict, x: float, y: float, w: float, h: float) -> None:
 
 
 def png(spec: dict, theme_name: str | None, path, w: float, h: float | None = None) -> list[str]:
-    """Draw to a transparent PNG and return the warnings. Without h, the height suits the width and row count."""
+    """Draw to a PNG and return the warnings. The background is filled, because Word shows a page dark in dark mode and
+    dark labels would vanish on it. Without h, the height suits the width and row count."""
     validate(spec)
     if h is None:
         each = 0.56 if any(i.get("text") for i in spec.get("items", [])) else 0.36
@@ -384,8 +385,8 @@ def png(spec: dict, theme_name: str | None, path, w: float, h: float | None = No
         h = max(0.41 * w, each * len(spec.get(key, [])) + extra)
         if spec["kind"] == "chart" and spec.get("type") == "bar":
             h = max(h, 0.3 * len(spec["categories"]) * max(1, 0.6 * len(spec["series"])) + 0.5)
-    cv = HtmlCanvas(themes.get(theme_name), w, h)
-    draw(cv, spec, 0, 0, w, h)
+    cv = HtmlCanvas(themes.get(theme_name), w, h, bg=True)
+    draw(cv, spec, 0, 0.06, w, h - 0.12)  # a sliver of background above and below
     cv.png(path)
     return cv.warnings
 
