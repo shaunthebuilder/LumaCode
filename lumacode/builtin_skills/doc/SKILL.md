@@ -51,7 +51,7 @@ One or two figures in a short memo, about one a page in a report, none where a s
 - Bottom line first, in every section too. Short paragraphs (2 to 4 sentences). Plain words, active voice, no em dashes, no filler.
 - Use real headings (level 1 for sections, 2 and 3 inside them), never bold paragraphs posing as headings.
 - Captions state the point ("Cycle time fell to three days"), not the topic. Figures and tables number themselves, so don't type "Figure 1".
-- Never invent facts or numbers. If something is missing, write "[to confirm: ...]" and list it in your reply.
+- Never invent facts, numbers, owners, dates or how a risk is handled. Your own suggestion reads as one: "We propose...". If something is missing, write "[to confirm: ...]" and list it in your reply.
 
 ## Themes
 

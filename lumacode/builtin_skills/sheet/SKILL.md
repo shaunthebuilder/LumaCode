@@ -23,7 +23,7 @@ For a new workbook you write a JSON spec and `sheet_build` turns it into an Exce
 
 1. **Read the data first.** Look at the columns, how many rows, the date range, blanks and odd values. Work out the totals you expect with a quick script, so you can check the workbook against them.
 2. **Decide what the reader needs to see**: the 3 to 5 numbers they'd ask for, and the 2 to 4 comparisons behind them. Those are the key figures and charts.
-3. **Write `<name>.sheet.json`**, then run `sheet_build`.
+3. **Write `<name>.sheet.json`**, then run `sheet_build`. It returns `figures`: every key figure and chart value it worked out. Check the `subtitle`, the notes and your reply against them. Say "steady", "leads" or "best month" only when those figures show it.
 4. **Run `sheet_check`** and fix every issue in the spec. Rebuild until it's clean.
 5. **Run `visual_review`** on the .xlsx, fix every high-severity issue, and build once more. Compare the key figures with the totals from step 1.
 6. **Reply** with the path, what the data says in two or three sentences, and anything you assumed or found wrong in the data.
@@ -35,6 +35,7 @@ For a new workbook you write a JSON spec and `sheet_build` turns it into an Exce
 - **Chart titles say what's shown** ("Revenue by month"); the dashboard's `subtitle` says the period and the point.
 - **Raw data stays clean**: one row per record, one column per fact, dates as dates, no merged cells, no blank rows.
 - **Assumptions are written down** on a `notes` sheet: where the data came from, what each measure means, what was left out.
+- **Say the currency only if the data or the owner does.** Otherwise leave `currency` out and say so in your reply.
 - Plain names for sheets and columns ("Order list", "Due date"), no em dashes, never an invented number.
 
 ## Themes

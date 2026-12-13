@@ -31,7 +31,7 @@ To change a deck you built, edit `deck.json` and rebuild.
 - **Answer first.** The recommendation goes on slide 2, not slide 10.
 - **One message per slide.** If a slide makes two points, split it or cut one.
 - **Titles are takeaways.** Not "Churn analysis" but "Churn fell 4 points once onboarding got shorter". Under 15 words. The body proves the title, nothing else.
-- **Numbers carry the argument.** Use the real figures from the sources, with units and time frame. Never invent a number. If one is missing, say so in the notes.
+- **Numbers carry the argument.** Use the real figures from the sources, with units and time frame. Never invent a number, an owner, a date or a fix for a risk. If one is missing, say so in the notes, or word it as a proposal.
 - **Close with the ask.** The last slide restates the decision and the next steps with owners and dates.
 
 ## Choose the layout from the message

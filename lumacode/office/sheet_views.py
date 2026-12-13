@@ -413,6 +413,7 @@ def _kpis(book, ws, kpis: list, row: int) -> None:
     cur = book.spec.get("currency", "")
     shown = [_shown(book.value(ws, row + 1, 1 + i * (w + gap)), k.get("format", "number"), cur)
              for i, k in enumerate(kpis)]
+    book.figures.update(zip((k["label"] for k in kpis), shown))
     size = max(12, min(22, int((w * COL_PX - 16) / (0.75 * max(1, *map(len, shown))))))
     lines = 1
     for i, k in enumerate(kpis):
@@ -455,6 +456,9 @@ def _chart(book, c: dict, width: int):
     figures, head = _block(book, c)
     t, names, n, kind = book.t, _series(c), len(figures), c["type"]
     labels = len(names) == 1 and n <= 12
+    cur, kinds = book.spec.get("currency", ""), [_kind(book, c, name) for name in names]
+    said = [f"{_label(v)} " + " / ".join(_shown(x, k, cur) for x, k in zip(row, kinds)) for v, row in figures]
+    book.figures[c["title"]] = ", ".join(said[:12]) + (f" and {n - 12} more" if n > 12 else "")
     num = book.num(_kind(book, c, names[0]))
     font = lambda role, size=9, **kw: {"name": t["fonts"]["body"], "size": size, "color": t[role],  # noqa: E731
                                         **kw}

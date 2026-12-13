@@ -106,6 +106,9 @@ def margin(r):
 def test_figures_add_up(tmp_path, theme):
     got = make(tmp_path, {**SPEC, "theme": theme})
     assert got["warnings"] == []
+    said = got["figures"]  # what the writer quotes, so its claims come from the results
+    assert said["Revenue"] == f"${sum(map(revenue, ORDERS)):,.0f}" and said["Tasks blocked"] == "1"
+    assert said["Orders by region"].count(",") == 3 and " / $" in said["Revenue and cost by month"]
     res = sheet.check(got["path"])
     assert res["ok"], res["issues"]
     stored, fresh = xlsx_calc.cells(got["path"]), xlsx_calc.recalc(got["path"])

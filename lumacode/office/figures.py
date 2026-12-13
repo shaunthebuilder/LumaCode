@@ -375,9 +375,9 @@ def draw(cv, spec: dict, x: float, y: float, w: float, h: float) -> None:
 
 def png(spec: dict, theme_name: str | None, path, w: float, h: float | None = None) -> list[str]:
     """Draw to a PNG and return the warnings. The background is filled, because Word shows a page dark in dark mode and
-    dark labels would vanish on it. Without h, the height suits the width and row count."""
+    dark labels would vanish on it. Without h, the height suits the width and row count, less any space left over."""
     validate(spec)
-    if h is None:
+    if auto := h is None:
         each = 0.56 if any(i.get("text") for i in spec.get("items", [])) else 0.36
         rows = {"bars": ("items", each, 0.3), "layers": ("layers", 0.62, 0), "swimlane": ("lanes", 0.5, 0.5),
                 "roadmap": ("lanes", 0.55, 0.5)}
@@ -387,6 +387,8 @@ def png(spec: dict, theme_name: str | None, path, w: float, h: float | None = No
             h = max(h, 0.3 * len(spec["categories"]) * max(1, 0.6 * len(spec["series"])) + 0.5)
     cv = HtmlCanvas(themes.get(theme_name), w, h, bg=True)
     draw(cv, spec, 0, 0.06, w, h - 0.12)  # a sliver of background above and below
+    if auto:
+        cv.h = min(h, max(top + tall for _, top, _, tall in cv.marks) + 0.06)
     cv.png(path)
     return cv.warnings
 
