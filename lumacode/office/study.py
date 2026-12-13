@@ -8,6 +8,7 @@ import math
 import re
 from pathlib import Path
 
+from . import spec_json
 from .deck import safe
 
 QTYPES = ("mcq", "truefalse", "short")
@@ -290,11 +291,9 @@ def build(spec_path: str, out_path: str, root=None) -> dict:
     if op.suffix.lower() not in (".html", ".htm"):
         raise ValueError("out_path must end in .html")
     try:
-        spec = json.loads(sp.read_text())
+        spec, _ = spec_json.load(sp)
     except FileNotFoundError:
-        raise ValueError(f"spec {spec_path} not found")
-    except json.JSONDecodeError as ex:
-        raise ValueError(f"spec is not valid JSON: {ex}")
+        raise ValueError(f"spec {spec_path} not found") from None
     validate(spec)
     page = render(spec, root if root is not None else sp.parent)
     op.parent.mkdir(parents=True, exist_ok=True)

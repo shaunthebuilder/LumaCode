@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from pptx import Presentation
+from pptx.oxml.ns import qn
 
 from lumacode import mcp_http
 from lumacode.office import deck
@@ -210,3 +211,27 @@ def test_compare_highlight_one_based_and_text(tmp_path):
         _one(tmp_path, {"layout": "compare", "title": "Option B gets the most", "options": ops, "highlight": hl})
     with pytest.raises(ValueError, match="highlight"):
         _one(tmp_path, {"layout": "compare", "title": "Option B gets the most", "options": ops, "highlight": 0})
+
+
+def test_lines_are_named_where_they_end(tmp_path):
+    """Direct labels when the ends are far enough apart, a legend when they aren't, and few round axis steps."""
+    def chart(*ends):
+        spec = {"title": "Lines", "slides": [{"layout": "chart", "title": "Leeds fell every month", "type": "line",
+                "categories": ["Jul", "Aug"], "series": [{"name": f"Site {i}", "values": [9.1, v]}
+                                                         for i, v in enumerate(ends)]}]}
+        (tmp_path / "l.json").write_text(json.dumps(spec))
+        assert deck.build("l.json", "l.pptx", root=tmp_path)["warnings"] == []
+        ch = next(s for s in Presentation(str(tmp_path / "l.pptx")).slides[0].shapes if s.has_chart).chart
+        return ch, [e.get("val") for e in ch._chartSpace.iter(qn("c:showSerName"))]
+    far, names = chart(3.9, 9.5)
+    assert not far.has_legend and names.count("1") == 2
+    assert (far.value_axis.minimum_scale, far.value_axis.maximum_scale, far.value_axis.major_unit) == (0, 10, 2)
+    near, names = chart(3.9, 4.0)
+    assert near.has_legend and "1" not in names
+
+
+def test_fractions_with_a_percent_unit_are_flagged(tmp_path):
+    spec = {"title": "P", "slides": [{"layout": "chart", "title": "Africa trails the others", "type": "column",
+            "unit": "%", "categories": ["A", "B"], "series": [{"name": "Share", "values": [0.91, 0.55]}]}]}
+    (tmp_path / "p.json").write_text(json.dumps(spec))
+    assert "write 91 for 91%" in deck.build("p.json", "p.pptx", root=tmp_path)["warnings"][0]

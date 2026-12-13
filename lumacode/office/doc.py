@@ -29,7 +29,7 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
-from . import figures, theme
+from . import figures, spec_json, theme
 from .deck import _need, col_shares, EM, pick_row, render as _render, safe
 
 THEMES = tuple(k for k in theme.THEMES if k != "ink")  # ink is for dark pages, which paper is not
@@ -759,10 +759,7 @@ def build(spec_path, out_path, root=None) -> dict:
     sp = safe(spec_path, root)
     if not sp.is_file():
         raise ValueError(f"spec not found: {spec_path}")
-    try:
-        spec = json.loads(sp.read_text())
-    except json.JSONDecodeError as e:
-        raise ValueError(f"spec is not valid JSON: {e}") from None
+    spec, mended = spec_json.load(sp)
     validate(spec)
     out = safe(out_path, root)
     if out.suffix.lower() != ".docx":
@@ -773,7 +770,7 @@ def build(spec_path, out_path, root=None) -> dict:
     doc = _compose(c)
     out.parent.mkdir(parents=True, exist_ok=True)
     doc.save(out)
-    return {"path": str(out), "blocks": len(spec["blocks"]), "warnings": c.warnings}
+    return {"path": str(out), "blocks": len(spec["blocks"]), "warnings": mended + c.warnings}
 
 
 # ---------- check ----------

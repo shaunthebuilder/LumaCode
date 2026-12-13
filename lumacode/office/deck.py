@@ -19,7 +19,7 @@ from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.util import Emu, Inches, Pt
 
-from . import canvas, figures, slides, theme
+from . import canvas, figures, slides, spec_json, theme
 
 MIN_PT = 12
 W, H = 13.333, 7.5
@@ -225,20 +225,17 @@ class Ctx:
         self.section = None  # the latest section title, shown above later titles
 
 
-def load_spec(spec_path, root=None) -> tuple[dict, Path]:
+def load_spec(spec_path, root=None) -> tuple[dict, Path, list[str]]:
     sp = safe(spec_path, root)
     if not sp.is_file():
         raise ValueError(f"spec not found: {spec_path}")
-    try:
-        spec = json.loads(sp.read_text())
-    except json.JSONDecodeError as e:
-        raise ValueError(f"spec is not valid JSON: {e}") from None
+    spec, mended = spec_json.load(sp)
     validate(spec)
-    return spec, sp
+    return spec, sp, mended
 
 
 def build(spec_path, out_path, root=None) -> dict:
-    spec, sp = load_spec(spec_path, root)
+    spec, sp, mended = load_spec(spec_path, root)
     out = safe(out_path, root)
     if out.suffix.lower() != ".pptx":
         raise ValueError("out_path must end in .pptx")
@@ -255,7 +252,7 @@ def build(spec_path, out_path, root=None) -> dict:
         slides.draw(c, prs.slides.add_slide(title_only), s)
     out.parent.mkdir(parents=True, exist_ok=True)
     prs.save(out)
-    return {"path": str(out), "slides": len(spec["slides"]), "warnings": c.warnings}
+    return {"path": str(out), "slides": len(spec["slides"]), "warnings": mended + c.warnings}
 
 
 # ---------- effective font sizes (placeholder inheritance) ----------

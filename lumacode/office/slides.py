@@ -4,12 +4,14 @@ Every content slide shares one frame: title (a real title placeholder, so outlin
 body, an optional takeaway strip, and a footer. The spec never carries positions or colours."""
 from __future__ import annotations
 
+import math
 from copy import deepcopy
 
 from pptx.chart.data import CategoryChartData
 from pptx.enum.chart import XL_AXIS_CROSSES, XL_CHART_TYPE, XL_LABEL_POSITION, XL_LEGEND_POSITION
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
-from pptx.oxml.ns import qn
+from pptx.oxml import parse_xml
+from pptx.oxml.ns import nsdecls, qn
 from pptx.util import Emu, Inches, Pt
 
 from . import figures, theme
@@ -214,19 +216,21 @@ def s_closing(c, cv, s):
           28, 40, "on_dark", "m")
     if items:
         rows = [(*entry(i)[:2], i if isinstance(i, dict) else {}) for i in items]
+        whos = [" · ".join(str(d[f]) for f in ("owner", "date") if d.get(f)) for *_, d in rows]
+        ww = min(3.9, max(text_width(v, 16, True) for v in whos) + 0.25)  # the widest owner stays on one line
+        tw = 10.3 - (ww if any(whos) else 0)
         top, room = 2.5, 3.55 if s.get("contact") else 4.2
-        rh = min(1.0, room / len(rows) - 0.14)
-        size = min(fit_size([t] + [(u, 0.8) for u in sub], 7.6, rh - 0.16, 14, 20)[0] for t, sub, _ in rows)
-        for k, (text, sub, d) in enumerate(rows):
+        rh = min(1.25 if len(rows) < 4 else 1.0, room / len(rows) - 0.14)
+        size = min(fit_size([t] + [(u, 0.8) for u in sub], tw, rh - 0.16, 14, 24 if len(rows) < 4 else 20)[0] for t, sub, _ in rows)
+        for k, (text, sub, _) in enumerate(rows):
             y = top + k * (rh + 0.14)
             cv.box(0.9, y, 11.53, rh, fill=mix(cv.theme["dark"], cv.theme["on_dark"], 0.09), radius=R, name="card")
             cv.text(1.1, y, 0.7, rh, str(k + 1), lo=24, hi=24, color="dark_accent", font="num", bold=True,
                     anchor="m", name="number")
-            who = " · ".join(str(d[f]) for f in ("owner", "date") if d.get(f))
-            body(cv, 1.85, y + 0.06, 7.6 if who else 10.3, rh - 0.12,
+            body(cv, 1.85, y + 0.06, tw if whos[k] else 10.3, rh - 0.12,
                  [text] + [(u, 0.8, "on_dark_muted", None) for u in sub], size, size, color="on_dark", anchor="m")
-            if who:
-                body(cv, 9.6, y + 0.06, 2.6, rh - 0.12, who, 14, 16, color="dark_accent", bold=True, align="r",
+            if whos[k]:
+                body(cv, 12.2 - ww, y + 0.06, ww, rh - 0.12, whos[k], 14, 16, color="dark_accent", bold=True, align="r",
                      anchor="m")
     if s.get("contact"):
         body(cv, 0.9, 6.5, 11.5, 0.45, s["contact"], 14, 16, color="on_dark_muted", anchor="m")
@@ -306,19 +310,21 @@ def l_kpis(c, cv, s, x, y, w, h):
     xs, cw = cols(len(items), x, w)
     extra = {k: any(i.get(k) for i in items) for k in ("delta", "text", "trend")}
     th = max([need_h(str(i.get("text") or ""), 14, cw - 0.56) for i in items]) + 0.1 if extra["text"] else 0
-    ch = min(h, 2.75 + (0.55 if extra["delta"] else 0) + th + (0.95 if extra["trend"] else 0))
+    need = 2.75 + (0.55 if extra["delta"] else 0) + th + (0.95 if extra["trend"] else 0)
+    ch = min(h, max(need, 0.84 * h))
+    air = max(0.0, ch - need) / 4  # spare height goes between the rows
     y = settle(y, h, ch)
-    vs = min(next((z for z in range(64, 30, -2) if text_width(str(i["value"]), z, True) <= cw - 0.56), 30)
+    vs = min(next((z for z in range(72, 30, -2) if text_width(str(i["value"]), z, True) <= cw - 0.56), 30)
              for i in items)
     for i, cx in zip(items, xs):
         cv.box(cx, y, cw, ch, fill="card", line="line", radius=R, name="card")
         cv.box(cx, y, cw, 0.09, fill="accent", name="marker")
         if i.get("icon"):
             cv.icon(i["icon"], cx + cw - 0.72, y + 0.34, 0.42, "accent")
-        cv.text(cx + 0.28, y + 0.32, cw - 0.56 - (0.5 if i.get("icon") and len(str(i["value"])) > 5 else 0), 1.15,
+        cv.text(cx + 0.28, y + 0.24 + air, cw - 0.56 - (0.5 if i.get("icon") and len(str(i["value"])) > 5 else 0), 1.3,
                 str(i["value"]), lo=vs, hi=vs, color="accent", font="num", bold=True, anchor="m", name="body")
-        body(cv, cx + 0.28, y + 1.55, cw - 0.56, 0.95, str(i["label"]), 14, 18)
-        at = y + 2.5
+        body(cv, cx + 0.28, y + 1.55 + 1.5 * air, cw - 0.56, 0.95, str(i["label"]), 14, 20 if air > 0.1 else 18)
+        at = y + 2.5 + 2.5 * air
         if i.get("delta"):
             pill(cv, cx + 0.28, at, str(i["delta"]), *tone(i.get("good")), most=cw - 0.56)
         at += 0.55 if extra["delta"] else 0
@@ -401,6 +407,8 @@ def l_chart(c, cv, s, x, y, w, h):
     if ch.has_legend:
         ch.legend.position, ch.legend.include_in_layout, ch.legend.font.size = XL_LEGEND_POSITION.TOP, False, Pt(14)
     nf = number_format(s)
+    if "%" in unit and any(every := [abs(v) for d in s["series"] for v in d["values"]]) and max(every) <= 1:
+        cv.warn("values of 1 or less with the unit % show as less than 1%; write 91 for 91%")
     if kind == "pie":
         _pie(cv, plot, len(names))
         return
@@ -425,7 +433,7 @@ def l_chart(c, cv, s, x, y, w, h):
     _axes(cv, ch, plot, kind, nf, parts, s.get("labels", True) and kind != "area" and not several,
           len(names) * len(parts) > 24)
     if several:
-        _end_labels(cv, plot, parts, nf)
+        _end_labels(cv, ch, plot, parts, nf, w, h)
     if kind == "waterfall" and plot.has_data_labels:
         plot.series[0].data_labels.show_value = False
 
@@ -446,17 +454,50 @@ def _pie(cv, plot, n: int) -> None:
     dl.number_format, dl.number_format_is_linked, dl.position = "0%", False, XL_LABEL_POSITION.OUTSIDE_END
 
 
-def _end_labels(cv, plot, parts: list, nf: str) -> None:
-    """The latest value of each line, the top one above it and the rest below."""
-    top = max(range(len(parts)), key=lambda i: parts[i][1][-1])
-    for i, (se, (_, vals, role)) in enumerate(zip(plot.series, parts)):
+def _end_labels(cv, ch, plot, parts: list, nf: str, w: float, h: float) -> None:
+    """Name and latest value beside the end of each line, in place of a legend. Lines that end too close together
+    for that keep the legend, with the top value above its line and the rest below."""
+    ends, every = [vals[-1] for _, vals, _ in parts], [v for _, vals, _ in parts for v in vals if v is not None]
+    low, high, _ = ticks(every)
+    order = sorted(ends)
+    wide = max(text_width(f"{name}  {v:,.1f}", 14, True) for (name, *_), v in zip(parts, ends)) + 0.25
+    beside = wide < 0.3 * w and all((b - a) / (high - low) * h * 0.8 > 0.3 for a, b in zip(order, order[1:]))
+    if beside:
+        ch.has_legend = False
+        area = ch._chartSpace.find(".//" + qn("c:plotArea"))
+        for old in area.findall(qn("c:layout")):
+            area.remove(old)
+        area.insert(0, parse_xml(
+            f'<c:layout {nsdecls("c")}><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/>'
+            f'<c:yMode val="edge"/><c:x val="{0.6 / w:.3f}"/><c:y val="0.04"/><c:w val="{1 - (0.6 + wide + 0.1) / w:.3f}"/>'
+            f'<c:h val="{0.96 - 0.5 / h:.3f}"/></c:manualLayout></c:layout>'))
+    for se, (_, vals, role) in zip(plot.series, parts):
         lab = se.points[len(vals) - 1].data_label
-        lab.position = XL_LABEL_POSITION.ABOVE if i == top else XL_LABEL_POSITION.BELOW
         el = lab._get_or_add_dLbl()
+        lab.position = (XL_LABEL_POSITION.RIGHT if beside else XL_LABEL_POSITION.ABOVE if vals[-1] == order[-1]
+                        else XL_LABEL_POSITION.BELOW)
         el.find(qn("c:showVal")).set("val", "1")
-        lab.font.size, lab.font.bold, lab.font.color.rgb = Pt(14), True, cv._rgb("ink")
+        strong = theme.contrast(cv.hex(role), cv.hex("bg")) >= 4.5
+        lab.font.size, lab.font.bold, lab.font.color.rgb = Pt(14), True, cv._rgb(role if strong else "ink")
+        if beside:
+            el.find(qn("c:showSerName")).set("val", "1")
+            sep = el.makeelement(qn("c:separator"), {})
+            sep.text = "  "
+            el.append(sep)
         fmt = el.makeelement(qn("c:numFmt"), {"formatCode": nf, "sourceLinked": "0"})
         el.find(qn("c:idx")).addnext(fmt)  # c:idx, c:layout?, c:tx?, c:numFmt, c:spPr, c:txPr
+
+
+def ticks(vals: list) -> tuple[float, float, float]:
+    """(low, high, step) with about five round steps. The axis starts at zero unless the values sit far from it."""
+    lo, hi = min(vals), max(vals)
+    if 0 <= lo < 0.6 * hi or lo == hi:
+        lo = min(0, lo)
+    raw = (hi - lo or 1) / 5
+    ten = 10 ** math.floor(math.log10(raw))
+    step = next(m * ten for m in (1, 2, 2.5, 5, 10) if m * ten >= raw * 0.999)
+    low, high = math.floor(lo / step) * step, math.ceil(hi / step) * step
+    return round(low, 10), round(high, 10), round(step, 10)
 
 
 def _axes(cv, ch, plot, kind: str, nf, parts: list, labels: bool, crowded: bool) -> None:
@@ -472,7 +513,16 @@ def _axes(cv, ch, plot, kind: str, nf, parts: list, labels: bool, crowded: bool)
     ca.format.line.color.rgb = cv._rgb("line")
     va.tick_labels.font.size = ca.tick_labels.font.size = Pt(14)
     va.tick_labels.font.color.rgb = cv._rgb("muted")
-    va.tick_labels.number_format, va.tick_labels.number_format_is_linked = nf, False
+    if kind == "line":
+        low, high, step = ticks([v for _, vals, _ in parts for v in vals if v is not None])
+        va.minimum_scale, va.maximum_scale, va.major_unit = low, high, step
+        if all(float(v).is_integer() for v in (low, step)):
+            nf_axis = nf.replace("0.00", "0").replace("0.0", "0")
+        else:
+            nf_axis = nf
+    else:
+        nf_axis = nf
+    va.tick_labels.number_format, va.tick_labels.number_format_is_linked = nf_axis, False
     if va.has_major_gridlines:
         va.major_gridlines.format.line.color.rgb = cv._rgb("line")
         va.major_gridlines.format.line.width = Pt(0.75)
@@ -533,13 +583,13 @@ def l_table(c, cv, s, x, y, w, h):
     pad = 0.14
     def height(r, size, bold):
         return max(need_h(v or " ", size, w * sh - 2 * pad, bold) for v, sh in zip(r, shares)) + 0.2
-    for size in range(18, 11, -1):
+    for size in range(20 if len(rows) < 5 else 18, 11, -1):
         hs = [height(heads, size, True)] + [height(r, size, False) for r in plain]
         if sum(hs) <= h:
             break
     else:
         cv.warn("the table has more text than the slide can hold; cut rows or words")
-    even = min(0.9, (h - hs[0]) / max(1, len(hs) - 1))
+    even = min({1: 1.2, 2: 1.2, 3: 1.2, 4: 1.0}.get(len(rows), 0.9), (h - hs[0]) / max(1, len(hs) - 1))
     tall = [max(0.45, hs[0])] + [max(v, even) for v in hs[1:]]
     hs = tall if sum(tall) <= h + 0.01 else hs
     gf = cv.slide.shapes.add_table(len(hs), len(heads), *(Inches(v) for v in (x, y, w, sum(hs))))

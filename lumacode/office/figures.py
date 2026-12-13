@@ -251,7 +251,7 @@ def hero(cv, spec, x, y, w, h):
     lx += pad * 0.8
     col = [row(spec["label"], 14 + 18 * s, "dark_accent", bold=True),
            row(spec.get("text"), 12 + 12 * s, "on_dark_muted")]
-    sizes, hs, _ = fit_stacks([col], x + w - pad - lx, bh - 2 * 0.12, space)
+    sizes, hs, _ = fit_stacks([col], x + w - pad - lx, max(bh * 0.74, bh - 0.8), space)
     top = y + max(0.12, (bh - stack_h(hs, space)) / 2)
     draw_stack(cv, col, sizes, hs, lx, top, x + w - pad - lx, y + bh - 0.12, space)
     if not stats:
