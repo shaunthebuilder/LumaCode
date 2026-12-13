@@ -545,7 +545,7 @@ async def _visual(sess, args: dict) -> str:
         raise ValueError("path must be a path")
     focus = args.get("focus") if isinstance(args.get("focus"), str) else None
     try:
-        r = await vision.review(args["path"], sess.meta["dir"], focus)
+        r = await vision.review(args["path"], sess.meta["dir"], focus, model=sess.meta.get("model"))
     except ValueError:
         raise
     except Exception as e:

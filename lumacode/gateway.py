@@ -1,13 +1,15 @@
 """Model gateway on 127.0.0.1:7789: per-session proxy to Splash with focus card and telemetry.
 
 Qwen Code's baseUrl is http://127.0.0.1:7789/s/<sid>/v1. Agent-loop calls (those with `tools`)
-get the focus card appended as a final user message; tool-less utility calls pass untouched.
+get the focus card as a user message near the end, and it stays there in later calls (place_cards);
+tool-less utility calls pass untouched.
 Every streamed delta goes through Gateway.on_delta, the hook where 2b's guards will sit.
 """
 from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import heapq
 import itertools
 import json
@@ -22,21 +24,26 @@ import zlib
 import aiohttp
 from aiohttp import web
 
-from .config import PORT
+from . import models
+from .config import CONTEXT_FILE, PORT
 from .focus import _clip, est_tokens
+from .memory import CHAT_MARK
 
 log = logging.getLogger("lumad.gateway")
 
-UPSTREAM = "http://127.0.0.1:8002/v1"
 GW_HOST, GW_PORT = "127.0.0.1", int(os.environ.get("LUMA_GW_PORT", "7789"))
 CARD_HEAD = "[Harness reminder, not a new request]"
 CARD_MAX = 180
+CARD_EVERY = 4000  # repeat an unchanged card once this many tokens have come after it
 RULES = ["No em dashes in prose.", "Stay inside the project folder; verify with a tool before saying done."]
 
 FORWARD, HOLD, ABORT = "forward", "hold", "abort"
 
 # 2a-ii: two concurrent 200-token generations took 4.28 s vs 4.25 s serial (2026-12-09), so one in flight.
 GATE_SLOTS = 1
+# A chat that called its model this recently still counts as using it, so two chats on different models take turns
+# by task, not by call (each change of model costs a load).
+MODEL_HOLD = 60
 BACKOFF = [2, 4, 8, 16]
 BACKOFF_CAP, BACKOFF_TOTAL = 30, 600
 RETRY_STATUS = {502, 503}
@@ -131,13 +138,56 @@ def go_ahead(text: str) -> bool:
     return not text.strip() or bool(_GO_AHEAD.fullmatch(text.strip()))
 
 
-def prepare_request(body: dict, card: str | None, effort: str | None = None) -> dict:
-    """Return a new request dict; never mutates `body` or its messages list."""
+_CONTEXT_PATH = re.compile(r"^(--- (?:End of )?Context from: ).*/([^/\n]+ ---)$", re.M)
+_CHAT_PART = re.compile(re.escape(CHAT_MARK) + r"\n(.*?)(?=^--- End of Context from: " + re.escape(CONTEXT_FILE) + r" ---$)", re.S | re.M)
+
+
+def shared_first(msgs: list) -> list:
+    """Make the system message the same for every chat of a kind, so a new chat's first call resumes from the last
+    chat's cache instead of reading about 4,000 tokens again: drop the session's folder from Qwen Code's file headers,
+    and move this chat's own part (memory.build_context) into a message right after it."""
+    if not msgs or msgs[0].get("role") != "system" or not isinstance(msgs[0].get("content"), str):
+        return msgs
+    text = _CONTEXT_PATH.sub(r"\1\2", msgs[0]["content"])
+    own = _CHAT_PART.search(text)
+    if not own:
+        return [{**msgs[0], "content": text}] + msgs[1:]
+    return [{**msgs[0], "content": text[:own.start()] + text[own.end():]},
+            {"role": "user", "content": "[Harness context for this chat, not a request]\n" + own[1].strip()}] + msgs[1:]
+
+
+def place_cards(msgs: list, cards: list, card: str) -> list:
+    """Put each reminder back where an earlier call first had it, and add this one at the end if it's news or the last
+    one is far back. The prompt then only ever grows at its end, so the server's prompt cache resumes from the last
+    call. It used to be taken away and written again on each call, and the server, which can resume only at the points
+    it saved (the end of a prompt or a reply), read up to 2,700 tokens again every time (2026-12-13).
+    `cards` is the chat's own list of (messages before it, hash of those, text); changed here."""
+    h, marks, size = hashlib.sha1(), [hashlib.sha1().hexdigest()], [0]
+    for m in msgs:
+        raw = json.dumps(m, sort_keys=True, ensure_ascii=False)
+        h.update(raw.encode("utf-8", "surrogatepass"))
+        marks.append(h.hexdigest())
+        size.append(size[-1] + est_tokens(raw))
+    # Where the history was rewritten (summarised, or a message edited), the reminders after that point go with it.
+    cards[:] = [c for c in cards if c[0] < len(marks) and marks[c[0]] == c[1]]
+    last = cards[-1] if cards else None
+    if not last or (last[0] != len(msgs) and (last[2] != card or size[-1] - size[last[0]] > CARD_EVERY)):
+        cards.append((len(msgs), marks[-1], card))
+    out, at = [], 0
+    for n, _, text in cards:
+        out += msgs[at:n] + [{"role": "user", "content": text}]
+        at = n
+    return out + msgs[at:]
+
+
+def prepare_request(body: dict, card: str | None, effort: str | None = None, cards: list | None = None) -> dict:
+    """Return a new request dict; never mutates `body` or its messages list. `cards` remembers where the chat's
+    reminders are (place_cards)."""
     out = dict(body)
     if not body.get("tools"):
         return out
     if card:
-        out["messages"] = list(body.get("messages") or []) + [{"role": "user", "content": card}]
+        out["messages"] = place_cards(shared_first(list(body.get("messages") or [])), [] if cards is None else cards, card)
     out["parallel_tool_calls"] = False
     if out.get("stream"):
         so = dict(body.get("stream_options") or {})
@@ -190,9 +240,9 @@ def parse_sse(lines) -> CallStats:
 
 
 class Gateway:
-    def __init__(self, daemon, upstream: str = UPSTREAM):
+    def __init__(self, daemon, upstream: str | None = None):
         self.d = daemon
-        self.upstream = upstream
+        self.upstream = upstream  # tests: one fixed server, whatever the model
         self.http: aiohttp.ClientSession | None = None
         self.runner: web.AppRunner | None = None
         self.site: web.TCPSite | None = None
@@ -297,20 +347,65 @@ class Gateway:
             self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10))
         return self.http
 
+    def _model(self, s) -> dict:
+        m = models.find(s.meta.get("model"))
+        return {**m, "url": self.upstream, "load": None} if self.upstream else m
+
     async def models(self, req):
-        self._sess(req)
-        async with self._client().get(self.upstream + "/models") as r:
+        async with self._client().get(self._model(self._sess(req))["url"] + "/models") as r:
             return web.Response(body=await r.read(), status=r.status, content_type="application/json")
+
+    def _others_using(self, s, m: dict) -> str | None:
+        """The name of another model that's in the middle of some other chat's work."""
+        for x in self.d.sessions.values():
+            if x is not s and getattr(x, "busy", False) and time.monotonic() - getattr(x, "model_used", -1e9) < MODEL_HOLD:
+                o = self._model(x)
+                if o["id"] != m["id"]:
+                    return models.name(o)
+        return next((models.name(models.find(i)) for i, n in models.IN_USE.items() if n and i != m["id"]), None)
+
+    async def _take_slot(self, s, m: dict, prio: int) -> None:
+        """Hold the gate with this chat's model loaded. Changing models waits for other chats to finish with theirs,
+        outside the gate, because they need it to finish."""
+        told = False
+        while True:
+            await self.gate.acquire(prio)
+            try:
+                if not m.get("load") or await models.answers(m):
+                    return
+                other = self._others_using(s, m)
+                if not other:
+                    await self._load(s, m)
+                    return
+            except BaseException:
+                self.gate.release()
+                raise
+            self.gate.release()
+            if not told:
+                await s.emit("notice", {"text": f"Waiting for another chat to finish with {other}, then loading {models.name(m)}"})
+                told = True
+            await self.sleep(2)
+            if not getattr(s, "busy", True):  # stopped while it waited
+                raise web.HTTPServiceUnavailable(text="stopped")
+
+    async def _load(self, s, m: dict) -> None:
+        """A failure isn't final: the call then finds no server, and _open tries again."""
+        await s.emit("notice", {"text": f"Loading {models.name(m)}"})
+        if err := await models.load(m):
+            await s.emit("notice", {"text": f"{models.name(m)} didn't load: {err}"})
 
     async def _open(self, s, out: dict):
         """POST upstream; before the first byte, back off on refusal, 502/503 or timeout.
         Returns the response, or None after 10 minutes."""
+        m = self._model(s)
         delays = backoff_delays()
         attempt = 0
         while True:
             err = None
             try:
-                up = await self._client().post(self.upstream + "/chat/completions", json=out)
+                if 0 < attempt <= 3 and m.get("load") and not await models.answers(m):  # something else unloaded it
+                    await self._load(s, m)
+                up = await self._client().post(m["url"] + "/chat/completions", json=out)
                 if up.status not in RETRY_STATUS:
                     return up
                 err = f"HTTP {up.status}"
@@ -333,14 +428,18 @@ class Gateway:
             s.last_tool_names = [(x.get("function") or {}).get("name") for x in body["tools"]]
             s.calls_this_turn = getattr(s, "calls_this_turn", 0) + 1
             card = s.gateway_card() if hasattr(s, "gateway_card") else None
-        out = prepare_request(body, card, s.meta.get("reasoning_effort", "medium") if body.get("tools") else None)
-        if s.meta.get("model"):
-            out["model"] = s.meta["model"]
-        prio = int(s.meta.get("priority", 0) or 0)
-        await self.gate.acquire(prio)
+        m = self._model(s)
+        s.cards = getattr(s, "cards", [])
+        out = prepare_request(body, card, models.effort(m, s.meta.get("reasoning_effort")) if body.get("tools") else None, s.cards)
+        if s.meta.get("model") or models.listed():  # Qwen Code always names its own template's model
+            out["model"] = m["id"]
+        out = {**(m.get("sampling") or {}), **out}
+        await self._take_slot(s, m, int(s.meta.get("priority", 0) or 0))
+        s.model_used = time.monotonic()
         try:
             return await self._chat(req, s, out, card)
         finally:
+            s.model_used = time.monotonic()
             self.gate.release()
 
     async def _chat(self, req, s, out: dict, card):
@@ -428,6 +527,10 @@ class Gateway:
         if card and getattr(s, "last_tool_names", None):
             res["tools"] = s.last_tool_names
         if res["prompt_tokens"]:
+            # Text the last call had that the server read again. Near 0 unless the history was summarised or the model
+            # or effort changed; anything else means something now rewrites the prompt (see place_cards).
+            res["reread_tokens"] = max(0, min(getattr(s, "last_prompt", 0), res["prompt_tokens"]) - res["cached_tokens"])
+            s.last_prompt = res["prompt_tokens"]
             s.used_tokens = res["prompt_tokens"] + res["completion_tokens"]
         await s.emit("model_call", res)
 

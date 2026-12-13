@@ -24,7 +24,7 @@ from pathlib import Path
 import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import apps, crafts, memory, outputs, skills
+from . import apps, crafts, memory, models, outputs, skills
 from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
@@ -203,7 +203,7 @@ class Session:
         s.setdefault("ui", {})["enableFollowupSuggestions"] = False
         (qh / "settings.json").write_text(json.dumps(s, indent=1))
         # frozen per session: profile, then project card, then task state
-        (qh / CONTEXT_FILE).write_text(mcp_http.startup_line(self.meta["dir"]) + memory.build_context(self.meta["dir"]))
+        (qh / CONTEXT_FILE).write_text(memory.build_context(self.meta["dir"], mcp_http.startup_line(self.meta["dir"])))
         return qh
 
     def _argv(self) -> list[str]:
@@ -898,7 +898,7 @@ class Daemon:
                "policy": d.verdict, "reason": d.reason}
         final, judged = d.verdict, None
         if d.verdict == "gray":
-            judged = await judge(d.action, s.last_request, s.meta["dir"], self.policy["judge"])
+            judged = await judge(d.action, s.last_request, s.meta["dir"], await models.route(self.policy["judge"], s.meta.get("model")))
             rec["judge"] = judged
             final = "allow" if judged["verdict"] == "allow" else "park"
         reviewed = None
@@ -908,7 +908,7 @@ class Daemon:
             # script, or it escalates for "truncated, intent unclear" (stress run 4, 2026-12-10).
             raw = tc.get("rawInput") if isinstance(tc.get("rawInput"), dict) else {}
             full = f"shell in {s.meta['dir']}: {raw['command']}" if isinstance(raw.get("command"), str) else d.action
-            reviewed = await review(full, s.last_request, s.meta["dir"], rcfg)
+            reviewed = await review(full, s.last_request, s.meta["dir"], await models.route(rcfg, s.meta.get("model")))
             rec["reviewer"] = reviewed
             if reviewed["decision"] == "approve":
                 final = "allow"
@@ -1048,7 +1048,7 @@ class Daemon:
             if not b.get("kind") and named:
                 b["kind"] = skills.BUILTIN_KINDS[named[0]][0]
             if not b.get("kind") and (b.get("request") or b.get("title")):
-                picked = await kinds.pick(b.get("request") or b.get("title"), self.policy["judge"])
+                picked = await kinds.pick(b.get("request") or b.get("title"), await models.route(self.policy["judge"], b.get("model")))
             try:
                 s = self.create(b["dir"], b.get("title", ""), b.get("kind") or (picked or {}).get("kind") or "build", picked)
             except ValueError as e:
@@ -1491,7 +1491,7 @@ class Daemon:
     async def _standby_after(self, delay: float, tries: int = 180) -> None:
         await asyncio.sleep(delay)
         gw = getattr(self, "gw", None)
-        if not (gw and gw.upstream):
+        if not gw:
             return
         # Splash answers 409 while any request is still running (a cancelled one winding down, a background call),
         # so try again each second for up to 3 minutes, unless a task starts meanwhile.
@@ -1500,7 +1500,7 @@ class Daemon:
                 return
             try:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as c:
-                    async with c.post(gw.upstream + "/memory/release") as r:
+                    async with c.post((gw.upstream or (await models.up())["url"]) + "/memory/release") as r:
                         log.info("standby: model memory release -> %s", r.status)
                         if r.status != 409:
                             return
@@ -1510,24 +1510,9 @@ class Daemon:
             await asyncio.sleep(1)
 
     async def model_status(self) -> dict:
-        """Upstream model server: reachable, models served, and whether a call is backing off now."""
-        gw = getattr(self, "gw", None)
-        up = gw.upstream if gw else None
-        out = {"upstream": up, "reachable": None, "models": [],
-               "waiting": time.monotonic() < getattr(self, "model_wait_until", 0)}
-        if not up:
-            return out
-        try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=1.5)) as c:
-                async with c.get(up + "/models") as r:
-                    out["reachable"] = r.status < 500
-                    if r.status == 200:
-                        data = (await r.json()).get("data", [])[:10]
-                        out["models"] = [m.get("id") for m in data]
-                        out["efforts"] = {m.get("id"): (m.get("reasoning") or {}) for m in data}
-        except Exception:
-            out["reachable"] = False
-        return out
+        """The models a chat can pick: which are loaded, and whether a call is backing off now."""
+        out = {"reachable": None, "models": [], "waiting": time.monotonic() < getattr(self, "model_wait_until", 0)}
+        return {**out, **await models.status()} if getattr(self, "gw", None) else out
 
     async def close_streams(self) -> None:
         """Tell every open browser stream we are going away, so shutdown does not wait on them."""

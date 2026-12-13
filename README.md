@@ -9,7 +9,7 @@ LumaCode is a local-first agent harness for Qwen4 on Apple Silicon. It runs codi
 It has six parts:
 
 - **Daemon** (`lumad`): runs Qwen Code sessions over ACP and exposes a local HTTP + WebSocket API.
-- **Model gateway**: sits between the agent and the model server. It adds a short focus reminder to every model call, stops runaway or repeating thinking, retries empty or malformed replies, waits out a model-server restart, and logs tokens and speed.
+- **Model gateway**: sits between the agent and the model server. It keeps every prompt growing only at its end, so the server's cache is reused: 92 to 98% of prompt tokens in testing, shown under each reply. It adds a short focus reminder to every model call, stops runaway or repeating thinking, retries empty or malformed replies, waits out a model-server restart, and logs tokens and speed.
 - **Permission gateway**: every tool call is allowed, denied, or sent to a judge and then to you.
 - **Memory**: a global profile plus per-project notes in `<project>/.luma/`, which the harness writes itself; changes the agent proposes wait for your review.
 - **Work kinds**: each session runs as Write, Build or Research, with its own short prompt and only the tools that kind needs.
@@ -26,7 +26,7 @@ Alpha. APIs, file layout and commands may change without notice.
 - macOS on Apple Silicon
 - Python 3.12 and [uv](https://github.com/astral-sh/uv)
 - Node 20+
-- An OpenAI-compatible local model server on 127.0.0.1:8002. Tested with Splash 1.7.8 serving Qwen4-35B-A3B. The permission judge uses Splash's `/v1/judgments` endpoint.
+- An OpenAI-compatible local model server on 127.0.0.1:8002. Tested with Splash 1.7.8 serving Qwen4-35B-A3B. The permission judge uses Splash's `/v1/judgments` endpoint. To choose between several models, see [More than one model](#more-than-one-model).
 
 ## Install
 
@@ -51,6 +51,25 @@ bin/luma approve <id>               # or: luma deny <id>
 bin/luma memory proposals           # review memory the agent proposed
 bin/luma daemon stop
 ```
+
+## More than one model
+
+List your models in `settings.json` in the data folder (`~/Library/Application Support/LumaCode`) and they appear in the model picker, under the message box. The first is the default.
+
+```json
+{"models": [
+  {"id": "qwen4-35b-a3b", "name": "Qwen4", "url": "http://127.0.0.1:8002/v1", "load": ["/path/to/switch.sh", "qwen4"]},
+  {"id": "inkling-2-mini", "name": "Inkling", "url": "http://127.0.0.1:8000/v1", "load": ["/path/to/switch.sh", "inkling"],
+   "effort": "high", "efforts": ["low", "high", "xhigh"], "sampling": {"temperature": 0.6, "top_p": 1.0}}
+]}
+```
+
+- `id` is the name the server gives the model and `url` is a server on this Mac. The rest is optional.
+- `load` is a command that starts that model's server and, if your memory holds only one, stops the other. LumaCode runs it when a chat needs a model that isn't answering. It must exit once the model is ready.
+- `effort` is the level used until you pick another, `efforts` the levels on offer, and `sampling` is added to every request.
+- Two chats on different models take turns: the second waits until the first has finished or paused for a minute.
+- The permission checks run on whichever model is loaded, so list only models you'd trust with them.
+- Each model needs a context of at least 128K tokens, because a chat can change model part way.
 
 ## Decks, documents and workbooks
 

@@ -9,9 +9,8 @@ from pathlib import Path
 
 import aiohttp
 
-from .gateway import UPSTREAM
+from . import models
 
-MODEL = "qwen4-35b-a3b"
 MAX_IMAGES = 12
 MAX_W = 1600
 TIMEOUT_S = 180
@@ -78,12 +77,12 @@ def encode(p: Path) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
-def build_body(kind: str, images: list[str], focus: str | None) -> dict:
+def build_body(kind: str, images: list[str], focus: str | None, m: dict) -> dict:
     text = PROMPTS[kind] + _FORMAT.format(unit=UNIT[kind])
     if focus:
         text += f" Pay extra attention to: {focus[:300]}"
     content = [{"type": "text", "text": text}] + [{"type": "image_url", "image_url": {"url": u}} for u in images]
-    return {"model": MODEL, "messages": [{"role": "user", "content": content}], "stream": False,
+    return {**(m.get("sampling") or {}), "model": m["id"], "messages": [{"role": "user", "content": content}], "stream": False,
             "reasoning_effort": "low", "max_tokens": 4000}
 
 
@@ -92,17 +91,19 @@ def score(text: str) -> str | None:
     return m.group(1) if m else None
 
 
-async def review(path: str, root, focus: str | None = None, upstream: str = UPSTREAM) -> dict:
+async def review(path: str, root, focus: str | None = None, upstream: str | None = None, model: str | None = None) -> dict:
     import asyncio
     t0 = time.monotonic()
     kind, pngs = await asyncio.to_thread(collect, path, root)
     pngs = pngs[:MAX_IMAGES]
     images = await asyncio.to_thread(lambda: [encode(p) for p in pngs])
-    body = build_body(kind, images, focus)
+    m = await models.up(model)
+    body = build_body(kind, images, focus, m)
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as s:
-            async with s.post(upstream.rstrip("/") + "/chat/completions", json=body) as r:
-                data = await r.json(content_type=None)
+        with models.using(m):
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as s:
+                async with s.post((upstream or m["url"]).rstrip("/") + "/chat/completions", json=body) as r:
+                    data = await r.json(content_type=None)
     except asyncio.TimeoutError:
         raise ValueError(f"visual review timed out after {TIMEOUT_S}s")
     except aiohttp.ClientError as e:

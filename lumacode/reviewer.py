@@ -62,8 +62,9 @@ async def review(action: str, request: str, project: str, cfg: dict) -> dict:
     try:
         user = json.dumps({"user_request": (request or "(none)")[:2000], "project_folder": project,
                            "proposed_action": clip(action)})
-        body = {"model": cfg.get("model", "qwen4-35b-a3b"), "temperature": 0, "max_tokens": 200,
-                "chat_template_kwargs": {"enable_thinking": False},
+        body = {"model": cfg.get("model", "qwen4-35b-a3b"), "temperature": 0,
+                "max_tokens": 800,  # the answer is about 60; Inkling thinks a little first even at effort none
+                "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False},  # Inkling knows only the first
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]}
         timeout = aiohttp.ClientTimeout(total=cfg.get("timeout_s", 20))
         async with aiohttp.ClientSession(timeout=timeout) as s:

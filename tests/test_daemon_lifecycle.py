@@ -11,7 +11,7 @@ from lumacode import cli, daemon as dm
 
 def test_settings_disable_non_user_skill_levels(tmp_path, monkeypatch):
     monkeypatch.setattr(dm.skills, "place", lambda qh, kind, **k: None)
-    monkeypatch.setattr(dm.memory, "build_context", lambda d: "")
+    monkeypatch.setattr(dm.memory, "build_context", lambda d, s="": "")
     monkeypatch.setattr(dm.mcp_http, "startup_line", lambda d: "")
     s = dm.Session.__new__(dm.Session)
     s.dir, s.meta = tmp_path, {"id": "t1", "kind": "write", "dir": str(tmp_path)}

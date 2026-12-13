@@ -81,18 +81,19 @@ async def low_battery() -> bool:
 # ---- the model as a judge ----------------------------------------------------
 async def ask(prompt: str, images: list[str] = (), max_tokens: int = 6000, model: str | None = None) -> str:
     """One direct question to the local model, with pictures."""
-    from .gateway import UPSTREAM
-    from .vision import MODEL
+    from . import models
+    m = await models.up(model)
     content = [{"type": "text", "text": prompt}]
     for p in images:
         kind = "png" if p.endswith(".png") else "jpeg"
         data = base64.b64encode(await asyncio.to_thread(Path(p).read_bytes)).decode()
         content.append({"type": "image_url", "image_url": {"url": f"data:image/{kind};base64,{data}"}})
-    body = {"model": model or MODEL, "stream": False, "max_tokens": max_tokens, "reasoning_effort": "low",
+    body = {**(m.get("sampling") or {}), "model": m["id"], "stream": False, "max_tokens": max_tokens, "reasoning_effort": "low",
             "messages": [{"role": "user", "content": content}]}
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as s:
-        async with s.post(UPSTREAM.rstrip("/") + "/chat/completions", json=body) as r:
-            data = await r.json(content_type=None)
+    with models.using(m):
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as s:
+            async with s.post(m["url"] + "/chat/completions", json=body) as r:
+                data = await r.json(content_type=None)
     return (data["choices"][0]["message"].get("content") or "").strip()
 
 

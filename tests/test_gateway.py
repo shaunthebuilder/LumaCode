@@ -34,6 +34,50 @@ def test_focus_appended_last_as_user_without_touching_client():
     assert out["reasoning_effort"] == "medium"
 
 
+def _turn(i, text="x" * 400):
+    return [{"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": "t", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": f"c{i}", "content": text}]
+
+
+def test_each_call_only_adds_to_the_last_so_the_cache_holds():
+    msgs, cards, prev, sent = [{"role": "system", "content": "s"}, {"role": "user", "content": "go"}], [], [], 0
+    for i in range(12):
+        card = f"{CARD_HEAD} step {i // 4}"
+        out = prepare_request({"messages": msgs, "tools": [{}]}, card, cards=cards)["messages"]
+        assert out[:len(prev)] == prev and [m for m in out if m not in [{"role": "user", "content": c[2]} for c in cards]] == msgs
+        assert prepare_request({"messages": msgs, "tools": [{}]}, card, cards=cards)["messages"] == out  # a retry
+        prev, msgs = out, msgs + _turn(i)
+    assert [c[2][-1] for c in cards] == ["0", "1", "2"]  # only when it's news
+
+
+def test_a_far_card_is_repeated_and_a_rewritten_history_starts_again():
+    msgs, cards = [{"role": "user", "content": "go"}], []
+    place = lambda: prepare_request({"messages": msgs, "tools": [{}]}, CARD, cards=cards)["messages"]
+    place()
+    msgs = msgs + _turn(1, "word " * 5000)
+    assert place()[-1]["content"] == CARD and len(cards) == 2
+    msgs = [{"role": "user", "content": "go"}, {"role": "user", "content": "summary so far"}]
+    out = place()
+    assert len(cards) == 1 and [m["content"] for m in out] == ["go", CARD, "summary so far"]
+    msgs = [{"role": "user", "content": "summary"}]
+    assert [m["content"] for m in place()] == ["summary", CARD]
+
+
+def test_two_chats_share_their_opening():
+    from lumacode.gateway import shared_first
+    from lumacode.memory import CHAT_MARK
+
+    def chat(sid):
+        head = f"../../data/sessions/{sid}/qwen-home/"
+        return [{"role": "system", "content": f"Rules.\n\n---\n\n--- Context from: {head}HARNESS.md ---\n## User profile\nShort answers.\n{CHAT_MARK}\n"
+                 f"project folder /p/{sid}\n## Task state\nnone\n--- End of Context from: {head}HARNESS.md ---\n--- Context from: {head}lang.md ---\nEnglish"},
+                {"role": "user", "content": "hi"}]
+    a, b = shared_first(chat("1")), shared_first(chat("2"))
+    assert a[0] == b[0] and "profile" in a[0]["content"] and "English" in a[0]["content"] and "/p/" not in a[0]["content"]
+    assert a[1]["role"] == "user" and "project folder /p/1" in a[1]["content"] and "Task state" in a[1]["content"] and a[2:] == chat("1")[1:]
+    assert shared_first([{"role": "user", "content": "hi"}]) == [{"role": "user", "content": "hi"}]
+
+
 def test_no_tools_passes_untouched():
     body = _body(tools=False)
     assert prepare_request(body, CARD, "medium") == body

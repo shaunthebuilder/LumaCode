@@ -166,8 +166,12 @@ def log(project: str | Path, text: str) -> None:
         f.write(f"- {now()} {text.strip()}\n")
 
 
-def build_context(project: str | Path) -> str:
-    """Frozen per session. Shared parts first (profile), project last (card, state)."""
+CHAT_MARK = "<!-- this chat -->"  # the gateway sends what follows as its own message (gateway.shared_first)
+
+
+def build_context(project: str | Path, startup: str = "") -> str:
+    """Frozen per session. What every chat shares comes first (the profile), then the mark, then this chat's own:
+    date and folder (startup), project card, state. The order lets a new chat reuse the last one's prompt cache."""
     d = hdir(project)
     parts = ["# Harness memory (frozen for this session; changes apply next session)\n",
              "To record a fact for later sessions, call the `remember` tool with a state "
@@ -175,6 +179,7 @@ def build_context(project: str | Path) -> str:
              "When you need the user's input, stop and ask one short question in your reply.\n"]
     if PROFILE.exists():
         parts.append("## User profile\n" + PROFILE.read_text().strip() + "\n")
+    parts.append(CHAT_MARK + "\n" + startup)
     parts.append("## Project card\n" + (d / "project.md").read_text().strip() + "\n")
     parts.append("## Task state\n" + (d / "state.md").read_text().strip() + "\n")
     return "\n".join(parts)

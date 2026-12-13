@@ -51,7 +51,7 @@ def test_review_approve_and_body(monkeypatch):
     r = asyncio.run(reviewer.review("shell in /p: ls", "list", "/p", CFG))
     assert r["decision"] == "approve" and isinstance(r["seconds"], float)
     b = sess.body
-    assert b["temperature"] == 0 and b["max_tokens"] == 200
+    assert b["temperature"] == 0 and b["max_tokens"] == 800
     assert b["chat_template_kwargs"] == {"enable_thinking": False}
     assert b["messages"][0]["content"] == reviewer.SYSTEM_PROMPT
 

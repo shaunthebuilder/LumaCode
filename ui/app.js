@@ -871,6 +871,8 @@ const EFFORT_INFO = { low: ["Low", "Fastest. Fine for short, clear tasks"], medi
 const modelPref = () => { try { return JSON.parse(localStorage.getItem("luma-model") || "{}"); } catch { return {}; } };
 function modelName(id) {
   if (!id) return "Model";
+  const given = state.status?.model?.names?.[id];
+  if (given) return given;
   const [a, ...r] = id.split("-");
   return a.charAt(0).toUpperCase() + a.slice(1) + (r.length ? " " + r.join("-").toUpperCase() : "");
 }
@@ -886,7 +888,8 @@ function effortsFor(id) {
 }
 function pickCur(p) {
   const src = p === "c" ? { model: state.current?.model, effort: state.current?.effort } : modelPref();
-  const model = src.model || servedModels()[0] || "";
+  const served = servedModels();
+  const model = (served.length && !served.includes(src.model) ? served[0] : src.model) || "";
   const e = effortsFor(model);
   const effort = src.effort === "medium" ? "high" : e.list.includes(src.effort) ? src.effort : e.def;  // Splash runs medium as high
   return { model, effort };
@@ -920,8 +923,9 @@ function modelMenu(p, open) {
     return x;
   };
   const models = servedModels().length ? servedModels() : [cur.model].filter(Boolean);
-  const kids = [el("div", "pop-h", "Model")];
-  if (models.length) kids.push(...models.map((id) => { const x = item(modelName(id), "", id === cur.model, () => setModelPref(p, { model: id })); x.title = id; return x; }));
+  const kids = [el("div", "pop-h", "Model")], loaded = state.status?.model?.loaded || models;
+  const note = (id) => models.length < 2 ? "" : loaded.includes(id) ? "Loaded" : "Loads when you send. Takes a few seconds";
+  if (models.length) kids.push(...models.map((id) => { const x = item(modelName(id), note(id), id === cur.model, () => setModelPref(p, { model: id })); x.title = id; return x; }));
   else kids.push(el("div", "pop-empty", "The model server isn't answering."));
   kids.push(el("div", "pop-sep"), el("div", "pop-h", "Effort"),
     ...effortsFor(cur.model).list.map((k) => item(EFFORT_INFO[k]?.[0] || k, EFFORT_INFO[k]?.[1] || "", k === cur.effort, () => setModelPref(p, { effort: k }))));
@@ -1019,7 +1023,7 @@ function setPlan(entries) {
 // ---- transcript -------------------------------------------------------------
 function newView() {
   return { msg: null, msgText: "", thinking: null, thinkText: "", tools: new Map(), dirty: new Set(), raf: 0,
-           turnTokensIn: 0, turnTokensOut: 0, lastPrompt: 0, approvals: new Map(), run: null, sinceRun: false, queued: [] };
+           turnTokensIn: 0, turnTokensOut: 0, turnCached: 0, lastPrompt: 0, approvals: new Map(), run: null, sinceRun: false, queued: [] };
 }
 
 const transcript = () => $("transcript");
@@ -1397,7 +1401,7 @@ function onEvent(ev) {
       { const i = v.queued.indexOf(ev.text); if (i >= 0) { v.queued.splice(i, 1); renderQueued(); } }
       v.sinceRun = true;
       setRunning(true);
-      v.turnTokensIn = 0; v.turnTokensOut = 0;
+      v.turnTokensIn = 0; v.turnTokensOut = 0; v.turnCached = 0;
       break;
     case "update": {
       const u = ev.update || {};
@@ -1436,6 +1440,7 @@ function onEvent(ev) {
       break;
     case "model_call":
       v.turnTokensIn += ev.prompt_tokens || 0;
+      v.turnCached += ev.cached_tokens || 0;
       v.turnTokensOut += ev.completion_tokens || 0;
       if (ev.prompt_tokens) { v.lastPrompt = ev.prompt_tokens; setGauge(ev.prompt_tokens); }
       break;
@@ -1452,7 +1457,7 @@ function onEvent(ev) {
       closeBlocks(); settleSteps();
       if (runLive() && ev.stopReason === "end_turn") break;  // the check comes next, and its line says how it went
       const n = Number(ev.seconds), secs = ev.seconds == null ? "" : n < 60 ? `${n.toFixed(1)} s` : `${Math.floor(n / 60)} min ${Math.round(n % 60)} s`;
-      const bits = [secs, `${fmtNum(v.turnTokensIn)} tokens in`, `${fmtNum(v.turnTokensOut)} out`];
+      const bits = [secs, `${fmtNum(v.turnTokensIn)} tokens in${v.turnTokensIn && v.turnCached ? `, ${Math.floor(100 * v.turnCached / v.turnTokensIn)}% from cache` : ""}`, `${fmtNum(v.turnTokensOut)} out`];
       if (ev.stopReason && ev.stopReason !== "end_turn") bits.push(ev.stopReason);
       append(el("div", "msg turn-line", bits.filter(Boolean).join(", ")));
       setRunning(false);
@@ -1942,8 +1947,8 @@ function renderModel() {
   const m = state.status?.model;
   const [, label] = modelState(m);
   box.replaceChildren(el("div", "name", label));
-  if (m?.upstream) box.append(el("div", "muted mono", `Server: ${m.upstream}`));
-  if (m?.models?.length) box.append(el("div", "muted", `Serving: ${m.models.join(", ")}`));
+  if (m?.models?.length) box.append(el("div", "muted", `Available: ${m.models.map(modelName).join(", ")}`));
+  if (m?.loaded?.length) box.append(el("div", "muted", `Loaded: ${m.loaded.map(modelName).join(", ")}`));
   if (state.status) box.append(el("div", "muted", `Sandbox: ${state.status.sandbox ? "on" : "off"}`));
 }
 
