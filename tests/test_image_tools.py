@@ -60,10 +60,9 @@ def test_ocr_images_contained_and_expands_folders(tmp_path, monkeypatch):
             mcp_http.ocr_images(str(tmp_path), [bad])
 
 
-def test_image_tools_offered_for_write_and_build():
-    for kind in ("write", "build"):
+def test_image_tools_offered():
+    for kind in mcp_http.KINDS:
         assert "ocr_images" in mcp_http.MCP_BY_KIND[kind] and "ingest_photos" in mcp_http.MCP_BY_KIND[kind]
-    assert "ocr_images" not in mcp_http.MCP_BY_KIND["research"]
 
 
 # 3. ingest_photos

@@ -50,6 +50,14 @@ BACKOFF = [2, 4, 8, 16]
 BACKOFF_CAP, BACKOFF_TOTAL = 30, 600
 CLOUD_TOTAL = 120  # a cloud service that still refuses after 2 minutes won't change its mind soon
 RETRY_STATUS = {502, 503}
+# Calls in a row that brought nothing new: tell the model, then end the turn. On a real loop, Unbound made the same call
+# again 10 times out of 10 when left alone and 0 out of 10 once told (2026-12-13).
+REPEAT_NUDGE, REPEAT_STOP = 4, 10
+REPEAT_MSG = ("[Harness] You are going round in circles. You already made {calls}, and got the same result each time. "
+              "The result is above. Do not make {it} again. Decide now: take the next step of the task with what you "
+              "have, or if something is still missing, leave it out and tell the user.")
+REPEAT_STOPPED = ("Stopped: the agent kept repeating the same steps and got nothing new. What it found is still in this "
+                  "chat, so you can ask it to finish from that.")
 LOOP_MSG = ("[Harness] Your reply started repeating itself. Stop deliberating, pick the most "
             "promising option and act.")
 EMPTY_MSG = "[Harness] You ended without an answer or a tool call. Continue the task."
@@ -159,12 +167,66 @@ def shared_first(msgs: list) -> list:
             {"role": "user", "content": "[Harness context for this chat, not a request]\n" + own[1].strip()}] + msgs[1:]
 
 
-def place_cards(msgs: list, cards: list, card: str) -> list:
+_TOOK = re.compile(r"\b\d+(?:\.\d+)?\s?(?:ms|s|secs?|seconds?)\b")  # the same test run rarely takes the same time twice
+_WAITS = re.compile(r"\b(?:sleep|wait)\b")
+
+
+class Repeats:
+    """Spots an agent going round in circles: tool calls it already made this turn, with the same result each time.
+    One call or result that is new sets the count back to 0, so editing and testing again, or watching a log that
+    moves, never counts. Found on 2026-12-13: one chat ran the same three searches 22 times (1213-654c28)."""
+
+    def __init__(self):
+        self.seen: set[str] = set()
+        self.count = self.at = self.size = 0
+        self.streak: list[str] = []  # the calls being repeated, for the message
+        self.told = ""
+
+    def note(self, msgs: list) -> int:
+        """Take in the newest calls of this request; returns how many in a row brought nothing new."""
+        if len(msgs) < self.size:  # the history was summarised, so reading something again is fair
+            self.__init__()
+        self.size = len(msgs)
+        i = next((i for i in range(len(msgs) - 1, -1, -1) if msgs[i].get("role") == "assistant"), 0)
+        if i <= self.at:  # nothing yet, or the same request sent again
+            return self.count
+        self.at = i
+        results = {m.get("tool_call_id"): m.get("content") for m in msgs[i + 1:] if m.get("role") == "tool"}
+        for c in msgs[i].get("tool_calls") or []:
+            f = c.get("function") or {}
+            args = f.get("arguments") or ""
+            if c.get("id") not in results or _WAITS.search(str(args)):
+                continue
+            with contextlib.suppress(TypeError, ValueError):
+                args = json.dumps(json.loads(args), sort_keys=True)
+            got = _TOOK.sub("", json.dumps(results[c["id"]], sort_keys=True))
+            key = hashlib.sha1(f"{f.get('name')}\0{args}\0{got}".encode("utf-8", "surrogatepass")).hexdigest()
+            if key not in self.seen:
+                self.seen.add(key)
+                self.count, self.streak, self.told = 0, [], ""
+                continue
+            self.count += 1
+            what = f"{str(f.get('name')).removeprefix('mcp__luma__')} {_clip(str(args), 120)}"
+            if what not in self.streak:
+                self.streak.append(what)
+        return self.count
+
+    def message(self) -> str:
+        """What to tell the model. The words stay the same for the whole streak, so it's placed once (place_cards)."""
+        if not self.told:
+            n = len(self.streak)
+            self.told = REPEAT_MSG.format(calls=("this call: " if n == 1 else "these calls: ") + "; ".join(self.streak[:4]),
+                                          it="it" if n == 1 else "them")
+        return self.told
+
+
+def place_cards(msgs: list, cards: list, card: str | None) -> list:
     """Put each reminder back where an earlier call first had it, and add this one at the end if it's news or the last
     one is far back. The prompt then only ever grows at its end, so the server's prompt cache resumes from the last
     call. It used to be taken away and written again on each call, and the server, which can resume only at the points
     it saved (the end of a prompt or a reply), read up to 2,700 tokens again every time (2026-12-13).
-    `cards` is the chat's own list of (messages before it, hash of those, text); changed here."""
+    `cards` is the chat's own list of (messages before it, hash of those, text); changed here. With no card, only the
+    earlier ones are put back."""
     h, marks, size = hashlib.sha1(), [hashlib.sha1().hexdigest()], [0]
     for m in msgs:
         raw = json.dumps(m, sort_keys=True, ensure_ascii=False)
@@ -174,7 +236,7 @@ def place_cards(msgs: list, cards: list, card: str) -> list:
     # Where the history was rewritten (summarised, or a message edited), the reminders after that point go with it.
     cards[:] = [c for c in cards if c[0] < len(marks) and marks[c[0]] == c[1]]
     last = cards[-1] if cards else None
-    if not last or (last[0] != len(msgs) and (last[2] != card or size[-1] - size[last[0]] > CARD_EVERY)):
+    if card and (not last or (last[0] != len(msgs) and (last[2] != card or size[-1] - size[last[0]] > CARD_EVERY))):
         cards.append((len(msgs), marks[-1], card))
     out, at = [], 0
     for n, _, text in cards:
@@ -465,14 +527,34 @@ class Gateway:
             await s.emit("model_wait", {"attempt": attempt, "wait_s": d, "error": str(err)})
             await self.sleep(d)
 
-    async def _cloud_chat(self, req, s, m: dict, body: dict):
+    async def _repeating(self, req, s, body: dict):
+        """(what to tell the model if it's going round in circles, the response if the turn was ended for it)."""
+        s.repeats = getattr(s, "repeats", None) or Repeats()
+        before, n = s.repeats.count, s.repeats.note(body.get("messages") or [])
+        if n >= REPEAT_STOP and n > before:
+            await s.emit("repeat_guard", {"action": "stop", "count": n})
+            await s.emit("notice", {"text": REPEAT_STOPPED})
+            s.stuck = True
+            await s.stop()
+            for _ in range(50):  # Qwen Code hangs up once it has seen the cancel; an answer before that would read as an error
+                if req.transport is None or req.transport.is_closing():
+                    break
+                await asyncio.sleep(0.1)
+            return None, web.json_response({"error": {"message": REPEAT_STOPPED}}, status=400)
+        if n >= REPEAT_NUDGE > before:
+            await s.emit("repeat_guard", {"action": "nudge", "count": n})
+            await s.emit("notice", {"text": "Told the model it's repeating the same steps"})
+        return (s.repeats.message() if n >= REPEAT_NUDGE else None), None
+
+    async def _cloud_chat(self, req, s, m: dict, body: dict, nudge: str | None = None):
         """A chat on a cloud model. No focus card: it changes the history on every call, which makes Claude drop its
         earlier thinking, and these models keep to the task without it. No slot either: those guard this Mac's GPU."""
         out = {k: v for k, v in prepare_request(body, None).items() if k != "reasoning_effort"}
         if "parallel_tool_calls" not in body:
             out.pop("parallel_tool_calls", None)
         if body.get("tools"):  # so a new chat's first call can reuse the service's cache too
-            out["messages"] = shared_first(list(body.get("messages") or []))
+            s.nudges = getattr(s, "nudges", [])
+            out["messages"] = place_cards(shared_first(list(body.get("messages") or [])), s.nudges, nudge)
         if body.get("tools") and m.get("efforts"):
             out["reasoning_effort"] = models.effort(m, s.meta.get("reasoning_effort"))
         return await self._chat(req, s, out, None)
@@ -481,16 +563,22 @@ class Gateway:
         s = self._sess(req)
         body = await req.json()
         card = None
-        own = self._model(s)
+        own, nudge = self._model(s), None
+        if body.get("tools"):
+            nudge, ended = await self._repeating(req, s, body)
+            if ended is not None:
+                return ended
         if own.get("cloud"):
             if body.get("tools"):
                 s.last_tool_names = [(x.get("function") or {}).get("name") for x in body["tools"]]
                 s.calls_this_turn = getattr(s, "calls_this_turn", 0) + 1
-            return await self._cloud_chat(req, s, own, body)
+            return await self._cloud_chat(req, s, own, body, nudge)
         if body.get("tools"):
             s.last_tool_names = [(x.get("function") or {}).get("name") for x in body["tools"]]
             s.calls_this_turn = getattr(s, "calls_this_turn", 0) + 1
             card = s.gateway_card() if hasattr(s, "gateway_card") else None
+            if nudge:
+                card = f"{card}\n{nudge}" if card else nudge
         m = self._model(s)
         s.cards = getattr(s, "cards", [])
         out = prepare_request(body, card, models.effort(m, s.meta.get("reasoning_effort")) if body.get("tools") else None, s.cards)

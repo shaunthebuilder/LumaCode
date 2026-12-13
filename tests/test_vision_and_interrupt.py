@@ -24,9 +24,8 @@ def test_gateway_forwards_image_parts_unchanged():
         assert st == 200 and reqs[0]["messages"][0]["content"] == msgs[0]["content"]
 
 
-def test_visual_review_tool_listed_for_write_and_build_only():
-    assert "visual_review" in mcp_http.MCP_BY_KIND["write"] and "visual_review" in mcp_http.MCP_BY_KIND["build"]
-    assert "visual_review" not in mcp_http.MCP_BY_KIND["research"]
+def test_visual_review_tool_listed():
+    assert all("visual_review" in mcp_http.MCP_BY_KIND[k] for k in mcp_http.KINDS)
     d = [t for t in mcp_http.TOOL_DEFS if t["name"] == "visual_review"][0]
     assert len(d["description"].split()) < 50
 

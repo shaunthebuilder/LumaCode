@@ -141,7 +141,7 @@ def test_mcp_doc_tools_and_path_escape(tmp_path):
                        ("deck_import", {"path": "../x.pptx"})]:
         r = call(s, "tools/call", {"name": name, "arguments": args})
         assert r["result"]["isError"] and "outside" in r["result"]["content"][0]["text"], name
-    assert "error" in call(Sess(tmp_path, "build"), "tools/call", {"name": "doc_build", "arguments": {}})
+    assert "spec_path" in call(Sess(tmp_path, "build"), "tools/call", {"name": "doc_build", "arguments": {}})["result"]["content"][0]["text"]
 
 
 def test_numbered_lists_restart_and_styling(tmp_path):

@@ -17,13 +17,10 @@ from . import memory
 KINDS = ("write", "build", "research")
 # Read-only tools stay on in every kind: Qwen Code turns an excluded tool into a shell deny rule too,
 # so excluding list_directory blocked plain `ls` (and grep_search blocked `grep`).
-_WRITE = ["read_file", "write_file", "edit", "glob", "grep_search", "list_directory", "run_shell_command", "skill"]
-ALLOW = {
-    "write": _WRITE,
-    "build": _WRITE,
-    # Qwen Code drops write_file when edit is excluded, so research keeps edit to be able to save its brief
-    "research": ["read_file", "write_file", "edit", "glob", "grep_search", "list_directory", "skill"],
-}
+# Every kind has every tool; the kind only changes the guidance. The picker guesses the kind from one line, so a missing
+# tool means a chat that can't finish: /news was once put in research, which had no shell, and it did the news script's
+# work by hand for 144 calls (1213-654c28, 2026-12-13).
+ALLOW = dict.fromkeys(KINDS, ["read_file", "write_file", "edit", "glob", "grep_search", "list_directory", "run_shell_command", "skill"])
 MCP_NAME = "luma"
 # The browser has a server of its own without trust, so that every call passes the permission gateway, which can wait
 # for an answer for hours. A tool call can't: Qwen Code gives up on it after `timeout`.
@@ -53,8 +50,8 @@ WEB_TOOLS = ["web_search", "fetch_page"]
 MAKE_TOOLS = ["study_build", "app_check"]
 VISION_TOOLS = ["visual_review"]
 IMAGE_TOOLS = ["ocr_images", "ingest_photos"]
-MCP_BY_KIND = {"write": _BASE_MCP + DECK_TOOLS + DOC_TOOLS + SHEET_TOOLS + EMAIL_TOOLS + WEB_TOOLS + MAKE_TOOLS + VISION_TOOLS + IMAGE_TOOLS,
-               "build": _BASE_MCP + WEB_TOOLS + MAKE_TOOLS + VISION_TOOLS + IMAGE_TOOLS, "research": _BASE_MCP + WEB_TOOLS}
+MCP_BY_KIND = dict.fromkeys(KINDS, _BASE_MCP + DECK_TOOLS + DOC_TOOLS + SHEET_TOOLS + EMAIL_TOOLS + WEB_TOOLS + MAKE_TOOLS
+                            + VISION_TOOLS + IMAGE_TOOLS)
 MCP_TOOLS = list(dict.fromkeys(t for k in KINDS for t in MCP_BY_KIND[k]))  # union, for skills.py
 HINTS = {
     "browser_open": "open a web page in a real browser and get its text and numbered controls. Use it when fetch_page "
@@ -662,7 +659,7 @@ async def handle(sess, msg: dict) -> dict | None:
         name, args = p.get("name"), p.get("arguments") or {}
         try:
             if name == "update_plan":
-                sess.plan = _plan_items(args)
+                sess.plan, sess.plan_call = _plan_items(args), getattr(sess, "calls_this_turn", 0)
                 await sess.emit("plan", {"entries": sess.plan, "source": "update_plan"})
                 text = "plan recorded"
             elif name == "remember":

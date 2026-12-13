@@ -48,8 +48,7 @@ def test_mcp_endpoint(proj):
             assert init["result"]["protocolVersion"] == "2025-03-26"
             assert (await post({"jsonrpc": "2.0", "method": "notifications/initialized"}))[0] == 202
             _, lst = await post(rpc(2, "tools/list"))
-            assert [t["name"] for t in lst["result"]["tools"]] == (["update_plan", "remember", "web_search", "fetch_page", "study_build", "app_check", "ocr_images"]
-                + (["ingest_photos"] if mcp_http.lm_ingest_script() else []) + ["visual_review"])
+            assert {t["name"] for t in lst["result"]["tools"]} == (set(mcp_http.MCP_TOOLS) - (set() if mcp_http.lm_ingest_script() else {"ingest_photos"}))
             _, ok = await post(rpc(3, "tools/call", {"name": "update_plan", "arguments": {"items": [
                 {"step": "write app.py", "status": "in_progress"}, {"step": "run it", "status": "pending"}]}}))
             assert not ok["result"]["isError"]
@@ -86,7 +85,7 @@ def test_render_tools():
         assert [l[2:].split(":")[0] for l in lines] == mcp_http.ALLOW[k] + mcp_http.MCP_BY_KIND[k] + mcp_http.BROWSER_TOOLS
         assert all(l in p for l in lines)
     assert "list_directory" in mcp_http.render_tools("write")  # excluding it blocked plain `ls`
-    assert "run_shell_command" not in mcp_http.render_tools("research")
+    assert "run_shell_command" in mcp_http.render_tools("research")  # without it a skill that runs a script can't work
     with pytest.raises(ValueError):
         mcp_http.kind_of("chat")
 

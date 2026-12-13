@@ -9,10 +9,10 @@ LumaCode is a local-first agent harness for Qwen4 on Apple Silicon. It runs codi
 It has six parts:
 
 - **Daemon** (`lumad`): runs Qwen Code sessions over ACP and exposes a local HTTP + WebSocket API.
-- **Model gateway**: sits between the agent and the model server. It keeps every prompt growing only at its end, so the server's cache is reused: 92 to 98% of prompt tokens in testing, shown under each reply. It adds a short focus reminder to every model call, stops runaway or repeating thinking, retries empty or malformed replies, waits out a model-server restart, and logs tokens and speed.
+- **Model gateway**: sits between the agent and the model server. It keeps every prompt growing only at its end, so the server's cache is reused: 92 to 98% of prompt tokens in testing, shown under each reply. It adds a short focus reminder to every model call, stops runaway or repeating thinking, tells an agent that keeps making the same calls to move on and ends the turn if it doesn't, retries empty or malformed replies, waits out a model-server restart, and logs tokens and speed.
 - **Permission gateway**: every tool call is allowed, denied, or sent to a judge and then to you.
 - **Memory**: a global profile plus per-project notes in `<project>/.luma/`, which the harness writes itself; changes the agent proposes wait for your review.
-- **Work kinds**: each session runs as Write, Build or Research, with its own short prompt and only the tools that kind needs.
+- **Work kinds**: each session runs as Write, Build or Research, with its own short prompt. Every kind has every tool, so a wrong guess never leaves a chat unable to finish.
 - **Goal and Loop**: two switches on any message. Goal keeps working until everything you asked for is there; Loop keeps improving the result for as long as you say.
 
 The design is in [docs/DESIGN.md](docs/DESIGN.md) and the build plan in [docs/PLAN.md](docs/PLAN.md).

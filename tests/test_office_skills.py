@@ -65,8 +65,7 @@ def test_sheet_craft_is_found_and_offered():
     assert crafts.detect("Make an Excel tracker for the rollout") == ["sheet"]
     assert crafts.detect("what does this say?", ["orders.xlsx"]) == ["sheet"]
     assert "sheet" in skills.BUILTIN_KINDS and skills.BUILTIN_KINDS["sheet"] == ["write"]
-    assert set(mcp_http.SHEET_TOOLS) <= set(mcp_http.MCP_BY_KIND["write"])
-    assert not set(mcp_http.SHEET_TOOLS) & set(mcp_http.MCP_BY_KIND["research"])
+    assert all(set(mcp_http.SHEET_TOOLS) <= set(mcp_http.MCP_BY_KIND[k]) for k in mcp_http.KINDS)
 
 
 @needs_office

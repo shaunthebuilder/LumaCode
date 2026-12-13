@@ -33,6 +33,7 @@ from . import kinds, mcp_http, pursue, webproxy
 CONTEXT_WINDOW = 131072  # the model's real limit
 VISION_MODELS = {"qwen4-35b-a3b"}  # Splash /v1/models: vision true, input text+image+pdf
 # A ceiling, not the trigger: Qwen Code keeps 33K free for its summary, so it compacts at about 98K. Tests lower it.
+PLAN_STALE = 15  # model calls without a plan update before its current step stops being called "now"
 COMPACT_AT = float(os.environ.get("LUMA_COMPACT_AT", "0.85"))
 COMPACTED = re.compile(r"IMPORTANT: This conversation .{0,200}?A compressed context will be sent for future messages"
                        r"(?: \(compressed from: (?P<sizes>[^)]*)\))?", re.S)
@@ -127,7 +128,7 @@ class Session:
         self.mcp_ready = asyncio.Event()  # set when Qwen Code's tools/list reaches our /mcp
         self.mcp_waited = False
         self.aside: asyncio.Task | None = None  # a goal or loop run's work between turns (pursue.py)
-        self.stop_asked = self.cut_off = False
+        self.stop_asked = self.cut_off = self.stuck = False  # stuck: the harness ended the turn (gateway.Repeats)
         self.last_stop = None
 
     @property
@@ -326,6 +327,10 @@ class Session:
         goal = self.meta.get("goal") or self.meta.get("title") or self.last_request
         step = next((e.get("content", "") for e in getattr(self, "plan", []) if e.get("status") == "in_progress"),
                     "") or ""
+        # A step the model set long ago and never ticked off isn't what it's doing now; saying so kept one chat
+        # gathering for 140 calls after it had enough (1213-654c28).
+        if step and getattr(self, "calls_this_turn", 0) - getattr(self, "plan_call", 0) > PLAN_STALE:
+            step = f"{step if len(step) < 41 else step[:37] + '...'} (set long ago; if it's done, update the plan and move on)"
         step = pursue.card_line(self) or step
         return build_card(goal, step, self.meta.get("latest", ""))
 
@@ -353,7 +358,7 @@ class Session:
             text, atts, run = (*item, None)[:3] if isinstance(item, tuple) else (item, [], None)
             self.busy = True
             self.last_stop = None
-            self.stop_asked = False
+            self.stop_asked = self.stuck = False
             self.turn_t0 = time.monotonic()
             try:
                 if text is not None:  # None: a run carries on where it was
@@ -361,7 +366,8 @@ class Session:
                 if self.meta.get("run"):
                     await self._pursue()
             except pursue.Stopped:
-                await pursue.finish(self, "stopped", "You stopped it.")
+                await (pursue.finish(self, "stuck", "It kept repeating the same steps and got nothing new.") if self.stuck
+                       else pursue.finish(self, "stopped", "You stopped it."))
             except Exception as e:
                 log.exception("prompt failed")
                 self.meta["error"] = str(e)[:500]
@@ -478,6 +484,8 @@ class Session:
     async def _turn(self, prompt: str, text: str = "") -> None:
         """One turn of the model. text is the user's message; empty when the harness is the one talking."""
         self.calls_this_turn = 0
+        self.plan_call = 0
+        self.repeats = None  # asking for the same thing again in a new turn is fine
         self.last_deny = None
         self.refused, self.follow_ups, self.sent_back = 0, 0, False
         asked = pursue.asks(self) if self._fresh() and self.meta.get("acp_sessions") else []

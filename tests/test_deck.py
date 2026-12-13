@@ -90,12 +90,11 @@ def call(sess, method, params=None):
     return asyncio.run(mcp_http.handle(sess, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}))
 
 
-def test_tools_list_per_kind(tmp_path):
+def test_every_kind_lists_the_same_tools(tmp_path):
     names = {k: [t["name"] for t in call(Sess(tmp_path, k), "tools/list")["result"]["tools"]]
              for k in mcp_http.KINDS}
-    assert "deck_build" in names["write"] and "deck_build" not in names["research"]
-    assert names["write"] != names["research"]
-    assert "mcp__luma__deck_check" in mcp_http.core("write") and "deck_check" not in mcp_http.core("build")
+    assert "deck_build" in names["write"] and names["write"] == names["build"] == names["research"]
+    assert "mcp__luma__deck_check" in mcp_http.core("write")
     assert all(len(d["description"].split()) < 60 for d in mcp_http.TOOL_DEFS)
 
 
@@ -108,7 +107,7 @@ def test_mcp_deck_build_and_refusals(tmp_path):
     r = call(s, "tools/call", {"name": "deck_check", "arguments": {"path": "../../etc/passwd"}})
     assert r["result"]["isError"] and "outside" in r["result"]["content"][0]["text"]
     r = call(Sess(tmp_path, "research"), "tools/call", {"name": "deck_build", "arguments": {}})
-    assert "error" in r
+    assert "spec_path" in r["result"]["content"][0]["text"]  # refused for its arguments, not for the kind of chat
 
 
 def test_no_shape_has_a_shadow(tmp_path):

@@ -35,10 +35,11 @@ def test_email_draft_files_and_issues(tmp_path):
     assert s.events[0][0] == "email" and s.events[0][1]["subject"] == "Q3 plan"
 
 
-def test_email_clean_and_build_kind_refused(tmp_path):
+def test_email_clean_in_any_kind(tmp_path):
     out = json.loads(draft(Sess(tmp_path), {"body": "Hi Sam,\n\nCan you send the file?\n\nThanks"})["content"][0]["text"])
     assert out["issues"] == [] and out["words"] == 8
-    s = Sess(tmp_path); s.meta["kind"] = "build"
+    s = Sess(tmp_path)
+    s.meta["kind"] = "build"
     m = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "email_draft", "arguments": {"body": "x"}}}
-    assert "error" in asyncio.run(mcp_http.handle(s, m))
+    assert not asyncio.run(mcp_http.handle(s, m))["result"]["isError"]
     assert "email_draft" in [t["name"] for t in mcp_http.tool_defs("write")]
