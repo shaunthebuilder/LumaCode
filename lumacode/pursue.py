@@ -34,7 +34,7 @@ CLAIMS = 2              # times the builder may say "already there" before its w
 CRASHES, CRASH_WAIT = 3, 20  # turns in a row that may fail before the run gives up, and the pause before each retry
 RESUME_GAP = 600        # a service that's back within 10 minutes carries on; after that the user presses Resume
 MAX_FILES, MAX_BYTES = 3000, 200 * 1024 * 1024  # a bigger folder gets no safe copies
-_DOCS = (".pptx", ".docx")
+_DOCS = (".pptx", ".docx", ".xlsx")
 _SKIP = ["node_modules/", ".venv/", "venv/", "__pycache__/", ".build/", "build/", "dist/", "DerivedData/", "attachments/",
          ".luma/", ".git/", ".DS_Store"]
 
@@ -200,9 +200,9 @@ async def look(sess, run: dict, tag: str) -> dict:
     v["folder"], v["pictures"] = folder, [v["sheet"]] if v.get("sheet") else []
     doc = None if v["sheet"] else await asyncio.to_thread(newest_doc, root, since)
     if doc:
-        from .office import deck, doc as word
+        from .office import renderer
         try:
-            r = await asyncio.to_thread((deck if doc.suffix.lower() == ".pptx" else word).render, doc, Path(root))
+            r = await asyncio.to_thread(renderer(doc.suffix)[1], doc, Path(root))
             v["pictures"] = [str(p) for p in (r.get("pngs") or [])[:6]]
             v["how"] += f" Opened {doc.name}: {len(r.get('pngs') or [])} pages or slides."
         except Exception as e:

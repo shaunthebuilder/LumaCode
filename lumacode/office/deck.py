@@ -1,7 +1,7 @@
 """JSON spec -> conservative 16:9 PowerPoint deck (python-pptx), plus a lint check and a soffice render.
 
-Only rectangles, rounded rectangles, text boxes, straight lines, native tables/charts and pictures:
-PowerPoint repair loops came from fancier shapes. Fonts: Georgia (headlines), Calibri (body)."""
+Only plain shapes, text boxes, straight lines, native tables and charts, and pictures: PowerPoint repair loops came
+from fancier ones. slides.py draws the layouts, theme.py owns colours and fonts, figures.py the diagrams."""
 from __future__ import annotations
 
 import json
@@ -15,32 +15,21 @@ from xml.etree import ElementTree
 
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
-from pptx.dml.color import RGBColor
 from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
-from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE, MSO_SHAPE_TYPE
-from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
+from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.util import Emu, Inches, Pt
 
-HEAD, BODY = "Georgia", "Calibri"
-FONTS = {HEAD, BODY}
+from . import canvas, figures, slides, spec_json, theme
+
 MIN_PT = 12
-W, H, M = 13.333, 7.5, 0.6
-THEMES = {
-    "warm": dict(bg="#F7F3EC", card="#FFFDF9", ink="#2B2622", muted="#6E655C", line="#E6DED2",
-                 accents=["#C2623F", "#6B7B3A", "#4F6D8A"]),
-    "cool": dict(bg="#FFFFFF", card="#F4F7FA", ink="#1F2A37", muted="#5B6B7B", line="#DCE3EA",
-                 accents=["#2F6FB0", "#2E8B7A", "#C27B2F"]),
-    "mono": dict(bg="#FFFFFF", card="#F5F5F5", ink="#222222", muted="#666666", line="#DDDDDD",
-                 accents=["#222222", "#666666", "#999999", "#C0392B"]),
-    "ink": dict(bg="#1E1B18", card="#27231F", ink="#EDE6DC", muted="#A89F94", line="#3A342E",
-                accents=["#E07A55", "#9AAE5C", "#7FA0C0"]),
-}
-LAYOUTS = ("title", "section", "statement", "bullets", "two_col", "compare", "kpis", "chart", "table",
-           "image", "timeline", "quote", "closing", "summary", "scorecard")
-NON_CONTENT = {"title", "section", "statement", "quote", "closing"}
-CHARTS = {"bar": XL_CHART_TYPE.BAR_CLUSTERED, "column": XL_CHART_TYPE.COLUMN_CLUSTERED,
-          "line": XL_CHART_TYPE.LINE_MARKERS, "pie": XL_CHART_TYPE.PIE, "stacked": XL_CHART_TYPE.COLUMN_STACKED}
+W, H = 13.333, 7.5
+LAYOUTS = (*slides.FULL, *slides.CONTENT, *slides.FIGURES)
+NON_CONTENT = set(slides.FULL)
+CHARTS = slides.CHARTS
+CHART_TYPES = (*CHARTS, "waterfall")
+TABLE_TONES = tuple(slides.TONES)
 EM = "—"
+EXTRAS = ("footer", "number", "marker", "unit")  # text our layouts add around the owner's words
 
 
 # ---------- paths ----------
@@ -113,13 +102,17 @@ def _items(v, where, key="items", most=None, dicts_ok=True):
         _need(ok, where, f"each of '{key}' must be text" + (" or {text, sub}" if dicts_ok else ""))
 
 
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
 def validate(spec: dict) -> None:
     _need(isinstance(spec, dict), "spec", "must be a JSON object")
     _need(isinstance(spec.get("title"), str) and spec["title"].strip(), "spec", "needs a 'title'")
-    _need(spec.get("theme", "warm") in THEMES, "spec", f"theme must be one of {', '.join(THEMES)}")
-    slides = spec.get("slides")
-    _need(isinstance(slides, list) and slides, "spec", "'slides' must be a non-empty list")
-    for i, s in enumerate(slides, 1):
+    _need(spec.get("theme", theme.DEFAULT) in theme.THEMES, "spec", f"theme must be one of {', '.join(theme.PRIMARY)}")
+    pages = spec.get("slides")
+    _need(isinstance(pages, list) and pages, "spec", "'slides' must be a non-empty list")
+    for i, s in enumerate(pages, 1):
         lay = s.get("layout") if isinstance(s, dict) else None
         where = f"slide {i} ({lay})"
         _need(lay in LAYOUTS, f"slide {i}", f"layout must be one of {', '.join(LAYOUTS)}")
@@ -132,7 +125,11 @@ def validate(spec: dict) -> None:
             txt("text"); txt("by")
         else:
             txt("title")
-        if lay == "bullets":
+        for k in ("subtitle", "kicker", "source", "notes", "takeaway", "support", "caption", "contact", "ask"):
+            txt(k, req=False)
+        if lay in slides.FIGURES:
+            figures.validate({**{k: v for k, v in s.items() if k != "title"}, "kind": lay}, where)
+        elif lay == "bullets":
             _items(s.get("items"), where, most=5)
         elif lay == "two_col":
             for side in ("left", "right"):
@@ -151,8 +148,12 @@ def validate(spec: dict) -> None:
             _need(isinstance(it, list) and 2 <= len(it) <= 4, where, "'items' needs 2-4 {value, label}")
             for k in it:
                 _need(isinstance(k, dict) and "value" in k and "label" in k, where, "each kpi needs value and label")
+                _need(k.get("good") in (None, True, False), where, "'good' is true or false")
+                tr = k.get("trend")
+                _need(tr is None or isinstance(tr, list) and len(tr) >= 3 and all(_number(v) for v in tr), where,
+                      "'trend' needs 3 or more numbers")
         elif lay == "chart":
-            _need(s.get("type") in CHARTS, where, f"'type' must be one of {', '.join(CHARTS)}")
+            _need(s.get("type") in CHART_TYPES, where, f"'type' must be one of {', '.join(CHART_TYPES)}")
             cats = s.get("categories")
             _need(isinstance(cats, list) and cats, where, "'categories' must be a non-empty list")
             ser = s.get("series")
@@ -162,10 +163,19 @@ def validate(spec: dict) -> None:
                 nm = se.get("name", "?")
                 _need(len(se["values"]) == len(cats), where,
                       f"series '{nm}' has {len(se['values'])} values for {len(cats)} categories")
-                _need(all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in se["values"]),
-                      where, f"series '{nm}' values must be numbers")
-            if s["type"] == "pie":
-                _need(len(ser) == 1, where, "a pie chart takes exactly one series")
+                _need(all(_number(v) for v in se["values"]), where, f"series '{nm}' values must be numbers")
+            if s["type"] in ("pie", "waterfall"):
+                _need(len(ser) == 1, where, f"a {s['type']} chart takes exactly one series")
+            if s["type"] == "waterfall":
+                tot = s.get("totals")
+                names = {str(v).lower() for v in cats}
+                _need(tot is None or isinstance(tot, list) and {str(t).lower() for t in tot} <= names, where,
+                      "'totals' must list categories whose value is a level, not a change")
+                try:
+                    slides.bridge(s)
+                except ValueError as e:
+                    raise ValueError(f"{where}: {e}") from None
+            pick_row(s.get("highlight"), cats, where, "highlight")
         elif lay == "table":
             cols, rows = s.get("columns"), s.get("rows")
             _need(isinstance(cols, list) and cols, where, "'columns' must be a non-empty list")
@@ -173,7 +183,11 @@ def validate(spec: dict) -> None:
             for j, r in enumerate(rows, 1):
                 _need(isinstance(r, list) and len(r) == len(cols), where,
                       f"row {j} has {len(r) if isinstance(r, list) else '?'} cells for {len(cols)} columns")
-            pick_row(s.get("highlight_row"), [r[0] for r in rows], where)
+                for v in r:
+                    _need(not isinstance(v, (dict, list)) or isinstance(v, dict) and "text" in v
+                          and v.get("tone", "neutral") in TABLE_TONES, where,
+                          f"row {j}: a cell is text or {{text, tone}} with tone {', '.join(TABLE_TONES)}")
+            pick_row(s.get("highlight_row"), [slides._text_of(r[0]) for r in rows], where)
         elif lay == "image":
             txt("path")
         elif lay == "timeline":
@@ -181,12 +195,12 @@ def validate(spec: dict) -> None:
             _need(isinstance(st, list) and 3 <= len(st) <= 6, where, "'steps' needs 3-6 {label, text}")
             for k in st:
                 _need(isinstance(k, dict) and isinstance(k.get("label"), str), where, "each step needs a 'label'")
+                _need(k.get("state") in (None, "done", "active", "todo"), where, "'state' is done, active or todo")
         elif lay == "summary":
             rs = s.get("reasons")
             _need(isinstance(rs, list) and 2 <= len(rs) <= 4, where, "'reasons' needs 2-4 {head, text}")
             for k in rs:
                 _need(isinstance(k, dict) and isinstance(k.get("head"), str), where, "each reason needs a 'head'")
-            txt("ask", req=False)
         elif lay == "scorecard":
             cols, rows = s.get("columns"), s.get("rows")
             _need(isinstance(cols, list) and 3 <= len(cols) <= 4, where,
@@ -199,524 +213,29 @@ def validate(spec: dict) -> None:
             _items(s["items"], where, most=5)
 
 
-# ---------- text fitting ----------
-
-def _lines(paras, size, w_in):
-    cpl = max(1, int(w_in * 72 / (size * 0.52)))
-    return sum(max(1, math.ceil(len(t) / cpl)) for t, _ in paras)
-
-
-def fits(paras, size, w_in, h_in):
-    """paras: [(text, size_scale)]. Approximate: chars per line from average glyph width."""
-    need = sum(max(1, math.ceil(len(t) / max(1, int((w_in - 0.2) * 72 / (size * sc * 0.52)))))
-               * size * sc * 1.2 for t, sc in paras)
-    return need / 72 <= h_in - 0.1
-
-
-def pick(paras, w, h, lo, hi):
-    for s in range(hi, lo - 1, -1):
-        if fits(paras, s, w, h):
-            return s, False
-    return lo, True
-
-
-# ---------- drawing ----------
-
-class Ctx:
-    def __init__(self, spec, root):
-        self.spec, self.root = spec, root
-        self.t = THEMES[spec.get("theme", "warm")]
-        self.warnings: list[str] = []
-        self.n = 0
-
-    def rgb(self, key_or_hex):
-        if isinstance(key_or_hex, RGBColor):
-            return key_or_hex
-        h = self.t.get(key_or_hex, key_or_hex)
-        return RGBColor.from_string(h.lstrip("#"))
-
-    def acc(self, i):
-        a = self.t["accents"]
-        return RGBColor.from_string(a[i % len(a)].lstrip("#"))
-
-
-def _rect(c, sl, x, y, w, h, fill, line=None, rounded=False, name="card"):
-    sh = sl.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE if rounded else MSO_SHAPE.RECTANGLE,
-                             Inches(x), Inches(y), Inches(w), Inches(h))
-    sh.name = name
-    if rounded:
-        sh.adjustments[0] = 0.06
-    sh.fill.solid()
-    sh.fill.fore_color.rgb = fill
-    if line is None:
-        sh.line.fill.background()
-    else:
-        sh.line.color.rgb = line
-        sh.line.width = Pt(0.75)
-    sh.shadow.inherit = False
-    return sh
-
-
-def _no_shadow(sh) -> None:
-    """No shadow anywhere: explicit empty a:effectLst, and the shape style's effectRef points at none.
-    LibreOffice draws the theme effect via p:style even when spPr is silent."""
-    from pptx.oxml.ns import qn
-    sp = sh._element
-    spPr = sp.find(qn("p:spPr"))
-    if spPr is None or sp.tag not in (qn("p:sp"), qn("p:cxnSp")):
-        return
-    if spPr.find(qn("a:effectLst")) is None:
-        sh.shadow.inherit = False
-    style = sp.find(qn("p:style"))
-    ref = style.find(qn("a:effectRef")) if style is not None else None
-    if ref is not None:
-        ref.set("idx", "0")
-
-
-def _text(c, sl, x, y, w, h, paras, lo, hi, font=BODY, color="ink", bold=False, italic=False,
-          align=None, anchor=MSO_ANCHOR.TOP, name="body", what="text"):
-    """paras: list of str or (text, scale, color_or_None, bold_or_None)."""
-    norm = [(p, 1.0, None, None) if isinstance(p, str) else tuple(p) + (None,) * (4 - len(p)) for p in paras]
-    size, over = pick([(p[0], p[1]) for p in norm], w, h, lo, hi)
-    if over:
-        c.warnings.append(f"slide {c.n}: {what} overflows its box even at {lo}pt; shorten it")
-    tb = sl.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h))
-    tb.name = name
-    tf = tb.text_frame
-    tf.word_wrap = True
-    tf.auto_size = MSO_AUTO_SIZE.NONE
-    tf.vertical_anchor = anchor
-    tf.margin_left = tf.margin_right = Inches(0.1)
-    tf.margin_top = tf.margin_bottom = Inches(0.05)
-    for i, (t, sc, col, b) in enumerate(norm):
-        para = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-        if align is not None:
-            para.alignment = align
-        if i:
-            para.space_before = Pt(6)
-        r = para.add_run()
-        r.text = t
-        f = r.font
-        f.name, f.size = font, Pt(max(MIN_PT, round(size * sc)))
-        f.bold = bold if b is None else b
-        f.italic = italic
-        f.color.rgb = col if isinstance(col, RGBColor) else c.rgb(col or color)
-    return tb
-
-
-def _bul(items):
-    out = []
-    for it in items:
-        if isinstance(it, dict):
-            out.append(("•  " + it["text"], 1.0, None, None))
-            subs = it.get("sub") or []
-            for s in ([subs] if isinstance(subs, str) else subs):
-                out.append(("      –  " + s, 0.85, "muted", None))
-        else:
-            out.append(("•  " + it, 1.0, None, None))
-    return out
-
-
-def _title(c, sl, s, layout):
-    _rect(c, sl, M, 0.42, 0.7, 0.06, c.acc(0), name="marker")
-    _text(c, sl, M - 0.1, 0.55, W - 2 * M + 0.2, 1.0, [s["title"]], 24, 32, font=HEAD,
-          anchor=MSO_ANCHOR.TOP, name=f"title:{layout}", what="title")
-
-
-def _footer(c, sl, s, content):
-    if content:
-        _text(c, sl, W - M - 4.5, 6.92, 4.6, 0.4, [f"{c.spec['title']}   {c.n}"], 12, 12, color="muted",
-              align=PP_ALIGN.RIGHT, name="footer")
-    if s.get("source"):
-        _text(c, sl, M - 0.1, 6.92, 7.5, 0.4, [f"Source: {s['source']}"], 12, 12, color="muted", name="footer")
-
-
-def _card(c, sl, x, y, w, h, hi=False):
-    return _rect(c, sl, x, y, w, h, c.rgb("card"), c.acc(0) if hi else c.rgb("line"), rounded=True)
-
-
-def _cols(n, gap=0.3, x0=M, width=W - 2 * M):
-    cw = (width - gap * (n - 1)) / n
-    return [(x0 + i * (cw + gap), cw) for i in range(n)]
-
-
-BODY_Y, BODY_H = 1.75, 4.95
-
-
-def draw(c, sl, s):
-    lay = s["layout"]
-    content = lay not in NON_CONTENT
-    if lay == "title":
-        _rect(c, sl, 0, 0, 0.35, H, c.acc(0), name="marker")
-        _text(c, sl, 1.0, 1.9, 11.3, 2.2, [s["title"]], 28, 44, font=HEAD, anchor=MSO_ANCHOR.BOTTOM,
-              name="title:title", what="title")
-        _rect(c, sl, 1.1, 4.3, 1.2, 0.06, c.acc(1), name="marker")
-        if s.get("subtitle"):
-            _text(c, sl, 1.0, 4.5, 11.3, 1.0, [s["subtitle"]], 16, 22, color="muted")
-        line = " · ".join(x for x in (c.spec.get("author"), s.get("date")) if x)
-        if line:
-            _text(c, sl, 1.0, 5.6, 11.3, 0.5, [line], 14, 14, color="muted")
-    elif lay == "section":
-        _text(c, sl, 1.0, 1.6, 3.0, 1.6, [str(s.get("number", ""))], 60, 72, font=HEAD, color=c.acc(0),
-              name="number")
-        _rect(c, sl, 1.1, 3.3, 1.2, 0.06, c.acc(0), name="marker")
-        _text(c, sl, 1.0, 3.5, 11.3, 1.5, [s["title"]], 28, 40, font=HEAD, name="title:section", what="title")
-        if s.get("kicker"):
-            _text(c, sl, 1.0, 5.1, 11.3, 0.9, [s["kicker"]], 16, 20, color="muted")
-    elif lay == "statement":
-        _rect(c, sl, 1.0, 1.5, 0.9, 0.08, c.acc(0), name="marker")
-        _text(c, sl, 0.9, 1.75, 11.5, 3.2, [s["text"]], 28, 40, font=HEAD, name="title:statement",
-              anchor=MSO_ANCHOR.MIDDLE, what="statement")
-        if s.get("support"):
-            _text(c, sl, 0.9, 5.2, 11.5, 1.0, [s["support"]], 16, 20, color="muted")
-    elif lay == "quote":
-        _text(c, sl, 0.9, 0.5, 2, 1.9, ["“"], 80, 80, font=HEAD, color=c.acc(0), name="marker")
-        _text(c, sl, 1.4, 1.9, 10.6, 3.0, [s["text"]], 24, 36, font=HEAD, italic=True,
-              name="title:quote", anchor=MSO_ANCHOR.MIDDLE, what="quote")
-        _text(c, sl, 1.4, 5.1, 10.6, 0.6, [s["by"]], 16, 18, color="muted")
-    elif lay == "closing":
-        _rect(c, sl, 0, 0, 0.35, H, c.acc(0), name="marker")
-        _text(c, sl, 1.0, 0.9, 11.3, 1.4, [s["title"]], 28, 40, font=HEAD, name="title:closing", what="title")
-        if s.get("items"):
-            paras = [(p[0], p[1]) for p in _bul(s["items"])]
-            size, th = _fit(paras, 10.7, 3.4, 14, 22)
-            ch = th + 0.5
-            y = _vc(ch, 2.45, 5.9)
-            _card(c, sl, 1.0, y, 11.3, ch)
-            _rect(c, sl, 1.0, y, 0.08, ch, c.acc(1), name="marker")
-            _text(c, sl, 1.3, y + 0.2, 10.7, th + 0.05, _bul(s["items"]), 14, size, what="next steps")
-        if s.get("contact"):
-            _text(c, sl, 1.0, 6.0, 11.3, 0.6, [s["contact"]], 14, 16, color="muted")
-    else:
-        _title(c, sl, s, lay)
-        globals()[f"_l_{lay}"](c, sl, s)
-    _footer(c, sl, s, content)
-    if s.get("notes"):
-        sl.notes_slide.notes_text_frame.text = s["notes"]
-
-
-def _h(paras, size, w):
-    """Estimated height (in) of paras [(text, scale)] at size in a box w wide, incl. frame margins."""
-    norm = [(p, 1.0) if isinstance(p, str) else (p[0], p[1]) for p in paras]
-    need = sum(max(1, math.ceil(len(t) / max(1, int((w - 0.2) * 72 / (size * sc * 0.52))))) * size * sc * 1.2
-               for t, sc in norm)
-    return need / 72 + 0.12 * len(norm) + 0.1
-
-
-def _fit(paras, w, h, lo, hi):
-    """Largest size in lo..hi whose estimated height fits h; returns (size, height)."""
-    norm = [(p, 1.0) if isinstance(p, str) else (p[0], p[1]) for p in paras]
-    for s in range(hi, lo - 1, -1):
-        if _h(norm, s, w) <= h:
-            return s, _h(norm, s, w)
-    return lo, _h(norm, lo, w)
-
-
-def _vc(h, top=None, bottom=None):
-    """y that centers a block of height h between top and bottom (default: the body area)."""
-    top = BODY_Y if top is None else top
-    bottom = BODY_Y + BODY_H if bottom is None else bottom
-    return top + max(0.0, (bottom - top - h) / 2)
-
-
-def _l_bullets(c, sl, s):
-    _text(c, sl, M, BODY_Y, W - 2 * M, BODY_H, _bul(s["items"]), 14, 24, anchor=MSO_ANCHOR.MIDDLE,
-          what="bullet list")
-
-
-def _l_two_col(c, sl, s):
-    cols = _cols(2)
-    w = cols[0][1]
-    bh = {}
-    for side in ("left", "right"):
-        bh[side] = _fit([(p[0], p[1]) for p in _bul(s[side]["items"])], w - 0.4, BODY_H - 1.5, 14, 20)
-    size = min(bh["left"][0], bh["right"][0])
-    th = max(_h([(p[0], p[1]) for p in _bul(s[sd]["items"])], size, w - 0.4) for sd in ("left", "right"))
-    ch = min(BODY_H, max(2.6, th + 1.45))
-    y = _vc(ch)
-    for (x, w), side, i in zip(cols, ("left", "right"), (0, 1)):
-        col = s[side]
-        _card(c, sl, x, y, w, ch)
-        _rect(c, sl, x + 0.3, y + 0.3, 0.5, 0.05, c.acc(i), name="marker")
-        if col.get("heading"):
-            _text(c, sl, x + 0.2, y + 0.4, w - 0.4, 0.7, [col["heading"]], 18, 24, font=HEAD, what="heading")
-        _text(c, sl, x + 0.2, y + 1.15, w - 0.4, ch - 1.3, _bul(col["items"]), 14, size, what=f"{side} column")
-
-
-def _l_compare(c, sl, s):
-    ops = s["options"]
-    hl = pick_row(s.get("highlight"), [op["name"] for op in ops], key="highlight")
-    cols = _cols(len(ops))
-    w = cols[0][1]
-    size = min(_fit([(p[0], p[1]) for p in _bul(op["points"])], w - 0.4, BODY_H - 2.0, 14, 20)[0] for op in ops)
-    ph = max(_h([(p[0], p[1]) for p in _bul(op["points"])], size, w - 0.4) for op in ops)
-    nh = max(_fit([op["name"]], w - 0.4, 1.0, 18, 24)[1] for op in ops)
-    vh = 0.7 if any(op.get("verdict") for op in ops) else 0
-    ch = min(BODY_H, nh + ph + vh + 0.55)
-    y = _vc(ch)
-    for i, ((x, w), op) in enumerate(zip(cols, ops)):
-        _card(c, sl, x, y, w, ch, hi=(i == hl))
-        _rect(c, sl, x, y, w, 0.08, c.acc(0) if i == hl else c.rgb("line"), name="marker")
-        _text(c, sl, x + 0.2, y + 0.25, w - 0.4, nh, [op["name"]], 18, 24, font=HEAD, what="option name")
-        _text(c, sl, x + 0.2, y + 0.25 + nh, w - 0.4, ph + 0.05, _bul(op["points"]), 14, size,
-              what="option points")
-        if op.get("verdict"):
-            _text(c, sl, x + 0.2, y + ch - 0.75, w - 0.4, 0.6, [op["verdict"]], 16, 18, bold=True,
-                  color=c.acc(0) if i == hl else "ink", what="verdict")
-
-
-def _l_kpis(c, sl, s):
-    items = s["items"]
-    delta = any(k.get("delta") for k in items)
-    ch = 3.7 if delta else 3.25
-    y = _vc(ch)
-    for i, ((x, w), k) in enumerate(zip(_cols(len(items)), items)):
-        _card(c, sl, x, y, w, ch)
-        _rect(c, sl, x + 0.3, y + 0.35, 0.5, 0.05, c.acc(i), name="marker")
-        _text(c, sl, x + 0.2, y + 0.5, w - 0.4, 1.35, [str(k["value"])], 32, 54, font=HEAD,
-              color=c.acc(i), anchor=MSO_ANCHOR.MIDDLE, what="kpi value")
-        _text(c, sl, x + 0.2, y + 1.9, w - 0.4, 1.25, [str(k["label"])], 14, 20, what="kpi label")
-        if k.get("delta"):
-            _text(c, sl, x + 0.2, y + 3.15, w - 0.4, 0.45, [str(k["delta"])], 14, 16, color="muted")
-
-
-def _l_chart(c, sl, s):
-    from pptx.enum.chart import XL_AXIS_CROSSES, XL_LABEL_POSITION
-    cd = CategoryChartData()
-    cd.categories = [str(x) for x in s["categories"]]
-    for se in s["series"]:
-        cd.add_series(str(se.get("name", "")), se["values"])
-    tw = 3.6 if s.get("takeaway") else 0
-    gw = W - 2 * M - (tw + 0.3 if tw else 0)
-    gf = sl.shapes.add_chart(CHARTS[s["type"]], Inches(M), Inches(BODY_Y), Inches(gw), Inches(BODY_H), cd)
-    ch = gf.chart
-    ch.has_title = False  # the slide title carries the message; no auto chart title
-    ch.font.name, ch.font.size = BODY, Pt(14)
-    ch.font.color.rgb = c.rgb("ink")
-    pie = s["type"] == "pie"
-    ch.has_legend = (not pie) and len(s["series"]) > 1
-    if ch.has_legend:
-        ch.legend.position = XL_LEGEND_POSITION.BOTTOM
-        ch.legend.include_in_layout = False
-        ch.legend.font.size = Pt(14)
-    plot = ch.plots[0]
-    nf = s.get("number_format")
-    if pie:
-        for i, pt in enumerate(plot.series[0].points):
-            pt.format.fill.solid()
-            pt.format.fill.fore_color.rgb = c.acc(i)
-        plot.has_data_labels = True
-        dl = plot.data_labels
-        dl.font.size = Pt(14)
-        dl.show_category_name, dl.show_percentage, dl.show_value = True, True, False
-        dl.number_format, dl.number_format_is_linked = "0%", False
-        dl.position = XL_LABEL_POSITION.BEST_FIT
-    else:
-        for i, se in enumerate(plot.series):
-            if s["type"] == "line":
-                se.format.line.color.rgb = c.acc(i)
-                se.format.line.width = Pt(2.5)
-                se.smooth = False
-            else:
-                se.format.fill.solid()
-                se.format.fill.fore_color.rgb = c.acc(i)
-        if s["type"] != "line":
-            plot.gap_width = 60
-        va, ca = ch.value_axis, ch.category_axis
-        va.has_major_gridlines = False
-        va.has_minor_gridlines = False
-        va.format.line.fill.background()
-        ca.format.line.color.rgb = c.rgb("line")
-        va.tick_labels.font.size = ca.tick_labels.font.size = Pt(14)
-        va.tick_labels.font.color.rgb = c.rgb("muted")
-        if nf:
-            va.tick_labels.number_format = nf
-            va.tick_labels.number_format_is_linked = False
-        if s["type"] == "bar":  # first category on top, value axis stays at the bottom
-            ca.reverse_order = True
-            ca.crosses = XL_AXIS_CROSSES.MAXIMUM
-        if s.get("labels", True):
-            plot.has_data_labels = True
-            dl = plot.data_labels
-            dl.font.size = Pt(14)
-            dl.font.color.rgb = c.rgb("ink")
-            dl.show_value = True
-            if nf:
-                dl.number_format, dl.number_format_is_linked = nf, False
-            dl.position = {"line": XL_LABEL_POSITION.ABOVE, "stacked": XL_LABEL_POSITION.CENTER}.get(
-                s["type"], XL_LABEL_POSITION.OUTSIDE_END)
-            va.visible = False
-    if tw:
-        size, th = _fit([s["takeaway"]], tw - 0.4, BODY_H - 0.9, 18, 24)
-        ch_h = min(BODY_H, th + 0.75)
-        x, y = W - M - tw, _vc(ch_h)
-        _card(c, sl, x, y, tw, ch_h)
-        _rect(c, sl, x + 0.3, y + 0.3, 0.5, 0.05, c.acc(0), name="marker")
-        _text(c, sl, x + 0.2, y + 0.5, tw - 0.4, th + 0.05, [s["takeaway"]], 18, size, font=HEAD,
-              what="takeaway")
-
-
-def _l_table(c, sl, s):
-    cols, rows = s["columns"], s["rows"]
-    n = len(rows) + 1
-    size = 16 if len(rows) <= 4 else 14 if len(rows) <= 6 else 12
-    cw = (W - 2 * M) / len(cols)
-    longest = max(len(str(v)) for r in [cols] + rows for v in r)
-    est = _h([("x" * longest, 1.0)], size, cw - 0.04) + 0.15
-    rh = min(BODY_H / n, max(0.75, est))
-    y = _vc(rh * n)
-    gf = sl.shapes.add_table(n, len(cols), Inches(M), Inches(y), Inches(W - 2 * M), Inches(rh * n))
-    tb = gf.table
-    hl = pick_row(s.get("highlight_row"), [r[0] for r in rows])
-    for k, sh in enumerate(col_shares(cols, rows)):
-        tb.columns[k].width = Inches((W - 2 * M) * sh)
-    for r in range(n):
-        tb.rows[r].height = Inches(rh)
-        for k in range(len(cols)):
-            cell = tb.cell(r, k)
-            cell.fill.solid()
-            if r == 0:
-                cell.fill.fore_color.rgb, col, bold = c.acc(0), RGBColor(0xFF, 0xFF, 0xFF), True
-                if c.spec.get("theme") == "ink":
-                    col = c.rgb("bg")
-                txt = str(cols[k])
-            else:
-                zebra = (r % 2 == 0)
-                cell.fill.fore_color.rgb = c.rgb("card") if zebra else c.rgb("bg")
-                col, bold, txt = c.rgb("ink"), (hl == r - 1), str(rows[r - 1][k])
-                if hl == r - 1:
-                    col = c.acc(0)
-            cell.margin_left = cell.margin_right = Inches(0.15)
-            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
-            tf = cell.text_frame
-            tf.word_wrap = True
-            run = tf.paragraphs[0].add_run()
-            run.text = txt
-            run.font.name, run.font.size, run.font.bold = BODY, Pt(size), bold
-            run.font.color.rgb = col
-
-
-def _l_summary(c, sl, s):
-    rs = s["reasons"]
-    ask_h = 0
-    if s.get("ask"):
-        ask_h = 0.75
-        _rect(c, sl, M, BODY_Y + 0.08, 0.06, 0.5, c.acc(0), name="marker")
-        _text(c, sl, M + 0.15, BODY_Y, W - 2 * M - 0.15, 0.66, [s["ask"]], 16, 22, bold=True,
-              color=c.acc(0), anchor=MSO_ANCHOR.MIDDLE, what="ask")
-    cols = _cols(len(rs))
-    w = cols[0][1]
-    top = BODY_Y + ask_h
-    size = min(_fit([str(r.get("text", ""))], w - 0.5, 2.6, 14, 18)[0] for r in rs)
-    hh = max(_fit([r["head"]], w - 0.5, 1.2, 18, 20)[1] for r in rs)
-    tth = max(_h([str(r.get("text", ""))], size, w - 0.5) for r in rs)
-    ch = min(BODY_Y + BODY_H - top, 1.15 + hh + tth + 0.25)
-    y = _vc(ch, top)
-    for i, ((x, w), r) in enumerate(zip(cols, rs)):
-        _card(c, sl, x, y, w, ch)
-        _rect(c, sl, x + 0.3, y + 0.3, 0.6, 0.6, c.acc(i), rounded=True, name="marker")
-        _text(c, sl, x + 0.3, y + 0.3, 0.6, 0.6, [str(i + 1)], 20, 20, font=HEAD, bold=True,
-              color=c.rgb("card"), align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE, name="number")
-        _text(c, sl, x + 0.2, y + 1.05, w - 0.4, hh, [r["head"]], 18, 20, font=HEAD, bold=True,
-              what="reason head")
-        if r.get("text"):
-            _text(c, sl, x + 0.2, y + 1.05 + hh, w - 0.4, tth + 0.05, [r["text"]], 14, size, color="muted",
-                  what="reason text")
-
-
-def _l_scorecard(c, sl, s):
-    cols, rows = s["columns"], s["rows"]
-    nv = len(cols) - 1
-    has_chg = any(len(r) > nv + 1 and str(r[nv + 1]).strip() for r in rows)
-    hc = s.get("highlight_col")
-    tw = W - 2 * M
-    mw = tw * (0.40 if has_chg else 0.48)
-    vw = (tw - mw) / (nv + (1 if has_chg else 0))
-    hdr = 0.55
-    rh = min(1.0, (BODY_H - hdr) / len(rows))
-    y0 = _vc(hdr + rh * len(rows))
-    heads = [str(h) for h in cols] + (["Change"] if has_chg and len(cols) == nv + 1 else [])
-    if s.get("change_label") and has_chg:
-        heads[-1] = s["change_label"]
-    xs = [M] + [M + mw + j * vw for j in range(len(heads) - 1)]
-    ws = [mw] + [vw] * (len(heads) - 1)
-    if isinstance(hc, int) and 1 <= hc <= nv:
-        _rect(c, sl, xs[hc], y0, ws[hc], hdr + rh * len(rows), c.rgb("card"), c.rgb("line"), name="card")
-    for j, (x, w, t) in enumerate(zip(xs, ws, heads)):
-        _text(c, sl, x, y0, w, hdr, [t], 14, 16, bold=True, color=c.acc(0) if j == hc else "muted",
-              align=PP_ALIGN.LEFT if j == 0 else PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE, name="body",
-              what="scorecard header")
-    _rect(c, sl, M, y0 + hdr - 0.02, tw, 0.03, c.rgb("ink"), name="marker")
-    for i, r in enumerate(rows):
-        y = y0 + hdr + i * rh
-        if i:
-            _rect(c, sl, M, y - 0.005, tw, 0.01, c.rgb("line"), name="marker")
-        _text(c, sl, xs[0], y, ws[0], rh, [str(r[0])], 14, 18, anchor=MSO_ANCHOR.MIDDLE, what="metric")
-        for j in range(1, nv + 1):
-            _text(c, sl, xs[j], y, ws[j], rh, [str(r[j])], 16, 22, font=HEAD, bold=(j == hc),
-                  color=c.acc(0) if j == hc else "ink", align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE,
-                  what="scorecard value")
-        if has_chg and len(r) > nv + 1 and str(r[nv + 1]).strip():
-            bad = len(r) > nv + 2 and str(r[nv + 2]).lower() == "bad"
-            good_c = c.acc(1) if c.spec.get("theme", "warm") != "mono" else c.acc(0)
-            bad_c = c.acc(3) if c.spec.get("theme") == "mono" else c.acc(0)
-            _text(c, sl, xs[-1], y, ws[-1], rh, [str(r[nv + 1])], 16, 22, bold=True, color=bad_c if bad else good_c,
-                  align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE, what="change")
-
-
-def _l_image(c, sl, s):
-    p = safe(s["path"], c.root)
-    if not p.is_file():
-        raise ValueError(f"slide {c.n} (image): file not found: {s['path']}")
-    side = s.get("items")
-    bw = (W - 2 * M) * (0.62 if side else 1.0)
-    bh = BODY_H - (0.6 if s.get("caption") else 0)
-    pic = sl.shapes.add_picture(str(p), Inches(M), Inches(BODY_Y), width=Inches(bw))
-    if pic.height > Inches(bh):
-        ratio = Inches(bh) / pic.height
-        pic.height, pic.width = Inches(bh), int(pic.width * ratio)
-    if s.get("caption"):
-        _text(c, sl, M - 0.1, BODY_Y + Emu(pic.height).inches + 0.1, bw, 0.5, [s["caption"]], 12, 14,
-              color="muted", what="caption")
-    if side:
-        x = M + bw + 0.3
-        _text(c, sl, x, BODY_Y, W - M - x, BODY_H, _bul(side), 14, 18, what="side text")
-
-
-def _l_timeline(c, sl, s):
-    st = s["steps"]
-    w0 = _cols(len(st), gap=0.2)[0][1]
-    tsz, th = min((_fit([str(k.get("text", ""))], w0, 2.6, 14, 18) for k in st), key=lambda t: t[0])
-    th = max(_h([str(k.get("text", ""))], tsz, w0) for k in st)
-    ly = _vc(1.5 + th) + 1.15
-    _rect(c, sl, M, ly - 0.015, W - 2 * M, 0.03, c.rgb("line"), name="marker")
-    for i, ((x, w), step) in enumerate(zip(_cols(len(st), gap=0.2), st)):
-        cx = x + w / 2
-        _rect(c, sl, cx - 0.14, ly - 0.14, 0.28, 0.28, c.acc(0) if i == len(st) - 1 else c.acc(1),
-              rounded=True, name="marker")
-        _text(c, sl, x, ly - 1.15, w, 0.9, [step["label"]], 16, 20, font=HEAD, align=PP_ALIGN.CENTER,
-              anchor=MSO_ANCHOR.BOTTOM, what="step label")
-        if step.get("text"):
-            _text(c, sl, x, ly + 0.35, w, th + 0.05, [step["text"]], 14, tsz, color="muted", align=PP_ALIGN.CENTER,
-                  what="step text")
-
-
 # ---------- public API ----------
 
-def load_spec(spec_path, root=None) -> tuple[dict, Path]:
+class Ctx:
+    """What the layouts share while one deck is drawn."""
+
+    def __init__(self, spec, root):
+        self.spec, self.root, self.t = spec, root, theme.get(spec.get("theme"))
+        self.warnings: list[str] = []
+        self.n = self.sections = 0
+        self.section = None  # the latest section title, shown above later titles
+
+
+def load_spec(spec_path, root=None) -> tuple[dict, Path, list[str]]:
     sp = safe(spec_path, root)
     if not sp.is_file():
         raise ValueError(f"spec not found: {spec_path}")
-    try:
-        spec = json.loads(sp.read_text())
-    except json.JSONDecodeError as e:
-        raise ValueError(f"spec is not valid JSON: {e}") from None
+    spec, mended = spec_json.load(sp)
     validate(spec)
-    return spec, sp
+    return spec, sp, mended
 
 
 def build(spec_path, out_path, root=None) -> dict:
-    spec, sp = load_spec(spec_path, root)
+    spec, sp, mended = load_spec(spec_path, root)
     out = safe(out_path, root)
     if out.suffix.lower() != ".pptx":
         raise ValueError("out_path must end in .pptx")
@@ -727,19 +246,13 @@ def build(spec_path, out_path, root=None) -> dict:
     if spec.get("author"):
         prs.core_properties.author = spec["author"]
     prs.core_properties.comments = "lumacode"  # check() enforces house fonts only on our own decks
-    blank = prs.slide_layouts[6]
-    for i, s in enumerate(spec["slides"], 1):
-        c.n = i
-        sl = prs.slides.add_slide(blank)
-        bg = sl.background.fill
-        bg.solid()
-        bg.fore_color.rgb = c.rgb("bg")
-        draw(c, sl, s)
-        for sh in sl.shapes:
-            _no_shadow(sh)
+    slides.brand(prs, c.t)
+    title_only = prs.slide_layouts[5]
+    for c.n, s in enumerate(spec["slides"], 1):
+        slides.draw(c, prs.slides.add_slide(title_only), s)
     out.parent.mkdir(parents=True, exist_ok=True)
     prs.save(out)
-    return {"path": str(out), "slides": len(spec["slides"]), "warnings": c.warnings}
+    return {"path": str(out), "slides": len(spec["slides"]), "warnings": mended + c.warnings}
 
 
 # ---------- effective font sizes (placeholder inheritance) ----------
@@ -840,6 +353,15 @@ def _need_in(items, w_in):
     return pt / 72 + 0.1
 
 
+def _need_ours(sh) -> float:
+    """Text height in inches on a slide we built, with the same measure the layouts used."""
+    tf = sh.text_frame
+    w = Emu(sh.width - tf.margin_left - tf.margin_right).inches
+    ps = [(p.text, p.runs[0].font) for p in tf.paragraphs if p.runs]
+    need = sum(canvas.fit_size(t, w, 99, round(f.size.pt), round(f.size.pt), bool(f.bold))[1] for t, f in ps)
+    return need + sum(f.size.pt * canvas.PARA / 72 for _, f in ps[1:]) + Emu(tf.margin_top + tf.margin_bottom).inches
+
+
 def _fit_shape(sh, cache, out, n):
     """Shrink a text frame's runs in 2pt steps until the estimate fits; record it in out."""
     from pptx.oxml.ns import qn
@@ -891,13 +413,13 @@ def check(path, root=None) -> dict:
     titles: dict[str, int] = {}
     run_plain = 0
     ours = (prs.core_properties.comments or "").strip() == "lumacode"
+    fonts = theme.house_fonts()
     for n, sl in enumerate(prs.slides, 1):
         layout, title, words, visual = None, None, 0, False
         cache: dict = {}
         for sh in sl.shapes:
             if sh.shape_type in (MSO_SHAPE_TYPE.PICTURE, MSO_SHAPE_TYPE.CHART, MSO_SHAPE_TYPE.TABLE) \
-                    or sh.has_chart or (sh.name in ("card", "marker") and not sh.text_frame.text.strip()
-                                        if sh.has_text_frame else False):
+                    or sh.has_chart or (sh.name in ("card", "marker") or sh.name.startswith("figure")):
                 visual = True
             texts = []
             if getattr(sh, "has_table", False) and sh.has_table:
@@ -909,8 +431,8 @@ def check(path, root=None) -> dict:
             for tf in texts:
                 for para in tf.paragraphs:
                     for r in para.runs:
-                        if ours and r.font.name and r.font.name not in FONTS:
-                            add(n, "font", f"font {r.font.name} is not Georgia or Calibri")
+                        if ours and r.font.name and r.font.name not in fonts:
+                            add(n, "font", f"font {r.font.name} is not a theme font ({', '.join(sorted(fonts))})")
                         if r.font.size is not None and r.font.size.pt < MIN_PT:
                             add(n, "font_size", f"{r.font.size.pt:g}pt text is under {MIN_PT}pt")
                 if EM in "".join(para.text for para in tf.paragraphs):
@@ -921,13 +443,13 @@ def check(path, root=None) -> dict:
             if nm.startswith("title:") or (sl.shapes.title is not None and sh.shape_id == sl.shapes.title.shape_id):
                 layout = nm.split(":", 1)[1] if nm.startswith("title:") else "content"
                 title = tf.text.strip()
-            elif nm not in ("footer", "number", "marker"):
+            elif nm not in EXTRAS and not nm.startswith("figure"):
                 words += len(tf.text.split())
             items = _frame_items(sh, cache)
             size = max(sz for _, sz in items)
             w_in, h_in = Emu(sh.width or 0).inches, Emu(sh.height or 0).inches
-            need = _need_in(items, w_in)
-            if w_in and need > h_in:
+            need = _need_ours(sh) if ours else _need_in(items, w_in)
+            if w_in and need > h_in + 0.02:
                 add(n, "overflow", f"text '{tf.text[:40]}' likely overflows its box at {size:g}pt")
                 bottom = (sh.top or 0) + Emu(int((need - 0.1) * 914400))
                 for o in sl.shapes:
@@ -994,13 +516,17 @@ def _mixed(chart) -> str:
     return ""
 
 
+def render_dir(p: Path, root) -> Path:
+    """Where a file's pages go. The whole file name counts, so plan.docx and plan.xlsx keep apart."""
+    return (Path(root).resolve() if root is not None else p.parent) / ".luma" / "render" / p.name
+
+
 def render(path, root=None, timeout=90, prefix="slide", pngs=True) -> dict:
     """Also used by doc.py (prefix="page"; pngs=False for a PDF-only page count)."""
     p = safe(path, root)
     if not p.is_file():
         raise ValueError(f"not found: {path}")
-    base = Path(root).resolve() if root is not None else p.parent
-    outdir = base / ".luma" / "render" / p.stem
+    outdir = render_dir(p, root)
     outdir.mkdir(parents=True, exist_ok=True)
     soffice = shutil.which("soffice") or ("/opt/homebrew/bin/soffice" if Path("/opt/homebrew/bin/soffice").exists()
                                           else None)
@@ -1059,11 +585,11 @@ def deck_import(path, root=None) -> dict:
     base = Path(root).resolve() if root is not None else p.parent
     prs = Presentation(str(p))
     imgdir = base / ".luma" / "import" / p.stem
-    slides, dropped = [], []
+    pages, dropped = [], []
     for n, sl in enumerate(prs.slides, 1):
         shapes = list(sl.shapes)
         # min: text boxes in the bottom strip are treated as footer/page number and skipped
-        texts = [s for s in shapes if s.has_text_frame and s.text_frame.text.strip()
+        texts = [s for s in shapes if s.has_text_frame and s.text_frame.text.strip() and s.name not in EXTRAS
                  and (s.top or 0) < prs.slide_height - Inches(0.75)]
         title_sh = sl.shapes.title if sl.shapes.title is not None and sl.shapes.title.text.strip() else None
         if title_sh is None and texts:
@@ -1120,18 +646,18 @@ def deck_import(path, root=None) -> dict:
             dropped.append(f"slide {n}: extra charts/tables")
         if sl.has_notes_slide and sl.notes_slide.notes_text_frame.text.strip():
             s["notes"] = sl.notes_slide.notes_text_frame.text.strip()
-        slides.append(s)
-    spec = {"title": prs.core_properties.title or p.stem, "theme": "warm", "slides": slides}
+        pages.append(s)
+    spec = {"title": prs.core_properties.title or p.stem, "theme": theme.DEFAULT, "slides": pages}
     if prs.core_properties.author:
         spec["author"] = prs.core_properties.author
     validate(spec)
     out = p.with_name(f"{p.stem}.deck.json")
     out.write_text(json.dumps(spec, indent=1, ensure_ascii=False))
     lay = {}
-    for s in slides:
+    for s in pages:
         lay[s["layout"]] = lay.get(s["layout"], 0) + 1
     sw, sh_ = Emu(prs.slide_width).inches, Emu(prs.slide_height).inches
-    return {"path": str(out), "slides": len(slides), "layouts": lay, "dropped": dropped, "template": "own",
+    return {"path": str(out), "slides": len(pages), "layouts": lay, "dropped": dropped, "template": "own",
             "slide_sizes": {"width_in": round(sw, 3), "height_in": round(sh_, 3)},
             "summary": "Read-only snapshot of the deck's text. To change this deck and keep its design, use "
                        "deck_edit; deck_build would restyle it."}

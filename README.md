@@ -52,6 +52,18 @@ bin/luma memory proposals           # review memory the agent proposed
 bin/luma daemon stop
 ```
 
+## Decks, documents and workbooks
+
+Ask for a PowerPoint deck, a Word document or an Excel workbook in plain words, or start with `/deck`, `/doc` or `/sheet`. The model writes the content, and LumaCode's own builders do the drawing, check the result and show you the pages.
+
+- **Decks** have native charts and 26 kinds of slide, including flows, system layers, swimlanes, roadmaps and priority grids. Every diagram is made of ordinary shapes you can edit in PowerPoint.
+- **Documents** have covers, numbered figures and tables, key numbers, callouts, a table of contents, charts and the same diagrams. Edits to someone else's document arrive as tracked changes.
+- **Workbooks** have live formulas, dashboards with Excel charts, trackers with dropdowns and overdue flags, and a Gantt view. In a workbook you already have, LumaCode changes only what you asked for and keeps its formatting, charts, pivots and macros. A backup comes first.
+
+The look is blue by default. Ask for "the warm theme" to get terracotta, olive and cream. To use your own fonts, add them to `settings.json` in the data folder: `{"office_fonts": {"blue": {"head": "...", "body": "...", "num": "..."}}}`.
+
+Page previews and formula results need [LibreOffice](https://www.libreoffice.org). Diagrams in Word documents need Google Chrome.
+
 ## Goal and Loop
 
 Both are buttons under the message box, and both work in an ordinary chat. You can also type `/goal` or `/loop`, or just write "keep going in a loop for an hour".

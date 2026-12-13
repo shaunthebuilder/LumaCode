@@ -269,18 +269,18 @@ function isDark() {
 const home = { kind: "" };
 const KIND_INFO = {
   "": ["Auto", "Picks write, build or research from what you ask"],
-  write: ["Write", "Decks, documents, emails and study pages"],
+  write: ["Write", "Decks, documents, spreadsheets, emails and study pages"],
   build: ["Build", "Web apps, Mac apps, games and code"],
   research: ["Research", "Find, read and compare sources, with citations"],
 };
 const AUTO_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 2l1.3 3.2L12.5 6.5 9.3 7.8 8 11 6.7 7.8 3.5 6.5l3.2-1.3zM12.5 10.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
 // Cheap word cues for the Auto label while typing; the daemon makes the real pick when the task starts.
 const KIND_CUES = {
-  write: /\b(deck|slides?|presentation|pptx?|keynote|doc|docx|word|memo|e-?mail|reply|letter|report|proposal|essay|notes|summar\w*|rewrite|revise|draft|worksheet|quiz|study)\b/gi,
+  write: /\b(deck|slides?|presentation|pptx?|keynote|doc|docx|word|excel|xlsx?|spreadsheets?|workbook|sheet|tracker|memo|e-?mail|reply|letter|report|proposal|essay|notes|summar\w*|rewrite|revise|draft|worksheet|quiz|study)\b/gi,
   build: /\b(app|apps|website|site|web ?page|game|script|code|coding|bug|fix|api|swift|swiftui|python|javascript|html|css|react|tool|extension|cli|build)\b/gi,
   research: /\b(research|latest|what changed|compare|comparison|sources?|cite|citations?|look up|find out|news|trends?|market|brief on)\b/gi,
 };
-const SKILL_KIND = { deck: "write", doc: "write", email: "write", study: "write", webapp: "build", game: "build", macapp: "build", research: "research" };
+const SKILL_KIND = { deck: "write", doc: "write", sheet: "write", email: "write", study: "write", webapp: "build", game: "build", macapp: "build", research: "research" };
 function guessKind(text) {
   const tok = (text.match(/(?:^|\s)[\/@]([\w-]+)/) || [])[1];
   if (tok && SKILL_KIND[tok]) return SKILL_KIND[tok];
@@ -859,6 +859,7 @@ function syncComposer() {
   const has = (re) => pv.items.some((x) => re.test(x.path || x));
   $("input").placeholder = state.running ? "Add something while it works, or press Esc to stop"
     : s.kind === "write" && has(/\.pptx$/i) ? "Ask for changes to the deck" : s.kind === "write" && has(/\.docx$/i) ? "Ask for changes to the document"
+    : s.kind === "write" && has(/\.xlsx$/i) ? "Ask for changes to the workbook"
     : s.kind === "build" ? "Ask for a change or a fix" : s.kind === "research" ? "Ask a follow-up question" : "Reply to LumaCode";
   syncModelLabel("c");
 }
@@ -1285,7 +1286,7 @@ function diffView(oldText, newText) {
 // ---- attachments ------------------------------------------------------------
 const att = { items: [], pending: [] };
 function fmtSize(n) { return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1) + " MB"; }
-const FILE_TYPES = [["image", /^(png|jpe?g|gif|webp|svg|heic|bmp)$/], ["pdf", /^pdf$/], ["sheet", /^(xlsx?|csv)$/], ["deck", /^(pptx?|key)$/]];
+const FILE_TYPES = [["image", /^(png|jpe?g|gif|webp|svg|heic|bmp)$/], ["pdf", /^pdf$/], ["sheet", /^(xls[xm]?|csv)$/], ["deck", /^(pptx?|key)$/]];
 function fileIcon(name) {
   const ext = (name.split(".").pop() || "").toLowerCase(), s = el("span", "chip-ic " + (FILE_TYPES.find(([, re]) => re.test(ext))?.[0] || ""));
   s.append(svgIcon("M4 2h5l3 3v9H4zM9 2v3h3")); return s;
@@ -1588,14 +1589,14 @@ function pvKind(path) {
   if (e === "pdf") return "pdf";
   if (["md", "markdown"].includes(e)) return "md";
   if (["txt", "csv", "tsv", "json", "py", "js", "ts", "css", "sh", "log", "toml", "yaml", "yml", "xml"].includes(e)) return "text";
-  if (["pptx", "docx", "ppt", "doc", "odp", "odt", "rtf"].includes(e)) return "render";
+  if (["pptx", "docx", "ppt", "doc", "odp", "odt", "rtf", "xlsx", "xlsm", "xls", "ods"].includes(e)) return "render";
   return "other";
 }
 async function pvOpenFile(path) {
   const abs = await pvResolve(path);
   if (!abs) { toast("Not in this project", "error"); return; }
   const kind = pvKind(abs);
-  const item = { path: abs, kind: kind === "render" ? (/\.(pptx?|odp)$/i.test(abs) ? "pptx" : "docx") : kind, ts: String(Date.now()) };
+  const item = { path: abs, kind: kind === "render" ? (/\.(pptx?|odp)$/i.test(abs) ? "pptx" : /\.(xls[xm]?|ods)$/i.test(abs) ? "xlsx" : "docx") : kind, ts: String(Date.now()) };
   if (kind === "render") item.pending = true;
   pv.items = [item, ...pv.items.filter((x) => x.path !== abs)];
   $("preview-toggle").hidden = false;

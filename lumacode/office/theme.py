@@ -1,0 +1,88 @@
+"""One theme for decks, documents and workbooks, so every file LumaCode makes looks like one family.
+
+`blue` is the default, `warm` is for when the owner asks for it. cool, mono and ink still load for old specs.
+Text roles (ink, soft, muted, accent, positive, negative, info, gold) hold 4.5:1 on bg and card;
+accent2 is bright and decorative only. Fonts can be replaced on one machine, without touching this file:
+settings.json {"office_fonts": {"blue": {"head": "...", "body": "...", "num": "..."}}}."""
+from __future__ import annotations
+
+DEFAULT = "blue"
+PRIMARY = ("blue", "warm")
+
+_BLUE = dict(
+    bg="#FFFFFF", panel="#F3F7FA", card="#F3F7FA", ink="#14232E", soft="#3F525F", muted="#5E707D", line="#D6DFE6",
+    accent="#00659A", accent2="#42B0D5", positive="#1B7240", negative="#B3261E", info="#00659A", gold="#8A6410",
+    dark="#00243D", on_dark="#FFFFFF", on_dark_muted="#B4C9D6", dark_accent="#42B0D5",
+    tint_accent="#DCEFF7", tint_positive="#DDEFE4", tint_negative="#F8E0DE", tint_info="#DCEFF7",
+    tint_neutral="#E9EEF2", tint_gold="#FBF0CF",
+    cats=["#00659A", "#42B0D5", "#00243D", "#B85C00", "#6B4FA8", "#0E7C86"],
+    cat_tints=["#DCEFF7", "#E3F4FA", "#DDE4EA", "#F6E6D3", "#E9E3F4", "#D8ECEE"],
+    accents=["#00659A", "#1B7240", "#00243D"], fonts=dict(head="Arial", body="Arial", num="Arial"), head_bold=True)
+
+_WARM = dict(
+    bg="#F7F3EA", panel="#F0EADC", card="#FFFDF9", ink="#1F2D38", soft="#51606B", muted="#6E655C", line="#E5DDCD",
+    accent="#A84521", accent2="#D98A5F", positive="#5C6B39", negative="#A3342A", info="#2E5276", gold="#7F6210",
+    dark="#1E2B38", on_dark="#F7F3EA", on_dark_muted="#C9C2B4", dark_accent="#E08A62",
+    tint_accent="#F2E1D5", tint_positive="#E3E7D6", tint_negative="#F0DBD5", tint_info="#DCE5EE",
+    tint_neutral="#ECE3D2", tint_gold="#F4E9CC",
+    cats=["#A84521", "#2E5276", "#5C6B39", "#B07A1E", "#7A4E86", "#2E8079"],
+    cat_tints=["#F2E1D5", "#DCE5EE", "#E3E7D6", "#F1E7CE", "#E8DEEC", "#D7E8E5"],
+    accents=["#A84521", "#5C6B39", "#2E5276"], fonts=dict(head="Georgia", body="Calibri", num="Calibri"),
+    head_bold=False)
+
+
+def _old(base: dict, **kw) -> dict:
+    """An older theme: its own colours over a full set of roles."""
+    t = {**base, **kw}
+    a = kw["accents"]
+    t.update(accent=a[0], info=a[-1], cats=(a * 3)[:6], panel=kw["card"], soft=kw["muted"],
+             fonts=dict(head="Georgia", body="Calibri", num="Calibri"), head_bold=False)
+    return t
+
+
+THEMES = {
+    "blue": _BLUE,
+    "warm": _WARM,
+    "cool": _old(_BLUE, bg="#FFFFFF", card="#F4F7FA", ink="#1F2A37", muted="#5B6B7B", line="#DCE3EA",
+                 accents=["#2F6FB0", "#2E8B7A", "#C27B2F"]),
+    "mono": _old(_BLUE, bg="#FFFFFF", card="#F5F5F5", ink="#222222", muted="#666666", line="#DDDDDD", dark="#222222",
+                 dark_accent="#FFFFFF", accents=["#222222", "#666666", "#999999", "#C0392B"],
+                 tint_accent="#E9E9E9", tint_info="#EFEFEF", cat_tints=["#E9E9E9"] * 6),
+    "ink": _old(_WARM, bg="#1E1B18", card="#27231F", ink="#EDE6DC", muted="#A89F94", line="#3A342E", dark="#14110F",
+                positive="#9AAE5C", negative="#E07A55", gold="#D9B45B", accents=["#E07A55", "#9AAE5C", "#7FA0C0"],
+                tint_accent="#3A2A22", tint_positive="#2C3020", tint_negative="#3A2A22", tint_info="#232C35",
+                tint_neutral="#2E2924", tint_gold="#38301D",
+                cat_tints=["#3A2A22", "#2C3020", "#232C35"] * 2),
+}
+
+
+def get(name: str | None = None) -> dict:
+    """The theme's roles as a fresh dict, with this machine's fonts applied."""
+    name = name or DEFAULT
+    if name not in THEMES:
+        raise ValueError(f"theme must be one of {', '.join(THEMES)}")
+    t = {**THEMES[name], "name": name}
+    t["fonts"] = {**t["fonts"], **_local_fonts(name)}
+    return t
+
+
+def _local_fonts(name: str) -> dict:
+    from lumacode import crafts  # lazy: settings live in the data folder, never in the repo
+    f = crafts.load_settings().get("office_fonts")
+    f = f.get(name) if isinstance(f, dict) else None
+    return {k: v for k, v in f.items() if k in ("head", "body", "num") and isinstance(v, str) and v.strip()} \
+        if isinstance(f, dict) else {}
+
+
+def house_fonts() -> set[str]:
+    """Every font our own files may carry; the checkers flag anything else."""
+    return {f for n in THEMES for f in get(n)["fonts"].values()}
+
+
+def contrast(a: str, b: str) -> float:
+    def lum(h):
+        c = [int(h.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)

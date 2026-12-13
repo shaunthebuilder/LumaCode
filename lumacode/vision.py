@@ -26,10 +26,14 @@ PROMPTS = {
             "chart readability, consistency across slides, and whether the title states a takeaway. ",
     "doc": "You are a demanding document designer reviewing page images in order (page 1 first). "
            "Judge page layout, heading hierarchy, tables, widows and orphans, and text density. ",
+    "sheet": "You are a demanding analyst reviewing page images of an Excel workbook in order (page 1 first). "
+             "Judge whether the main finding is clear at a glance, chart readability, number formats and units, column "
+             "widths and cut-off text, alignment, spacing, and consistency across sheets. ",
     "web": "You are a demanding UI designer reviewing a screenshot of a web page. "
            "Judge layout, overlapping elements, clipped or misplaced elements, contrast, and visual hierarchy. ",
 }
-UNIT = {"deck": "slide", "doc": "page", "web": "area"}
+KINDS = {".pptx": "deck", ".docx": "doc", ".xlsx": "sheet", ".xlsm": "sheet"}
+UNIT = {"deck": "slide", "doc": "page", "sheet": "page", "web": "area"}
 
 
 def _safe(path: str, root) -> Path:
@@ -38,7 +42,7 @@ def _safe(path: str, root) -> Path:
 
 
 def collect(path: str, root) -> tuple[str, list[Path]]:
-    """Return (type, image paths) for a .pptx/.docx/.html/.png; renders when no fresh PNGs exist."""
+    """Return (type, image paths) for a .pptx/.docx/.xlsx/.html/.png; renders when no fresh PNGs exist."""
     p = _safe(path, root)
     if not p.is_file():
         raise ValueError(f"not found: {path}")
@@ -48,22 +52,16 @@ def collect(path: str, root) -> tuple[str, list[Path]]:
     if ext in (".html", ".htm"):
         from . import appcheck
         return "web", [Path(appcheck.check(str(p), root)["screenshot"])]
-    if ext not in (".pptx", ".docx"):
-        raise ValueError("path must be a .pptx, .docx, .html, .png or .jpg")
-    kind = "deck" if ext == ".pptx" else "doc"
-    base = Path(root).resolve() if root is not None else p.parent
-    outdir = base / ".luma" / "render" / p.stem
+    from .office import deck, renderer
+    kind = KINDS.get(ext)
+    if not kind:
+        raise ValueError("path must be a .pptx, .docx, .xlsx, .html, .png or .jpg")
+    outdir = deck.render_dir(p, root)
     mt = p.stat().st_mtime
     key = lambda q: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", q.name)]
     pngs = sorted((q for q in outdir.glob("*.png") if q.stat().st_mtime > mt), key=key) if outdir.is_dir() else []
     if not pngs:
-        if kind == "deck":
-            from .office import deck
-            r = deck.render(str(p), root)
-        else:
-            from .office import doc
-            r = doc.render(str(p), root)
-        pngs = [Path(x) if Path(x).is_absolute() else base / x for x in r.get("pngs") or []]
+        pngs = [Path(x) for x in renderer(ext)[1](str(p), root).get("pngs") or []]
     if not pngs:
         raise ValueError("render produced no images")
     return kind, pngs
