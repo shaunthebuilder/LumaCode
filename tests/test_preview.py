@@ -64,6 +64,18 @@ def test_preview_serves_and_guards(tmp_path):
         assert out[n][0] == 404, n
 
 
+def test_the_browsers_pictures_are_served_and_nothing_else_in_the_chat_folder(tmp_path):
+    s = mk(tmp_path)
+    (s.dir / "browser-17.jpg").write_bytes(b"jpg")
+    (s.dir / "meta.json").write_text("{}")
+    (s.dir / "browser-17.jpg.txt").write_text("no")
+
+    async def fn(c):
+        return [(await c.get(f"/p/{s.preview_key()}/{n}")).status for n in
+                ("browser-17.jpg", "browser-18.jpg", "meta.json", "browser-17.jpg.txt", "..%2Fsess%2Fmeta.json")]
+    assert call(Gateway(SimpleNamespace(sessions={"s1": s})).app(), fn) == [200, 404, 404, 404, 404]
+
+
 def daemon_with(tmp_path):
     d = Daemon(token=TOKEN)
     s = mk(tmp_path)

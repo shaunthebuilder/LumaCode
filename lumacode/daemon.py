@@ -24,7 +24,7 @@ from pathlib import Path
 import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import apps, crafts, memory, models, outputs, skills
+from . import apps, browser, crafts, memory, models, outputs, settings_api, skills
 from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
@@ -192,7 +192,9 @@ class Session:
         s["model"]["chatCompression"] = {"contextPercentageThreshold": COMPACT_AT}
         s.setdefault("context", {})["autoCompactThreshold"] = COMPACT_AT
         s["mcpServers"] = {mcp_http.MCP_NAME: {"httpUrl": f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/mcp",
-                                               "trust": True, "alwaysLoadTools": True, "timeout": 30000}}
+                                               "trust": True, "alwaysLoadTools": True, "timeout": 30000},
+                           mcp_http.WEB_NAME: {"httpUrl": f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/mcp-web",
+                                               "trust": False, "alwaysLoadTools": True, "timeout": 120000}}
         (qh / "system.md").write_text(mcp_http.render_prompt(kind))
         skills.place(qh, kind, project=self.meta["dir"], named=self.meta.get("named", []))
         # only skills LumaCode placed (user level); skip Qwen Code's bundled, project and extension skills
@@ -530,6 +532,8 @@ class Session:
         return stop
 
     async def end_acp(self, reason: str) -> None:
+        if br := getattr(self.d, "browser", None):
+            await br.close_chat(self.id)
         if self.acp:
             await self.acp.close()
         if self.acp_sid:
@@ -830,6 +834,8 @@ class Daemon:
         self.sandbox = os.environ.get("LUMA_SANDBOX", "1") != "0"  # srt on by default
         self.started = now()
         self.tools = skills.available_tools()  # verdicts are recomputed against these at start
+        self.browser = browser.Browser(DATA, lambda: bool((crafts.load_settings().get("browser") or {}).get("signed_in")),
+                                       webproxy.BROWSER_PROXY_PORT)
         self.run_opts: dict = {}  # tests replace parts of a goal or loop run: checklist, look, judge, power
 
     def load(self) -> None:
@@ -890,8 +896,16 @@ class Daemon:
             return {"outcome": {"outcome": "selected", "optionId": o["optionId"]}} if o else \
                 {"outcome": {"outcome": "cancelled"}}
 
+        tool, passkey = mcp_http.browser_tool((tc.get("_meta") or {}).get("toolName") or tc.get("title") or ""), None
         try:
-            d: Decision = decide_tool(s.ctx, tc)
+            if tool:
+                verdict, what, passkey = await self.browser.check(s, tool, tc.get("rawInput") or {})
+                d = (Decision("park", "sending, paying and publishing always wait for you", what) if verdict == "stop"
+                     else Decision("allow", "browsing", what))
+            else:
+                d = decide_tool(s.ctx, tc)
+        except ValueError as e:  # the browser can't do it at all; the tool call itself then says why
+            d = Decision("allow", str(e)[:200], f"{tool}")
         except Exception as e:
             d = Decision("gray", f"policy error: {e}", json.dumps(tc.get("rawInput"))[:300])
         rec = {"session": s.id, "tool": (tc.get("_meta") or {}).get("toolName"), "action": d.action,
@@ -903,6 +917,10 @@ class Daemon:
             final = "allow" if judged["verdict"] == "allow" else "park"
         reviewed = None
         rcfg = self.policy.get("reviewer") or {}
+        if tool:
+            rcfg = {}  # only the user can let the browser send, pay or publish
+        if final == "park" and judged and judged.get("by"):
+            rcfg = {}  # a cloud model has just said "ask"; asking the same one again isn't a second opinion
         if final == "park" and rcfg.get("enabled"):
             # d.action caps a shell command at 400 chars (it is the approval key); the reviewer needs the whole
             # script, or it escalates for "truncated, intent unclear" (stress run 4, 2026-12-10).
@@ -923,12 +941,13 @@ class Daemon:
                                            "seconds": reviewed["seconds"]})
         if final == "park":
             aid = uuid.uuid4().hex[:8]
+            shot = {"shot": await self.browser.picture(s)} if tool else {}
             approvals_append({"id": aid, "status": "pending", "session": s.id, "created": now(),
                               "action": d.action, "reason": d.reason, "judge": judged,
-                              "reviewer": reviewed})
+                              "reviewer": reviewed, **shot})
             notify("Approval needed", f"{s.id}: {d.action[:120]}")
             await s.emit("parked", {"approval": aid, "action": d.action, "reason": d.reason, "judge": judged,
-                                    "reviewer": reviewed})
+                                    "reviewer": reviewed, **shot})
             fut = asyncio.get_running_loop().create_future()
             self.waiters[aid] = fut
             audit({**rec, "final": "park", "approval": aid})
@@ -953,6 +972,8 @@ class Daemon:
                                     "judge": judged, "final": final,
                                     **({"by": rec["by"]} if rec.get("by") else {})})
         memory.log(s.meta["dir"], f"[{s.id}] permission {final}: {d.action[:160]} ({d.reason[:80]})")
+        if final == "allow" and passkey and rec.get("by") == "user":
+            self.browser.grant(s, passkey)
         if final == "allow":
             s.refused = 0
         if final == "deny":
@@ -1447,6 +1468,7 @@ class Daemon:
             return await handler(req)
 
         app = web.Application(middlewares=[guard])
+        settings_api.add_routes(r, self)
         app.add_routes(r)
         app.on_shutdown.append(self._on_shutdown)
         return app
@@ -1457,6 +1479,10 @@ class Daemon:
 
         async def gw_start(_):
             await self.gw.start()
+            try:
+                await webproxy.start(webproxy.BROWSER_PROXY_PORT, strict=True)
+            except OSError as e:
+                log.warning("browser proxy not started, so the browser can't open pages: %s", e)
             try:
                 self.webproxy = await webproxy.start()
             except OSError as e:
@@ -1524,6 +1550,10 @@ class Daemon:
                                  return_exceptions=True)
 
     async def _on_shutdown(self, app) -> None:
+        try:
+            await asyncio.wait_for(self.browser.close(), 10)
+        except Exception:
+            log.exception("the browser didn't close cleanly")
         for s in list(self.sessions.values()):
             if getattr(s, "busy", False):
                 try:

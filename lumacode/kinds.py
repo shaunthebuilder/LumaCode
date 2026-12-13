@@ -23,6 +23,10 @@ async def pick(request: str, cfg: dict, default: str = "build") -> dict:
     """Returns {kind, probs, seconds[, error]}; falls back to `default` on any failure."""
     t0 = time.monotonic()
     try:
+        if cfg.get("cloud"):
+            from . import models
+            probs = await models.ask_cloud(cfg["cloud"], QUESTION, body(request)["state"], OPTIONS, cfg.get("timeout_s", 30))
+            return {"kind": max(probs, key=probs.get), "probs": probs, "seconds": round(time.monotonic() - t0, 2)}
         timeout = aiohttp.ClientTimeout(total=cfg.get("timeout_s", 30))
         async with aiohttp.ClientSession(timeout=timeout) as s:
             async with s.post(cfg["url"], json=body(request, cfg.get("model", "qwen4-35b-a3b"))) as r:

@@ -83,7 +83,7 @@ def test_render_tools():
         p = mcp_http.render_prompt(k)
         assert "{{TOOLS}}" not in p
         lines = [l for l in mcp_http.render_tools(k).splitlines()]
-        assert [l[2:].split(":")[0] for l in lines] == mcp_http.ALLOW[k] + mcp_http.MCP_BY_KIND[k]
+        assert [l[2:].split(":")[0] for l in lines] == mcp_http.ALLOW[k] + mcp_http.MCP_BY_KIND[k] + mcp_http.BROWSER_TOOLS
         assert all(l in p for l in lines)
     assert "list_directory" in mcp_http.render_tools("write")  # excluding it blocked plain `ls`
     assert "run_shell_command" not in mcp_http.render_tools("research")
@@ -96,3 +96,41 @@ def test_startup_line(tmp_path):
         (tmp_path / f"f{i:02d}").touch()
     line = mcp_http.startup_line(str(tmp_path))
     assert str(tmp_path) in line and "f29" in line and "f30" not in line and "+5 more" in line
+
+
+def test_the_browser_has_its_own_server(proj):
+    """Its calls go to daemon.browser, page text taints the chat, and a problem comes back as a sentence."""
+    calls = []
+
+    class Br:
+        async def open(self, s, url, signed_in):
+            calls.append(("open", url, signed_in))
+            return {"url": "https://a.example/x", "title": "A"}
+
+        async def act(self, s, action, **kw):
+            calls.append((action, kw))
+            raise ValueError('Click "Send" needs the user\'s approval')
+
+        async def read(self, s, query):
+            raise RuntimeError("boom")
+    s = FakeSess(proj)
+    s.d = type("D", (), {"browser": Br()})()
+
+    async def go():
+        async with TestClient(TestServer(Gateway(FakeDaemon(s)).app())) as c:
+            async def post(m):
+                return await (await c.post("/s/s1/mcp-web", json=m)).json()
+            names = [t["name"] for t in (await post(rpc(1, "tools/list")))["result"]["tools"]]
+            assert names == mcp_http.BROWSER_TOOLS
+            assert (await post(rpc(2, "initialize")))["result"]["serverInfo"]
+            r = await post(rpc(3, "tools/call", {"name": "browser_open", "arguments": {"url": "https://a.example", "signed_in": "yes"}}))
+            assert json.loads(r["result"]["content"][0]["text"])["title"] == "A" and s.meta["tainted"]
+            r = await post(rpc(4, "tools/call", {"name": "browser_act", "arguments": {"action": "click", "ref": 3, "x": 1}}))
+            assert r["result"]["isError"] and "approval" in r["result"]["content"][0]["text"]
+            r = await post(rpc(5, "tools/call", {"name": "browser_read"}))
+            assert r["result"]["isError"] and "boom" not in r["result"]["content"][0]["text"]
+            assert (await post(rpc(6, "tools/call", {"name": "update_plan"})))["error"]
+    asyncio.run(go())
+    assert calls == [("open", "https://a.example", False), ("click", {"ref": 3, "text": None, "key": None, "direction": None})]
+    assert mcp_http.browser_tool("mcp__web__browser_act") == "browser_act" and mcp_http.browser_tool("browser_open") == "browser_open"
+    assert mcp_http.browser_tool("mcp__evil__browser_act") is None and mcp_http.browser_tool("read_file") is None

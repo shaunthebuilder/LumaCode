@@ -8,6 +8,7 @@ Every streamed delta goes through Gateway.on_delta, the hook where 2b's guards w
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import hashlib
 import heapq
@@ -20,11 +21,12 @@ import logging
 import re
 import time
 import zlib
+from collections import OrderedDict
 
 import aiohttp
 from aiohttp import web
 
-from . import models
+from . import cloud, models
 from .config import CONTEXT_FILE, PORT
 from .focus import _clip, est_tokens
 from .memory import CHAT_MARK
@@ -46,6 +48,7 @@ GATE_SLOTS = 1
 MODEL_HOLD = 60
 BACKOFF = [2, 4, 8, 16]
 BACKOFF_CAP, BACKOFF_TOTAL = 30, 600
+CLOUD_TOTAL = 120  # a cloud service that still refuses after 2 minutes won't change its mind soon
 RETRY_STATUS = {502, 503}
 LOOP_MSG = ("[Harness] Your reply started repeating itself. Stop deliberating, pick the most "
             "promising option and act.")
@@ -69,12 +72,12 @@ def looping(text: str) -> bool:
     return len(last) >= 1000 and len(zlib.compress(last)) / len(last) < 0.15
 
 
-def backoff_delays():
+def backoff_delays(limit: float = BACKOFF_TOTAL):
     """2, 4, 8, 16, then 30 s until 10 min of waiting."""
     total, i = 0, 0
     while True:
         d = BACKOFF[i] if i < len(BACKOFF) else BACKOFF_CAP
-        if total + d > BACKOFF_TOTAL:
+        if total + d > limit:
             return
         total += d
         i += 1
@@ -299,21 +302,25 @@ class Gateway:
                 state["holding"] = False
         return HOLD if state.get("holding") else FORWARD
 
-    async def mcp(self, req):
+    async def mcp_web(self, req):
+        return await self.mcp(req, web_tools=True)
+
+    async def mcp(self, req, web_tools: bool = False):
         from . import mcp_http
         s = self._sess(req)
+        handle = mcp_http.handle_web if web_tools else mcp_http.handle
         try:
             msg = await req.json()
         except Exception:
             return web.json_response({"jsonrpc": "2.0", "id": None,
                                       "error": {"code": -32700, "message": "parse error"}}, status=400)
         if isinstance(msg, list):
-            out = [r for r in [await mcp_http.handle(s, m) for m in msg if isinstance(m, dict)] if r]
+            out = [r for r in [await handle(s, m) for m in msg if isinstance(m, dict)] if r]
             return web.json_response(out) if out else web.Response(status=202)
         if not isinstance(msg, dict):
             return web.json_response({"jsonrpc": "2.0", "id": None,
                                       "error": {"code": -32600, "message": "invalid request"}}, status=400)
-        r = await mcp_http.handle(s, msg)
+        r = await handle(s, msg)
         return web.json_response(r) if r else web.Response(status=202)
 
     async def mcp_get(self, req):
@@ -333,7 +340,10 @@ class Gateway:
         key = req.match_info["key"]
         s = next((x for x in self.d.sessions.values() if x.meta.get("preview_key") == key), None) if len(key) == 32 else None
         rel = req.match_info["path"]
-        p = s.project_path(rel) if s and rel and not Path(rel).is_absolute() else None
+        if s and re.fullmatch(r"browser-\d+\.jpg", rel):  # the browser's pictures of pages stay out of the project
+            p = Path(s.dir) / rel
+        else:
+            p = s.project_path(rel) if s and rel and not Path(rel).is_absolute() else None
         if p is None or not p.is_file():
             raise web.HTTPNotFound(text="not found")
         ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
@@ -352,7 +362,10 @@ class Gateway:
         return {**m, "url": self.upstream, "load": None} if self.upstream else m
 
     async def models(self, req):
-        async with self._client().get(self._model(self._sess(req))["url"] + "/models") as r:
+        m = self._model(self._sess(req))
+        if m.get("cloud"):
+            return web.json_response({"object": "list", "data": [{"id": m["id"], "object": "model"}]})
+        async with self._client().get(m["url"] + "/models") as r:
             return web.Response(body=await r.read(), status=r.status, content_type="application/json")
 
     def _others_using(self, s, m: dict) -> str | None:
@@ -360,7 +373,7 @@ class Gateway:
         for x in self.d.sessions.values():
             if x is not s and getattr(x, "busy", False) and time.monotonic() - getattr(x, "model_used", -1e9) < MODEL_HOLD:
                 o = self._model(x)
-                if o["id"] != m["id"]:
+                if o["id"] != m["id"] and not o.get("cloud"):
                     return models.name(o)
         return next((models.name(models.find(i)) for i, n in models.IN_USE.items() if n and i != m["id"]), None)
 
@@ -398,6 +411,8 @@ class Gateway:
         """POST upstream; before the first byte, back off on refusal, 502/503 or timeout.
         Returns the response, or None after 10 minutes."""
         m = self._model(s)
+        if m.get("cloud"):
+            return await self._open_cloud(s, m, out)
         delays = backoff_delays()
         attempt = 0
         while True:
@@ -420,10 +435,58 @@ class Gateway:
             await s.emit("model_wait", {"attempt": attempt, "wait_s": d, "error": err})
             await self.sleep(d)
 
+    async def _open_cloud(self, s, m: dict, out: dict):
+        """The same for a cloud model. A refusal that waiting won't cure is told to the user at once, in plain words."""
+        if not hasattr(s, "cloud_kept"):
+            s.cloud_kept = {}  # per service: what has to go back with the history (cloud.py)
+        kept = s.cloud_kept.setdefault(m["service"], OrderedDict())
+        delays, attempt, told = backoff_delays(CLOUD_TOTAL), 0, None
+        while True:
+            wait = 0.0
+            try:
+                up = await cloud.post(self._client(), m, out, kept)
+                if up.status == 200:
+                    return up
+                err = cloud.problem(m, up.status, await up.read())
+                with contextlib.suppress(TypeError, ValueError):
+                    wait = min(60.0, float(up.headers.get("Retry-After") or 0))
+                up.release()
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+                err = cloud.CloudError(0, f"Couldn't reach {m['service_name']} ({type(e).__name__}).")
+            d = None if err.final else next(delays, None)
+            if d is None:
+                await s.emit("notice", {"text": str(err)})
+                return err
+            d, attempt = max(d, wait), attempt + 1
+            self.d.model_wait_until = time.monotonic() + d + 5
+            if str(err) != told:
+                told = str(err)
+                await s.emit("notice", {"text": told})
+            await s.emit("model_wait", {"attempt": attempt, "wait_s": d, "error": str(err)})
+            await self.sleep(d)
+
+    async def _cloud_chat(self, req, s, m: dict, body: dict):
+        """A chat on a cloud model. No focus card: it changes the history on every call, which makes Claude drop its
+        earlier thinking, and these models keep to the task without it. No slot either: those guard this Mac's GPU."""
+        out = {k: v for k, v in prepare_request(body, None).items() if k != "reasoning_effort"}
+        if "parallel_tool_calls" not in body:
+            out.pop("parallel_tool_calls", None)
+        if body.get("tools"):  # so a new chat's first call can reuse the service's cache too
+            out["messages"] = shared_first(list(body.get("messages") or []))
+        if body.get("tools") and m.get("efforts"):
+            out["reasoning_effort"] = models.effort(m, s.meta.get("reasoning_effort"))
+        return await self._chat(req, s, out, None)
+
     async def chat(self, req):
         s = self._sess(req)
         body = await req.json()
         card = None
+        own = self._model(s)
+        if own.get("cloud"):
+            if body.get("tools"):
+                s.last_tool_names = [(x.get("function") or {}).get("name") for x in body["tools"]]
+                s.calls_this_turn = getattr(s, "calls_this_turn", 0) + 1
+            return await self._cloud_chat(req, s, own, body)
         if body.get("tools"):
             s.last_tool_names = [(x.get("function") or {}).get("name") for x in body["tools"]]
             s.calls_this_turn = getattr(s, "calls_this_turn", 0) + 1
@@ -448,6 +511,9 @@ class Gateway:
         if up is None:
             await self._record(s, st, card)
             return web.json_response({"error": {"message": "model server unavailable"}}, status=503)
+        if isinstance(up, cloud.CloudError):  # 400, so that Qwen Code doesn't start retrying by itself
+            await self._record(s, st, card)
+            return web.json_response({"error": {"message": str(up)}}, status=400)
         if not out.get("stream") or up.status != 200:
             async with up:
                 data = await up.read()
@@ -509,7 +575,9 @@ class Gateway:
                 out = dict(out, messages=list(out.get("messages") or []) +
                            [{"role": "user", "content": state["retry"]}])
                 nxt = await self._open(s, out)
-                if nxt is not None and nxt.status != 200:
+                if isinstance(nxt, cloud.CloudError):
+                    nxt = None
+                elif nxt is not None and nxt.status != 200:
                     nxt.release()
                     nxt = None
             if nxt is None:
@@ -540,6 +608,8 @@ class Gateway:
         app.router.add_get("/s/{sid}/v1/models", self.models)
         app.router.add_post("/s/{sid}/mcp", self.mcp)
         app.router.add_get("/s/{sid}/mcp", self.mcp_get)
+        app.router.add_post("/s/{sid}/mcp-web", self.mcp_web)
+        app.router.add_get("/s/{sid}/mcp-web", self.mcp_get)
         app.router.add_get("/p/{key}/{path:.*}", self.preview)
         return app
 

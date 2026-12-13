@@ -1,3 +1,4 @@
+import json
 import socket
 
 import pytest
@@ -50,7 +51,7 @@ def test_bm25_picks_passage_with_terms():
 
 
 def test_search_uses_ddgs_without_key(monkeypatch):
-    monkeypatch.setattr(web, "_KEY", [None])
+    monkeypatch.setattr(web, "_found", lambda: None)
     class Fake:
         def __init__(self, timeout=None): pass
         def text(self, q, max_results=6, backend=None):
@@ -62,7 +63,7 @@ def test_search_uses_ddgs_without_key(monkeypatch):
 
 
 def test_search_skips_engines_with_relative_links(monkeypatch):
-    monkeypatch.setattr(web, "_KEY", [None])
+    monkeypatch.setattr(web, "_found", lambda: None)
     calls = []
     class Fake:
         def __init__(self, timeout=None): pass
@@ -78,3 +79,89 @@ def test_search_skips_engines_with_relative_links(monkeypatch):
     r = web.search("q", 2)
     assert [x["url"] for x in r] == ["https://a.test/startpage", "https://a.test/mojeek"]
     assert calls[:4] == ["yahoo", "yandex", "startpage", "mojeek"]
+
+
+KEY = "made-up-search-key-1"
+
+
+def _tavily(monkeypatch, answer):
+    """Tavily answers with `answer`: rows, or an HTTP status. Returns the requests it saw."""
+    import io
+    import urllib.error
+    seen = []
+
+    def urlopen(req, timeout=None):
+        seen.append((req.full_url, req.get_header("Authorization"), json.loads(req.data) if req.data else None))
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(req.full_url, answer, f"no {KEY}", {}, io.BytesIO(b"{}"))
+        return io.BytesIO(json.dumps(answer).encode())
+    monkeypatch.setattr(web, "_found", lambda: ("settings", KEY))
+    monkeypatch.setattr(web.urllib.request, "urlopen", urlopen)
+    return seen
+
+
+def test_tavily_gets_the_key_in_a_header_and_the_filters(monkeypatch):
+    seen = _tavily(monkeypatch, {"results": [{"title": "T", "url": "https://a.example", "content": "c", "published_date": "2026-12-01"}]})
+    trouble = []
+    assert web.search("q", 3, "week", True, trouble) == [{"title": "T", "url": "https://a.example", "snippet": "c", "date": "2026-12-01"}]
+    assert seen == [("https://api.tavily.com/search", f"Bearer {KEY}", {"query": "q", "max_results": 3, "time_range": "week", "topic": "news"})]
+    assert not trouble
+    with pytest.raises(ValueError, match="recent"):
+        web.search("q", recent="fortnight")
+
+
+@pytest.mark.parametrize("status,why", [(401, "refused the key"), (432, "no searches left"), (429, "limiting"), (500, "error (500)")])
+def test_when_tavily_fails_the_free_engines_answer(monkeypatch, status, why):
+    _tavily(monkeypatch, status)
+    monkeypatch.setattr(web, "_ddgs_rows", lambda q, n, *a: [{"title": "F", "url": "https://f.example", "snippet": "s", "date": None}])
+    trouble = []
+    assert web.search("q", trouble=trouble)[0]["title"] == "F"
+    assert len(trouble) == 1 and why in trouble[0] and KEY not in trouble[0]
+    with pytest.raises(ValueError) as e:
+        web.usage()
+    assert KEY not in str(e.value)
+
+
+def test_searches_used(monkeypatch):
+    _tavily(monkeypatch, {"key": {"usage": 3, "limit": None}, "account": {"plan_usage": 40, "plan_limit": 1000}})
+    assert web.usage() == {"used": 40, "limit": 1000}
+    _tavily(monkeypatch, {"key": {"usage": 3, "limit": 10}, "account": {}})
+    assert web.usage() == {"used": 3, "limit": 10}
+
+
+def test_where_the_tavily_key_comes_from(monkeypatch):
+    from types import SimpleNamespace
+    from lumacode import keys
+    saved = {"tavily": "from-settings"}
+    monkeypatch.setattr(keys, "get", saved.get)
+    monkeypatch.setattr(web, "_KEY", [])
+    monkeypatch.setenv("TAVILY_API_KEY", "from-env")
+    monkeypatch.setattr(web.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="from-chain\n"))
+    assert web._found() == ("settings", "from-settings")
+    saved.clear()
+    assert web._found() == ("env", "from-env")
+    monkeypatch.setattr(web, "_KEY", [])
+    monkeypatch.delenv("TAVILY_API_KEY")
+    assert (web.tavily_source(), web.tavily_key()) == ("keychain", "from-chain")
+
+
+def test_a_chat_hears_once_that_tavily_failed(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from lumacode import mcp_http
+
+    def search(q, n, recent, news, trouble):
+        trouble.append("Tavily has no searches left")
+        return [{"title": "x", "url": "https://x.example"}]
+    monkeypatch.setattr(web, "search", search)
+    ev = []
+
+    async def emit(t, d):
+        ev.append((t, d))
+
+    async def go():
+        s = SimpleNamespace(meta={}, emit=emit)
+        await mcp_http._web(s, "web_search", {"query": "a"})
+        await mcp_http._web(s, "web_search", {"query": "b"})
+    asyncio.run(go())
+    assert ev == [("notice", {"text": "Tavily has no searches left"})]

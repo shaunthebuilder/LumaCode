@@ -81,13 +81,15 @@ async def low_battery() -> bool:
 # ---- the model as a judge ----------------------------------------------------
 async def ask(prompt: str, images: list[str] = (), max_tokens: int = 6000, model: str | None = None) -> str:
     """One direct question to the local model, with pictures."""
-    from . import models
+    from . import cloud, models
     m = await models.up(model)
     content = [{"type": "text", "text": prompt}]
     for p in images:
         kind = "png" if p.endswith(".png") else "jpeg"
         data = base64.b64encode(await asyncio.to_thread(Path(p).read_bytes)).decode()
         content.append({"type": "image_url", "image_url": {"url": f"data:image/{kind};base64,{data}"}})
+    if m.get("cloud"):
+        return await cloud.complete(m, [{"role": "user", "content": content}], max_tokens=max_tokens, timeout=300)
     body = {**(m.get("sampling") or {}), "model": m["id"], "stream": False, "max_tokens": max_tokens, "reasoning_effort": "low",
             "messages": [{"role": "user", "content": content}]}
     with models.using(m):

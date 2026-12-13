@@ -9,7 +9,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import models
+from . import cloud, models
 
 MAX_IMAGES = 12
 MAX_W = 1600
@@ -99,6 +99,14 @@ async def review(path: str, root, focus: str | None = None, upstream: str | None
     images = await asyncio.to_thread(lambda: [encode(p) for p in pngs])
     m = await models.up(model)
     body = build_body(kind, images, focus, m)
+    if m.get("cloud"):
+        try:
+            text = await cloud.complete(m, body["messages"], max_tokens=body["max_tokens"], timeout=TIMEOUT_S)
+        except cloud.CloudError as e:
+            raise ValueError(str(e))
+        if not text:
+            raise ValueError("model returned no review")
+        return {"review": text[:CAP], "images": len(pngs), "type": kind, "score": score(text), "seconds": round(time.monotonic() - t0, 1)}
     try:
         with models.using(m):
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as s:

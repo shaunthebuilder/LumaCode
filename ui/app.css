@@ -523,6 +523,20 @@ button.chip:hover { border-color: var(--muted); }
 .skill-card .row { min-height: 24px; }
 .skill-card .row .btn.quiet:first-child { margin-left: -9px; }
 .skill-card .error-text:empty { display: none; }
+/* Cloud models, Web search and Browser in Settings */
+.set-section p.muted { margin-block: -4px var(--s2); font-size: 14px; }
+.set-body > .item + .item { margin-top: 12px; }
+.set-section .error-text:empty { display: none; }
+.set-inner, .set-form { display: flex; flex-direction: column; gap: 10px; }
+.set-model { font-size: 14px; }
+.set-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.set-field :is(input, select) { width: 100%; box-sizing: border-box; font: 14px var(--sans); color: var(--ink); background: var(--canvas); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+.set-list { max-height: 280px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; padding: 4px; }
+.pop-note { padding: 0 10px 4px; font-size: 12px; color: var(--muted); }
+.shot { display: block; width: min(100%, 360px); margin-top: 6px; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: none; cursor: pointer; }
+.approval .shot { width: 100%; }  /* what goes out, and to whom, has to be readable */
+.shot:focus-visible { outline: none; box-shadow: var(--ring); }
+.shot img { display: block; width: 100%; height: auto; }
 .skill-desc { font-size: 13.5px; color: var(--muted); max-width: 62ch; }
 .seg { display: inline-flex; gap: 2px; padding: 3px; background: var(--hover); border-radius: 12px; }
 .panel > .seg { display: flex; width: fit-content; margin-left: max(0px, (100% - var(--col)) / 2); }

@@ -1,6 +1,6 @@
 # LumaCode
 
-LumaCode is a local-first agent harness for Qwen4 on Apple Silicon. It runs coding and writing agents on your own Mac against a model served on the same machine. Your files, prompts and replies stay local; only web searches and package installs reach the internet.
+LumaCode is a local-first agent harness for Qwen4 on Apple Silicon. It runs coding and writing agents on your own Mac against a model served on the same machine. With a local model, your files, prompts and replies stay on this Mac; only web searches, pages it opens and package installs reach the internet. You can also add cloud models, and a chat that uses one sends its contents to that service.
 
 ## Download
 
@@ -71,6 +71,29 @@ List your models in `settings.json` in the data folder (`~/Library/Application S
 - The permission checks run on whichever model is loaded, so list only models you'd trust with them.
 - Each model needs a context of at least 128K tokens, because a chat can change model part way.
 
+## Cloud models
+
+Open Settings, Cloud models, and add Anthropic, OpenAI, OpenRouter or Gemini with your own API key. Any other service works too if it speaks the OpenAI or the Claude format: give its address, key and format. Then choose which of its models appear in the picker under the message box.
+
+- The picker shows which models are cloud models. A chat on one sends your messages, the files it reads and its tool results to that service, which charges your account.
+- A chat on a local model never sends anything to a cloud model, not even a permission check.
+- Keys are kept in the macOS Keychain. The agent can't read them, and Settings shows only the last 4 characters.
+- In a cloud chat, unclear permission requests go to your local model if it's loaded. Otherwise the cloud model answers one allow-or-ask question, and any doubt comes to you.
+- Cloud models are held to the same 128K context as local ones, because a chat can change model part way.
+
+## Web search and the browser
+
+Search works without a key, on free search engines. A [Tavily](https://tavily.com) key, added in Settings, gives more relevant results with dates, and lets the agent limit a search to recent pages or news. If Tavily fails or your searches run out, LumaCode goes back to the free engines and says so.
+
+When a page needs JavaScript, clicking or a login, the agent opens it in Google Chrome:
+
+- **Private browser**: hidden, and it forgets everything when the chat ends.
+- **Signed-in browser**: a separate Chrome profile that belongs to LumaCode, off until you turn it on. Under Settings, Browser, choose Sign in and log in to the sites you want it to use. It can't see your own Chrome profile, its tabs or its logins. It opens in a window, so you can watch.
+
+The agent may do anything on a page except send a message, pay or move money, or publish. Those three always wait for your approval. It won't type into password or card fields, download or upload files, or open addresses on this Mac or your local network.
+
+LumaCode decides what counts as sending, paying or publishing from what the page shows, such as a button's label. A site that labels its buttons misleadingly can get past it, so sign in only to sites you'd trust the agent with.
+
 ## Decks, documents and workbooks
 
 Ask for a PowerPoint deck, a Word document or an Excel workbook in plain words, or start with `/deck`, `/doc` or `/sheet`. The model writes the content, and LumaCode's own builders do the drawing, check the result and show you the pages.
@@ -81,7 +104,7 @@ Ask for a PowerPoint deck, a Word document or an Excel workbook in plain words, 
 
 The look is blue by default. Ask for "the warm theme" to get terracotta, olive and cream. To use your own fonts, add them to `settings.json` in the data folder: `{"office_fonts": {"blue": {"head": "...", "body": "...", "num": "..."}}}`.
 
-Page previews and formula results need [LibreOffice](https://www.libreoffice.org). Diagrams in Word documents need Google Chrome.
+Page previews and formula results need [LibreOffice](https://www.libreoffice.org). The browser and diagrams in Word documents need Google Chrome.
 
 ## Goal and Loop
 

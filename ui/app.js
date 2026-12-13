@@ -409,9 +409,9 @@ async function startFromHome() {
     if (dir.startsWith("~") && state.home) dir = state.home.replace(/\/+$/, "") + dir.slice(1);
     localStorage.setItem("luma-last-dir", dir);
     const kind = home.kind;
-    const pref = modelPref();
+    const pref = modelPref(), now = pickCur("h");  // what the button shows, when something was picked
     const s = await api("POST", "/sessions", { dir, kind: kind || undefined, title: titleFrom(ask), request: kind ? undefined : ask,
-                                               model: pref.model || undefined, effort: pref.effort || undefined });
+                                               model: (pref.model && now.model) || undefined, effort: (pref.effort && now.effort) || undefined });
     $("h-input").value = ""; home.dirChosen = false; setHomeKind(""); clearRun("h");
     await refresh();
     await openSession(s.id);
@@ -877,27 +877,33 @@ function modelName(id) {
   return a.charAt(0).toUpperCase() + a.slice(1) + (r.length ? " " + r.join("-").toUpperCase() : "");
 }
 // Splash lists each model twice, as an alias and as its repo path; show the alias only.
-function servedModels() {
-  const ids = state.status?.model?.models || [];
+const cloudOf = (id) => state.status?.model?.cloud?.[id] || "";  // the service's name, or "" for a model on this Mac
+function localModels() {
+  const ids = (state.status?.model?.models || []).filter((id) => !cloudOf(id));
   const short = ids.filter((id) => !id.includes("/"));
   return short.length ? short : ids;
 }
+function servedModels() {
+  return [...localModels(), ...(state.status?.model?.models || []).filter(cloudOf)];
+}
 function effortsFor(id) {
   const r = state.status?.model?.efforts?.[id] || {};
+  if (cloudOf(id)) return { list: r.efforts || [], def: r.default || r.efforts?.[0] || "" };
   return { list: r.efforts?.length ? r.efforts : ["low", "high", "xhigh"], def: r.default || "high" };
 }
 function pickCur(p) {
   const src = p === "c" ? { model: state.current?.model, effort: state.current?.effort } : modelPref();
   const served = servedModels();
-  const model = (served.length && !served.includes(src.model) ? served[0] : src.model) || "";
+  // the stand-in for a model that's gone is always a local one, so a chat never moves to the cloud by itself
+  const model = (served.includes(src.model) ? src.model : localModels()[0] || src.model) || "";
   const e = effortsFor(model);
-  const effort = src.effort === "medium" ? "high" : e.list.includes(src.effort) ? src.effort : e.def;  // Splash runs medium as high
+  const effort = src.effort === "medium" && !cloudOf(model) ? "high" : e.list.includes(src.effort) ? src.effort : e.def;  // Splash runs medium as high
   return { model, effort };
 }
 function syncModelLabel(p) {
   const { model, effort } = pickCur(p), eff = EFFORT_INFO[effort]?.[0] || effort;
-  $(p + "-model-label").replaceChildren(modelName(model), " ", el("span", "effort", eff));
-  $(p + "-model-btn").setAttribute("aria-label", `Model ${modelName(model)}, effort ${eff}. Change`);
+  $(p + "-model-label").replaceChildren(modelName(model), ...(eff ? [" ", el("span", "effort", eff)] : []));
+  $(p + "-model-btn").setAttribute("aria-label", `Model ${modelName(model)}${eff ? `, effort ${eff}` : ""}. Change`);
 }
 async function setModelPref(p, patch) {
   if (p === "h") { localStorage.setItem("luma-model", JSON.stringify({ ...modelPref(), ...patch })); syncModelLabel(p); return; }
@@ -922,13 +928,19 @@ function modelMenu(p, open) {
     x.addEventListener("click", () => { run(); modelMenu(p, false); b.focus(); });
     return x;
   };
-  const models = servedModels().length ? servedModels() : [cur.model].filter(Boolean);
+  const served = servedModels(), models = served.length ? localModels() : [cur.model].filter(Boolean);
   const kids = [el("div", "pop-h", "Model")], loaded = state.status?.model?.loaded || models;
   const note = (id) => models.length < 2 ? "" : loaded.includes(id) ? "Loaded" : "Loads when you send. Takes a few seconds";
-  if (models.length) kids.push(...models.map((id) => { const x = item(modelName(id), note(id), id === cur.model, () => setModelPref(p, { model: id })); x.title = id; return x; }));
+  const pick = (id, sub) => { const x = item(modelName(id), sub, id === cur.model, () => setModelPref(p, { model: id })); x.title = id; return x; };
+  if (models.length) kids.push(...models.map((id) => pick(id, note(id))));
   else kids.push(el("div", "pop-empty", "The model server isn't answering."));
-  kids.push(el("div", "pop-sep"), el("div", "pop-h", "Effort"),
-    ...effortsFor(cur.model).list.map((k) => item(EFFORT_INFO[k]?.[0] || k, EFFORT_INFO[k]?.[1] || "", k === cur.effort, () => setModelPref(p, { effort: k }))));
+  const groups = new Map();
+  for (const id of served.filter(cloudOf)) groups.set(cloudOf(id), [...(groups.get(cloudOf(id)) || []), id]);
+  for (const [name, ids] of groups) kids.push(el("div", "pop-sep"), el("div", "pop-h", name), el("div", "pop-note", `Sends this chat to ${name}`), ...ids.map((id) => pick(id, "")));
+  const efforts = effortsFor(cur.model).list, cloudy = !!cloudOf(cur.model);
+  const about = (k) => cloudy && k === "medium" ? "A balance of speed and care" : cloudy && k === "high" ? "Thinks before acting" : EFFORT_INFO[k]?.[1] || "";
+  if (efforts.length) kids.push(el("div", "pop-sep"), el("div", "pop-h", "Effort"),
+    ...efforts.map((k) => item(EFFORT_INFO[k]?.[0] || k, about(k), k === cur.effort, () => setModelPref(p, { effort: k }))));
   m.replaceChildren(...kids);
   popOpen(m, b);
 }
@@ -1365,6 +1377,8 @@ function approvalCard(ev) {
   const card = el("div", "msg approval");
   card.append(el("div", "head", "Approval needed"), el("div", "act", short(ev.action, 400)), el("div", "why", ev.reason || ""));
   if (ev.reviewer && ev.reviewer.reason) card.append(el("div", "why", "Reviewer: " + ev.reviewer.reason));
+  const pic = pageShot(ev);
+  if (pic) card.append(pic);
   const buttons = el("div", "buttons");
   const ok = el("button", "btn primary", "Approve"), no = el("button", "btn danger", "Deny");
   ok.type = no.type = "button";
@@ -1464,6 +1478,7 @@ function onEvent(ev) {
       break;
     }
     case "artifact": onArtifact(ev); break;
+    case "browser": browserStep(ev); break;
     case "email": emailCard(ev); break;
     case "acp_ended": if (ev.reason) notice(`Agent stopped: ${short(ev.reason)}`); break;
     default: break;
@@ -1511,6 +1526,30 @@ function onArtifact(ev) {
   if (first && state.live) setPreviewOpen(true);  // first artifact of the session arrived live
   else if (first && localStorage.getItem("luma-preview") === "open") setPreviewOpen(true, false);
   pvSelect(ev.path);
+}
+// The picture of the page that a browser step or an approval carries; a click opens it full size.
+function pageShot(ev) {
+  const src = ev.shot ? pvUrl(ev.shot, ev.ts) : "";
+  if (!src) return null;
+  const b = el("button", "shot"); b.type = "button"; b.setAttribute("aria-label", `Open the picture of ${ev.title || ev.url || "the page"}`);
+  const i = el("img"); i.src = src; i.alt = ""; i.loading = "lazy"; i.addEventListener("error", () => b.remove());
+  b.append(i);
+  b.addEventListener("click", () => {
+    pv.items = [{ path: ev.shot, kind: "png", ts: ev.ts }, ...pv.items.filter((a) => a.path !== ev.shot)];
+    $("preview-toggle").hidden = false; setPreviewOpen(true); pvSelect(ev.shot);
+  });
+  return b;
+}
+// A step in the browser: what it did, where, and the picture it left in the chat folder.
+function browserStep(ev) {
+  const box = el("div", "msg browser-step");
+  const head = el("div", "muted", [short(ev.action || "Opened a page", 120), short(ev.title || ev.url || "", 90)].filter(Boolean).join(": "));
+  head.title = ev.url || "";
+  if (ev.signed_in) head.append(" ", el("span", "tag", "Signed in"));
+  box.append(head);
+  const pic = pageShot(ev);
+  if (pic) box.append(pic);
+  addStep(box);
 }
 function pvSelect(path) {
   const a = pv.items.find((x) => x.path === path);
@@ -1928,9 +1967,10 @@ function renderInbox() {
     card.append(head, el("div", "act", short(a.action, 200)));
     if (a.reason) card.append(el("div", "muted", a.reason));
     const row = el("div", "row");
-    const ok = el("button", "btn primary", "Approve"), no = el("button", "btn danger", "Deny"), st = el("span", "error-text");
+    const ok = el("button", "btn primary", a.shot ? "See the page" : "Approve"), no = el("button", "btn danger", "Deny"), st = el("span", "error-text");
     ok.type = no.type = "button";
-    ok.addEventListener("click", (e) => { e.stopPropagation(); decideApproval(a.id, "approve", st, [ok, no]); });
+    // What a browser click would send or pay shows only in the picture, and that's in the chat.
+    ok.addEventListener("click", (e) => { e.stopPropagation(); if (a.shot && s) openSession(s.id); else decideApproval(a.id, "approve", st, [ok, no]); });
     no.addEventListener("click", (e) => { e.stopPropagation(); decideApproval(a.id, "deny", st, [ok, no]); });
     row.append(ok, no, st);
     card.append(row);
@@ -1947,7 +1987,7 @@ function renderModel() {
   const m = state.status?.model;
   const [, label] = modelState(m);
   box.replaceChildren(el("div", "name", label));
-  if (m?.models?.length) box.append(el("div", "muted", `Available: ${m.models.map(modelName).join(", ")}`));
+  if (localModels().length) box.append(el("div", "muted", `Available: ${m.models.filter((id) => !cloudOf(id)).map(modelName).join(", ")}`));
   if (m?.loaded?.length) box.append(el("div", "muted", `Loaded: ${m.loaded.map(modelName).join(", ")}`));
   if (state.status) box.append(el("div", "muted", `Sandbox: ${state.status.sandbox ? "on" : "off"}`));
 }
@@ -1966,6 +2006,7 @@ async function renderSettings() {
   }
   p.append(th, el("h3", "", "Model"));
   const mb = el("div", "item"); mb.id = "model-box"; p.append(mb); renderModel();
+  p.append(cloudSettings(), searchSettings(), browserSettings());
   p.append(el("h3", "", "Skills"), el("p", "muted", "Skills that are on are used automatically when a task fits them. Type / in a prompt to pick one yourself. Changes apply to new tasks."));
   const holder = el("div"); p.append(holder);
   let list;
@@ -1982,6 +2023,189 @@ async function renderSettings() {
     for (const sk of items) holder.append(skillCard(sk));
   }
   if (!list.length) holder.append(el("p", "muted", "No skills found."));
+}
+
+// ---- settings: cloud models, web search, browser ----------------------------
+const setBtn = (label, cls, run) => { const b = el("button", cls || "btn", label); b.type = "button"; if (run) b.addEventListener("click", () => run(b)); return b; };
+// Runs one change: the card's buttons wait, and what went wrong shows in the card.
+async function saving(card, fn) {
+  const msg = card.querySelector(".error-text"), bs = [...card.querySelectorAll("button")].filter((b) => !b.disabled);
+  msg.textContent = ""; bs.forEach((b) => { b.disabled = true; });
+  try { await fn(); } catch (e) { msg.textContent = String(e.message || e); }
+  finally { bs.forEach((b) => { b.disabled = false; }); }
+}
+// The first click asks, the second does it.
+function sureBtn(label, sure, run) {
+  let t = 0;
+  const b = setBtn(label, "btn quiet", () => {
+    if (t) { clearTimeout(t); t = 0; run(); return; }
+    b.textContent = sure; b.classList.add("danger");
+    t = setTimeout(() => { t = 0; b.textContent = label; b.classList.remove("danger"); }, 5000);
+  });
+  return b;
+}
+function setField(label, type = "text", hint = "") {
+  const w = el("label", "set-field"), i = el("input");
+  i.type = type; i.autocomplete = "off"; i.spellcheck = false; i.placeholder = hint;
+  w.append(el("span", "", label), i);
+  return [w, i];
+}
+function setSelect(label, options) {
+  const w = el("label", "set-field"), s = el("select");
+  for (const [v, t] of options) { const o = el("option", "", t); o.value = v; s.append(o); }
+  w.append(el("span", "", label), s);
+  return [w, s];
+}
+// A key field and its button. The field is emptied as soon as the key is saved.
+function keyForm(card, label, button, save, cancel) {
+  const f = el("form", "set-form"), [w, key] = setField(label, "password"), row = el("div", "row"), ok = el("button", "btn primary", button);
+  ok.type = "submit"; row.append(ok);
+  if (cancel) row.append(setBtn("Cancel", "btn quiet", cancel));
+  f.append(w, row);
+  f.addEventListener("submit", (e) => { e.preventDefault(); saving(card, async () => { const done = await save(key.value); key.value = ""; done?.(); }); });
+  return f;
+}
+function setSection(title, about, path, draw) {
+  const box = el("section", "set-section"), body = el("div", "set-body");
+  box.append(el("h3", "", title), el("p", "muted", about), body);
+  const show = (d, ...more) => { body.replaceChildren(...draw(d, show, ...more)); };
+  api("GET", path).then(show, (e) => body.replaceChildren(el("p", "error-text", `Could not load this: ${e.message || e}`)));
+  return box;
+}
+
+function cloudSettings() {
+  return setSection("Cloud models", "Use a model from a service you have a key for. A chat goes to the service only when you pick one of its models. Keys stay in your Mac's Keychain.",
+    "/cloud", (d, show, openId) => [...d.services.map((s) => serviceCard(s, show, s.id === openId)), addServiceCard(d, show)]);
+}
+function serviceCard(s, show, picking) {
+  const c = el("div", "item"), base = `/cloud/services/${encodeURIComponent(s.id)}`, msg = el("div", "error-text"), body = el("div", "set-inner");
+  msg.setAttribute("role", "alert");
+  const head = el("div", "row");
+  head.append(el("span", "name", s.name), el("span", "muted", s.hint ? `Key ${s.hint}` : "No key saved"));
+  c.append(head, body, msg);
+  const main = () => {
+    msg.textContent = "";
+    const kids = s.models.map((m) => {
+      const r = el("div", "row set-model"), said = el("span", "muted");
+      said.setAttribute("role", "status");
+      const t = setBtn("Test", "btn quiet", () => { said.textContent = "Testing…"; saving(c, async () => {
+        try { await api("POST", base + "/test", { model: m.id }); said.textContent = "Works"; } catch (e) { said.textContent = ""; throw e; } }); });
+      t.setAttribute("aria-label", `Test ${m.name || m.id}`);
+      r.append(el("span", "", m.name || m.id), el("span", "spacer"), said, t);
+      return r;
+    });
+    if (!kids.length) kids.push(el("div", "muted", "No models picked yet."));
+    const row = el("div", "row");
+    row.append(setBtn("Choose models", s.models.length ? "btn" : "btn primary", choose), setBtn("Change key", "btn", change),
+      sureBtn("Remove", "Remove it and its key", () => saving(c, async () => { show(await api("DELETE", base)); toast(`${s.name} removed`); refresh(); })));
+    body.replaceChildren(...kids, row);
+  };
+  const change = () => {
+    body.replaceChildren(keyForm(c, `New key for ${s.name}`, "Check and save", async (key) => {
+      const d = await api("POST", base + "/key", { key });
+      return () => { show(d); toast("Key saved"); };
+    }, main));
+    body.querySelector("input").focus();
+  };
+  const choose = () => {
+    body.replaceChildren(el("div", "muted", "Loading the list…"));
+    saving(c, async () => {
+      let models;
+      try { models = (await api("GET", base + "/available")).models; } catch (e) { main(); throw e; }
+      const ids = new Set(models.map((m) => m.id)), on = new Set(s.models.map((m) => m.id));
+      models = [...s.models, ...models.filter((m) => !on.has(m.id))];  // picked ones first
+      const [w, q] = setField("Search models", "search"), list = el("div", "set-list"), none = el("div", "pop-empty", "No model matches.");
+      list.setAttribute("role", "group"); list.setAttribute("aria-label", `Models from ${s.name}`);
+      const save = setBtn("", "btn primary", () => saving(c, async () => {
+        show(await api("POST", base + "/models", { models: [...on] })); toast("Saved"); refresh(); }));
+      const count = () => { save.textContent = on.size ? `Save ${on.size} ${on.size === 1 ? "model" : "models"}` : "Save with none"; };
+      const rows = models.map((m) => {
+        const b = setBtn("", "pop-item"), txt = el("span", "pi-text"), tick = el("span", "pi-check");
+        txt.append(el("span", "pi-label", m.name || m.id));
+        const sub = [m.name && m.name !== m.id ? m.id : "", ids.has(m.id) ? "" : "No longer offered"].filter(Boolean).join(", ");
+        if (sub) txt.append(el("span", "pi-sub", sub));
+        b.append(txt, tick); b.setAttribute("role", "checkbox");
+        const mark = () => { b.setAttribute("aria-checked", String(on.has(m.id))); tick.textContent = on.has(m.id) ? "✓" : ""; };
+        b.addEventListener("click", () => { on.has(m.id) ? on.delete(m.id) : on.add(m.id); mark(); count(); });
+        mark();
+        return [b, `${m.name || ""} ${m.id}`.toLowerCase()];
+      });
+      list.append(...rows.map((r) => r[0]), none);
+      const filter = () => {
+        const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+        let n = 0;
+        for (const [b, t] of rows) { b.hidden = !words.every((x) => t.includes(x)); if (!b.hidden) n++; }
+        none.hidden = n > 0;
+      };
+      q.addEventListener("input", filter); filter(); count();
+      const row = el("div", "row"); row.append(save, setBtn("Cancel", "btn quiet", main));
+      body.replaceChildren(w, list, row); q.focus();
+    });
+  };
+  main();
+  if (picking) choose();
+  return c;
+}
+function addServiceCard(d, show) {
+  const c = el("div", "item"), have = new Set(d.services.map((s) => s.id)), msg = el("div", "error-text"), own = el("div", "set-form");
+  msg.setAttribute("role", "alert");
+  const [w, pick] = setSelect("Service", [...d.presets.filter((p) => !have.has(p.id)).map((p) => [p.id, p.name]), ["", "Another service"]]);
+  const [nw, name] = setField("Name"), [uw, url] = setField("Address", "text", "https://example.com/v1");
+  const [fw, format] = setSelect("Works like", [["openai", "OpenAI (most services)"], ["claude", "Anthropic"]]);
+  own.append(nw, uw, fw);
+  const sync = () => { own.hidden = !!pick.value; };
+  pick.addEventListener("change", sync); sync();
+  const f = keyForm(c, "Key", "Check and add", async (key) => {
+    const r = await api("POST", "/cloud/services", pick.value ? { preset: pick.value, key } : { name: name.value, url: url.value, format: format.value, key });
+    return () => { show(r, r.added); toast("Added. Now pick its models"); refresh(); };
+  });
+  f.prepend(w, own);
+  c.append(el("div", "name", "Add a service"), f, msg);
+  return c;
+}
+
+function searchSettings() {
+  return setSection("Web search", "LumaCode searches with Tavily when it has a key, and with free search engines when it doesn't.", "/search-key", (d, show) => {
+    const c = el("div", "item"), msg = el("div", "error-text"), body = el("div", "set-inner");
+    msg.setAttribute("role", "alert");
+    const from = { settings: `Tavily key ${d.hint || ""}, saved here`, env: "Tavily key from the TAVILY_API_KEY setting on this Mac", keychain: "Tavily key already in your Mac's Keychain" };
+    c.append(el("div", "name", d.source ? from[d.source] || "Tavily key found" : "No Tavily key"));
+    if (d.source) {
+      const u = d.usage;
+      c.append(el("div", "muted", u?.used == null ? "Tavily didn't say how many searches are used." : u.limit == null ? `${fmtNum(u.used)} searches used` : `${fmtNum(u.used)} of ${fmtNum(u.limit)} searches used`));
+    }
+    const main = () => {
+      msg.textContent = "";
+      const row = el("div", "row");
+      row.append(setBtn(d.source === "settings" ? "Change key" : "Use another key", "btn", () => { body.replaceChildren(form(main)); body.querySelector("input").focus(); }));
+      if (d.source === "settings") row.append(sureBtn("Remove", "Remove this key", () => saving(c, async () => { show(await api("DELETE", "/search-key")); toast("Key removed"); })));
+      body.replaceChildren(row);
+    };
+    const form = (cancel) => keyForm(c, "Tavily key", "Check and save", async (key) => {
+      const r = await api("POST", "/search-key", { key });
+      return () => { show(r); toast("Key saved"); };
+    }, cancel);
+    if (d.source) main(); else body.append(form());
+    c.append(body, msg);
+    return [c];
+  });
+}
+
+function browserSettings() {
+  return setSection("Browser", "LumaCode can open websites in Chrome. Sending, paying and publishing always wait for your approval.", "/browser", (d, show) => {
+    const c = el("div", "item"), msg = el("div", "error-text"), head = el("div", "row"), row = el("div", "row"), wait = el("div", "muted");
+    msg.setAttribute("role", "alert"); wait.setAttribute("role", "status"); wait.hidden = true;
+    const sw = setBtn("", "switch", () => saving(c, async () => { show(await api("POST", "/browser/enabled", { on: !d.enabled })); toast(d.enabled ? "Signed-in browser is off" : "Signed-in browser is on"); }));
+    sw.setAttribute("role", "switch"); sw.setAttribute("aria-checked", String(!!d.enabled)); sw.setAttribute("aria-label", "Use my sign-ins");
+    head.append(el("span", "name", "Use my sign-ins"), el("span", "spacer"), sw);
+    const post = (path, said) => saving(c, async () => { try { show(await api("POST", path)); if (said) toast(said); } finally { wait.hidden = true; } });
+    const done = setBtn("Done", "btn", () => { wait.textContent = "Saving your sign-ins. This takes about half a minute."; wait.hidden = false; post("/browser/done", "Sign-ins saved"); });
+    row.append(setBtn("Sign in to websites", "btn", () => post("/browser/signin")), done,
+      sureBtn("Clear sign-ins", "Sign out of everything", () => post("/browser/clear", "Sign-ins cleared")));
+    c.append(head, el("div", "muted", "When this is on, LumaCode can use the websites you signed in to here. When it's off, it browses as a visitor."),
+      row, el("div", "muted", "Sign in opens a separate Chrome window. Press Done when you have finished signing in."), wait, msg);
+    return [c];
+  });
 }
 
 function skillCard(sk) {

@@ -176,3 +176,9 @@ def test_notices_reach_the_chat():
     from lumacode import daemon
     js = (daemon.HARNESS / "ui" / "app.js").read_text()
     assert 'case "notice":' in js
+
+
+def test_browser_steps_show_their_picture():
+    from pathlib import Path
+    js = (Path(__file__).resolve().parent.parent / "ui" / "app.js").read_text()
+    assert 'case "browser": browserStep(ev)' in js and "pvUrl(ev.shot, ev.ts)" in js

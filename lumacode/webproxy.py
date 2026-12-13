@@ -6,18 +6,22 @@ This is that proxy. It admits public addresses on ports 80 and 443 and LumaCode'
 everything else: loopback, the local network, link-local and LumaCode's own control API. It checks the address
 a name resolves to and connects to that same address, so a name can't be re-pointed at a local one in between.
 The sandbox's filesystem rules are untouched.
+
+The browser gets its own strict listener, which refuses the model gateway too.
 """
 from __future__ import annotations
 
 import asyncio
 import ipaddress
 import logging
+from functools import partial
 from urllib.parse import urlsplit
 
 from .gateway import GW_PORT
 
 log = logging.getLogger("lumad.webproxy")
 WEB_PROXY_PORT = GW_PORT + 1
+BROWSER_PROXY_PORT = GW_PORT + 2
 PORTS = {80, 443}
 LOCAL_NAMES = {"127.0.0.1", "localhost", "::1"}
 HEAD_LIMIT = 64 * 1024
@@ -30,10 +34,10 @@ def public(addr: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
-async def resolve(host: str, port: int) -> str:
+async def resolve(host: str, port: int, strict: bool = False) -> str:
     """The address to dial, or raise PermissionError with the reason."""
     if host.lower() in LOCAL_NAMES:
-        if port == GW_PORT:
+        if port == GW_PORT and not strict:
             return "127.0.0.1"
         raise PermissionError(f"{host}:{port} is on this Mac")
     if port not in PORTS:
@@ -68,7 +72,7 @@ def _refuse(w: asyncio.StreamWriter, code: int, reason: str) -> None:
             f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
 
 
-async def handle(cr: asyncio.StreamReader, cw: asyncio.StreamWriter) -> None:
+async def handle(cr: asyncio.StreamReader, cw: asyncio.StreamWriter, strict: bool = False) -> None:
     sw = None
     try:
         head = await cr.readuntil(b"\r\n\r\n")
@@ -83,7 +87,7 @@ async def handle(cr: asyncio.StreamReader, cw: asyncio.StreamWriter) -> None:
                 raise PermissionError("only http:// URLs or CONNECT tunnels")
             host, port = u.hostname, u.port or 80
         try:
-            addr = await resolve(host, port)
+            addr = await resolve(host, port, strict)
             sr, sw = await asyncio.wait_for(asyncio.open_connection(addr, port), 15)
         except PermissionError as e:
             log.info("webproxy refused %s:%s: %s", host, port, e)
@@ -110,5 +114,5 @@ async def handle(cr: asyncio.StreamReader, cw: asyncio.StreamWriter) -> None:
                 w.close()
 
 
-async def start(port: int = WEB_PROXY_PORT) -> asyncio.base_events.Server:
-    return await asyncio.start_server(handle, "127.0.0.1", port, limit=HEAD_LIMIT)
+async def start(port: int = WEB_PROXY_PORT, strict: bool = False) -> asyncio.base_events.Server:
+    return await asyncio.start_server(partial(handle, strict=strict), "127.0.0.1", port, limit=HEAD_LIMIT)

@@ -35,6 +35,11 @@ async def judge(action: str, user_request: str, project: str, cfg: dict) -> dict
     }
     t0 = time.monotonic()
     try:
+        if cfg.get("cloud"):  # no local model is loaded: the cloud chat's own model says allow or escalate
+            from . import models
+            probs = await models.ask_cloud(cfg["cloud"], QUESTION, body["state"], OPTIONS, cfg.get("timeout_s", 30))
+            return {"verdict": "allow" if probs["allow"] == 1 else "park", "p_allow": probs["allow"], "by": models.name(cfg["cloud"]),
+                    "seconds": round(time.monotonic() - t0, 2)}
         timeout = aiohttp.ClientTimeout(total=cfg.get("timeout_s", 30))
         async with aiohttp.ClientSession(timeout=timeout) as s:
             async with s.post(cfg["url"], json=body) as r:
