@@ -25,6 +25,7 @@ from xlsxwriter.utility import xl_rowcol_to_cell
 from . import spec_json, theme, xlsx_calc
 from .deck import _need, safe
 from .deck import render as _render
+from .slides import mix
 
 NUM = {"int": "#,##0", "number": "#,##0.0", "percent": "0.0%", "date": "d mmm yyyy", "text": "General",
        "progress": "0%"}
@@ -281,7 +282,8 @@ def _width(book: Book, ws, c: dict, i: int, t: dict) -> float:
     total = book.value(ws, t["last"] + 1, i) if c.get("total") else None
     texts = [_shown(v, kind, cur) for v in [*body, total]] + [c["name"]]
     longest = max(len(p) for x in texts for p in x.split("\n"))
-    return min(MAX_W, max(MIN_W, longest * WIDE + 4))  # room for the filter button
+    bars = 7 if c.get("rule") == "bars" else 0
+    return min(MAX_W, max(MIN_W, longest * WIDE + 4 + bars))  # room for the filter button, and beside a bar
 
 
 def _table(book: Book, ws, s: dict) -> None:
@@ -308,8 +310,11 @@ def _table(book: Book, ws, s: dict) -> None:
         _rule(book, ws, c, i, t)
         if has_total:
             _total(book, ws, c, i, t)
-    for n, r in enumerate(t["rows"]):
-        ws.set_row(t["first"] + n, _height(max([_lines(v, w) for v, w in zip(r, widths) if isinstance(v, str)] or [1])))
+    deep = [max([_lines(v, w) for v, w in zip(r, widths) if isinstance(v, str)] or [1]) for r in t["rows"]]
+    if s.get("gantt") and max(deep, default=1) <= 2:  # timeline bars fill their rows, so equal rows give equal bars
+        deep = [max(deep, default=1)] * len(deep)
+    for n, lines in enumerate(deep):
+        ws.set_row(t["first"] + n, _height(lines))
     ws.freeze_panes(t["first"], 0)
     ws.repeat_rows(t["header"])
 
@@ -373,7 +378,8 @@ def _rule(book: Book, ws, c: dict, i: int, t: dict) -> None:
         {k: book.t[x] for k, x in kw.items()})}
     rules = {
         "scale": lambda: [{"type": "2_color_scale", "min_color": book.t["bg"], "max_color": book.t["tint_accent"]}],
-        "bars": lambda: [{"type": "data_bar", "bar_solid": True, "bar_color": book.t["accent2"]}],
+        "bars": lambda: [{"type": "data_bar", "bar_solid": True,
+                           "bar_color": mix(book.t["accent2"], "#FFFFFF", 0.5)}],  # pale, as the number sits on it
         "updown": lambda: [cell(">", 0, font_color="positive"), cell("<", 0, font_color="negative")],
         "above": lambda: [cell(">", float(n), bg_color="tint_positive")],
         "below": lambda: [{"type": "blanks", "stop_if_true": True}, cell("<", float(n), bg_color="tint_negative")],

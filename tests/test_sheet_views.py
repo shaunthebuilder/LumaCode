@@ -231,3 +231,20 @@ def test_top_table_follows_the_data(tmp_path):
     at = next(a for (s, a), c in xlsx_calc.cells(tmp_path / "s.xlsx").items() if s == "List" and c["value"] == 1)
     sheet_edit.edit("s.xlsx", [{"op": "set", "sheet": "List", "cell": at, "value": 50}], root=tmp_path)
     assert top() == ["d", 50, "b", 9, "c", 9]
+
+
+@needs_soffice
+def test_bare_numbers_in_key_figures_read_well(tmp_path):
+    spec = copy.deepcopy(SPEC)
+    spec["sheets"][0]["kpis"] = [
+        {"label": "Revenue", "formula": "=SUM(Order list[Revenue])", "note": "=1/8"},
+        {"label": "Average", "formula": "=2.25", "note": "=COUNTA(Order list[Order])"}]
+    got = make(tmp_path, spec)
+    assert got["figures"]["Revenue"] == f"{sum(map(revenue, ORDERS)):,.0f}" and got["figures"]["Average"] in ("2.2", "2.3")
+    with zipfile.ZipFile(got["path"]) as z:
+        styles, page = z.read("xl/styles.xml").decode(), z.read("xl/worksheets/sheet1.xml").decode()
+    xfs = re.findall(r"<xf [^>]*", styles.split("<cellXfs")[1])
+    ids = [int(re.search(r'numFmtId="(\d+)"', xfs[int(re.search(rf'<c r="{a1}" s="(\d+)"', page)[1])])[1])
+           for a1 in ("B6",)]
+    code = re.search(rf'numFmtId="{ids[0]}" formatCode="([^"]+)"', styles)
+    assert "%" in (code[1] if code else "%" if ids[0] in (9, 10) else "")

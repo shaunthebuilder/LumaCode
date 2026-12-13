@@ -78,7 +78,7 @@ For a new workbook you write a JSON spec and `sheet_build` turns it into an Exce
 
 More than about 30 rows: don't type them. Give `"csv": "orders.csv"` instead of `rows`. Each input column reads the CSV header with its own name, or the one in `"source"`, as in `{"name": "Revenue", "source": "rev_usd", "format": "money"}`; other CSV columns are left out. Dates in the CSV must look like 2026-03-31, so convert them first with a short script that writes a clean CSV.
 
-- **Formats**: text, int, number, money, percent (0.35 shows as 35.0%), date. `total`: sum, avg, count, min, max. `rule` colors a column: bars, scale, updown, above:100, below:0.
+- **Formats**: text, int, number, money (right for amounts even with no `currency`), percent (0.35 shows as 35.0%), date. `total`: sum, avg, count, min, max. `rule` colors a column: bars, scale, updown, above:100, below:0.
 - **Formulas**: in a table, `[@Column]` is this row (`[@[Two words]]` also works). On a dashboard, `Sheet[Column]` is a whole column, using the sheet's name: `=SUMIFS(Order list[Revenue],Order list[Region],"North")`. Use functions every Excel has: SUM, SUMIFS, COUNTIFS, AVERAGEIFS, IF, IFERROR, ROUND, INDEX, MATCH, TEXT, TODAY.
 - **Dashboard**: 1 to 6 `kpis` (3 to 5 is best), up to 6 charts (2 to 4 is best), up to 2 ranked tables, up to 4 notes. `good` colors a figure's note green or red.
 - **Charts**: type column, bar, line, area, stacked, donut. `by` is a typed column, not a formula; a date column groups by month by itself. `values` is 1 to 4 number columns or `"count"`. `agg` sum, avg or count; `sort` desc or asc; `top` 3 to 12 keeps the largest and gathers the rest.

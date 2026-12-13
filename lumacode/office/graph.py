@@ -395,7 +395,7 @@ def chart(cv, spec, x, y, w, h):
     if ticks:
         lo, hi = ticks[0], ticks[-1]
     marks = [_num(t, unit) for t in ticks]
-    mw = max((text_width(t, 12) + 0.04 for t in marks), default=0)
+    mw = max((text_width(t, 12) + 0.1 for t in marks), default=0)
 
     if flat:
         lw = max(0.1 * w, min(0.32 * w, max(text_width(c, hi_pt) for c in cats) + 0.06))

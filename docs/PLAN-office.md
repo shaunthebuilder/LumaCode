@@ -1,6 +1,6 @@
 # Plan: visual decks, documents and workbooks
 
-Status: packages 1 to 7 are built and tested. The figure table below is the spec they were built from; the guides in
+Status: done, shipped in 0.6. Tested with plain prompts to Qwen4 and opened in PowerPoint, Word and Excel. The figure table below is the spec they were built from; the guides in
 `lumacode/builtin_skills/` are the current reference.
 
 One theme, one set of figures, three file types. Figures come from the owner's visual-assets design system, rebuilt so

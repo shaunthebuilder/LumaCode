@@ -407,12 +407,18 @@ def _dashboard(book, ws, s: dict) -> None:
         ws.set_portrait()
 
 
+def _tidy(kind: str, vals: list) -> str:
+    """The format to show numbers in: no decimals once they reach the thousands."""
+    return "int" if kind == "number" and any(isinstance(v, (int, float)) and abs(v) >= 1000 for v in vals) else kind
+
+
 def _kpis(book, ws, kpis: list, row: int) -> None:
     gap = 2 if len(kpis) == 5 else 1  # five equal cards only fill the width with wider gaps
     w = (LAST - gap * (len(kpis) - 1)) // len(kpis)
     cur = book.spec.get("currency", "")
-    shown = [_shown(book.value(ws, row + 1, 1 + i * (w + gap)), k.get("format", "number"), cur)
-             for i, k in enumerate(kpis)]
+    vals = [book.value(ws, row + 1, 1 + i * (w + gap)) for i in range(len(kpis))]
+    kinds = [_tidy(k.get("format", "number"), [v]) for k, v in zip(kpis, vals)]
+    shown = [_shown(v, kind, cur) for v, kind in zip(vals, kinds)]
     book.figures.update(zip((k["label"] for k in kpis), shown))
     size = max(12, min(22, int((w * COL_PX - 16) / (0.75 * max(1, *map(len, shown))))))
     lines = 1
@@ -423,12 +429,16 @@ def _kpis(book, ws, kpis: list, row: int) -> None:
         _put(ws, row, a, b, k["label"], book.fmt(font_size=10, font_color="muted", top=2, top_color="accent",
                                                  text_wrap=True, **card))
         fmt = book.fmt(font_name=book.t["fonts"]["num"], font_size=size, bold=True, font_color="accent", shrink=True,
-                       num_format=book.num(k.get("format", "number")), **card)
+                       num_format=book.num(kinds[i]), **card)
         _put(ws, row + 1, a, b, None, fmt)
         where = f"sheet '{ws.get_name()}', kpi '{k['label']}'"
         book.formula(ws, row + 1, a, _formula(k["formula"], book.spec, where), fmt)
         note, fmt = k.get("note") or "", book.fmt(font_size=10, font_color=tone, text_wrap=True, valign="top", **card)
         live = note.startswith("=")
+        was = book.value(ws, row + 2, a, "") if live else ""
+        if isinstance(was, (int, float)):  # a bare number: a share reads as a percentage, the rest without a tail
+            kind = "percent" if 0 < abs(was) < 1 else "int" if float(was).is_integer() or abs(was) >= 1000 else "number"
+            fmt = book.fmt(font_size=10, font_color=tone, text_wrap=True, valign="top", num_format=book.num(kind), **card)
         _put(ws, row + 2, a, b, None if live else note or None, fmt)
         if live:
             book.formula(ws, row + 2, a, _formula(note, book.spec, where), fmt)
@@ -456,10 +466,11 @@ def _chart(book, c: dict, width: int):
     figures, head = _block(book, c)
     t, names, n, kind = book.t, _series(c), len(figures), c["type"]
     labels = len(names) == 1 and n <= 12
-    cur, kinds = book.spec.get("currency", ""), [_kind(book, c, name) for name in names]
+    kinds = [_tidy(_kind(book, c, name), [row[i] for _, row in figures]) for i, name in enumerate(names)]
+    cur = book.spec.get("currency", "")
     said = [f"{_label(v)} " + " / ".join(_shown(x, k, cur) for x, k in zip(row, kinds)) for v, row in figures]
     book.figures[c["title"]] = ", ".join(said[:12]) + (f" and {n - 12} more" if n > 12 else "")
-    num = book.num(_kind(book, c, names[0]))
+    num = book.num(kinds[0])
     font = lambda role, size=9, **kw: {"name": t["fonts"]["body"], "size": size, "color": t[role],  # noqa: E731
                                         **kw}
     chart = book.wb.add_chart(CHARTS[kind])

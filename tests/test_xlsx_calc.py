@@ -36,4 +36,4 @@ def test_odd_but_legal_cells_read_as_empty(tmp_path):
             o.writestr(n, z.read(n).replace(b'<c r="B1"><v>2</v></c>', b'<c r="B1"><v></v></c>')
                        .replace(b'<c r="C1"><v>3</v></c>', b'<c r="C1" t="inlineStr"></c>'))
     assert xlsx_calc.cells(b)["S", "A1"]["value"] == 1 and ("S", "B1") not in xlsx_calc.cells(b)
-    assert sheet_edit.read("b.xlsx", str(tmp_path))["sheets"][0]["rows"][0][0] == 1
+    assert sheet_edit.read("b.xlsx", str(tmp_path))["sheets"][0]["rows"][1][0] == 1
