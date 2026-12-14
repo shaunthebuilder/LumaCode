@@ -630,6 +630,8 @@ async def finish(sess, status: str, why: str) -> None:
     await sess.emit("run_end", {"status": status, "why": why, "minutes": mins, "passes": run["pass"], "restored": back,
                                 "checks": public(run)["checks"], "improved": run["improved"][-12:],
                                 "open": [c["text"] for c in run["checks"] if c.get("met") is False]})
+    if show := getattr(sess, "show_files", None):
+        await show(run["started"])
     await tell(sess)
 
 

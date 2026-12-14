@@ -437,7 +437,7 @@ body { overflow: hidden; }
 /* One row, always: send stays at the bottom right and the model's name gives way first. */
 .cbar { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .cbar > *, .home-tray > * { flex: none; }
-:is(.cbar, .home-tray, .row, .dr-top, .dr-foot) > .spacer { flex: 1; }
+:is(.cbar, .home-tray, .row, .dr-top, .dr-foot, .fc-row) > .spacer { flex: 1; }
 .skill-menu { left: 0; right: 0; max-width: none; }
 .cbar :is(.h-model, .c-model), .cbar > :is(.h-model, .c-model) { flex: 0 1 auto; min-width: 0; margin-right: 4px; }
 .home-tray .h-folder { flex: 0 1 auto; }
@@ -550,6 +550,14 @@ button.chip:hover { border-color: var(--muted); }
 @media (min-width: 701px) { .only-narrow { display: none; } }
 @container home (max-width: 600px) { .tray-hint, .c-hint { display: none; } .greeting { font-size: 27px; } }
 @container home (max-width: 460px) { .lt-word { display: none; } .greeting { font-size: 24px; } }
+
+/* ---- files a turn made ---- */
+.files-card { border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.fc-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 8px 4px 14px; font-size: 14px; }
+.fc-row + .fc-row { border-top: 1px solid var(--line); }
+.fc-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.fc-row > .muted { flex: none; font-size: 13px; }
+.fc-row > .btn { flex: none; }
 
 /* ---- drafts: finished text as a card, and copying ---- */
 .draft-card { padding: 0; overflow: hidden; }

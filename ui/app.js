@@ -133,7 +133,7 @@ function sessionRow(s) {
   return wrap;
 }
 
-// Deleting waits a few seconds so Undo can cancel it; the daemon then moves the session to sessions-trash.
+// Deleting waits a few seconds so Undo can cancel it; the daemon then erases the chat's own files for good.
 const pendingDel = new Map();  // session id -> timer
 function sendDelete(id) {
   pendingDel.delete(id);
@@ -152,7 +152,7 @@ function deleteSession(s) {
   state.sessions = state.sessions.filter((x) => x.id !== s.id);
   if (state.current?.id === s.id) goHome();
   else renderSidebar();
-  toast(`Deleted “${short(displayTitle(s), 40)}”`, "", { label: "Undo", run: () => undoDelete([s.id]) }, 6000);
+  toast(`Deleted “${short(displayTitle(s), 40)}”${s.chat ? " and every file it made" : ""}`, "", { label: "Undo", run: () => undoDelete([s.id]) }, 6000);
 }
 const projectSessions = (p) => state.sessions.filter((s) => !s.chat && s.dir === p.dir);
 function deleteProject(p, name) {
@@ -1020,8 +1020,12 @@ function renderMarkdown(target, text) {
     if (/^[~\w.\/ -]+\.[A-Za-z0-9]{1,5}$/.test(t)) (cands.get(t) || cands.set(t, []).get(t)).push(c);
   });
   // Plain-text paths (models often write them unformatted): wrap each in a span, then check it like the rest.
-  // min: a path with spaces in it is only caught when it is in code, bold or a link.
-  const PATH_RX = /(?:~|\/)[^\s<>"'`*()]+\.[A-Za-z0-9]{1,5}\b|\b[\w.-]+(?:\/[\w.-]+)+\.[A-Za-z0-9]{1,5}\b/g;
+  // A path under this chat's own folder may have spaces in it ("Application Support"); a bare name needs a known ending.
+  // min: any other path with spaces is only caught when it is in code, bold or a link.
+  const root = (state.current?.dir || "").replace(/\/+$/, ""), esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const roots = root ? [...new Set([root, tildify(root)])].map((r) => esc(r) + "\\/[^\\n<>\"`*]*?\\.[A-Za-z][A-Za-z0-9]{0,4}\\b") : [];
+  const PATH_RX = new RegExp([...roots, "(?:~|\\/)[^\\s<>\"'`*()]+\\.[A-Za-z0-9]{1,5}\\b", "\\b[\\w.-]+(?:\\/[\\w.-]+)+\\.[A-Za-z0-9]{1,5}\\b",
+    "(?<![\\w./-])[\\w][\\w.-]*\\.(?:html?|pdf|docx|pptx|xlsx|csv|md|txt|png|jpe?g|svg|zip|json|py|js|css|swift)\\b(?![\\w/-])"].join("|"), "g");
   const walk = document.createTreeWalker(target, NodeFilter.SHOW_TEXT, {
     acceptNode: (n) => (n.parentElement.closest("a, code, pre, strong, em") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
   const texts = []; while (walk.nextNode()) texts.push(walk.currentNode);
@@ -1040,11 +1044,15 @@ function renderMarkdown(target, text) {
     tn.replaceWith(frag);
   }
   if (!cands.size || !state.current) return;
-  api("POST", `/sessions/${state.current.id}/exists`, { paths: [...cands.keys()] }).then((r) => {
+  api("POST", `/sessions/${state.current.id}/exists`, { paths: [...cands.keys()].slice(0, 200) }).then((r) => {
     const found = r?.found || {};
     for (const [p, nodes] of cands) for (const n of nodes) {
       const abs = found[p];
-      if (abs) markFileLink(n, abs);
+      if (abs) {
+        // In a chat without a folder the path is LumaCode's own and says nothing: the name is enough.
+        if (state.current?.chat && n.tagName !== "A" && n.textContent.trim() === abs) n.textContent = pvRel(abs);
+        markFileLink(n, abs);
+      }
       else if (n.tagName === "A") { n.removeAttribute("href"); n.removeAttribute("target"); n.title = "not found in this project"; }
     }
   }).catch(() => {});
@@ -1434,6 +1442,7 @@ function onEvent(ev) {
       break;
     }
     case "artifact": onArtifact(ev); break;
+    case "files": closeBlocks(); settleSteps(); append(filesCard(ev)); break;
     case "browser": browserStep(ev); break;
     case "draft": draftCard(ev); break;
     case "email": draftCard(draftFromEmail(ev)); break;  // chats from before drafts
@@ -1455,10 +1464,12 @@ function pvUrl(path, ts) {
   return state.current.preview_base + rel.split("/").map(encodeURIComponent).join("/") + "?v=" + encodeURIComponent(ts || "");
 }
 function setPreviewOpen(on, remember = true) {
+  const t = transcript(), stick = t.scrollHeight - t.scrollTop - t.clientHeight < 80;  // the pane makes the text longer
   $("preview").hidden = !on;
   $("app").classList.toggle("pv-on", on);
   $("preview-toggle").setAttribute("aria-expanded", String(on));
   if (remember) localStorage.setItem("luma-preview", on ? "open" : "closed");
+  if (stick) t.scrollTop = t.scrollHeight;
 }
 function pvReset() {
   pv.items = []; pv.sel = null;
@@ -1483,6 +1494,26 @@ function onArtifact(ev) {
   if (first && state.live) setPreviewOpen(true);  // first artifact of the session arrived live
   else if (first && localStorage.getItem("luma-preview") === "open") setPreviewOpen(true, false);
   pvSelect(ev.path);
+}
+// What the turn made, as links: a click previews, a right-click has the rest.
+const FILE_WORD = { html: "Web page", htm: "Web page", pdf: "PDF", pptx: "PowerPoint", docx: "Word", xlsx: "Excel", csv: "Table", md: "Notes", txt: "Text", app: "Mac app", zip: "Zip file", dmg: "Disk image", png: "Picture", jpg: "Picture", jpeg: "Picture", gif: "Picture", webp: "Picture", svg: "Picture" };
+function filesCard(ev) {
+  const c = el("div", "msg files-card"); c.setAttribute("role", "group"); c.setAttribute("aria-label", "Files");
+  for (const path of ev.files || []) {
+    const row = el("div", "fc-row"), a = el("span", "fc-name", pvRel(path)), ext = (path.split(".").pop() || "").toLowerCase();
+    markFileLink(a, path);
+    const open = el("button", "btn quiet", "Open"), show = el("button", "btn quiet", "Show in Finder");
+    for (const [b, reveal] of [[open, false], [show, true]]) { b.type = "button"; b.setAttribute("aria-label", `${b.textContent}: ${pvRel(path)}`); b.addEventListener("click", () => openPath(path, reveal)); }
+    row.append(a, el("span", "muted", FILE_WORD[ext] || ext.toUpperCase()), el("span", "spacer"), open, show);
+    c.append(row);
+  }
+  // The preview holds the check's screenshots while it works; once done it should hold the thing itself.
+  const first = (ev.files || [])[0], kind = first && pvKind(first);
+  if (pv.sel?.includes("/.luma/") && ["html", "pdf", "png", "md"].includes(kind)) {
+    pv.items = [{ path: first, kind, ts: ev.ts }, ...pv.items.filter((x) => x.path !== first)];
+    pvSelect(first);
+  }
+  return c;
 }
 // The picture of the page that a browser step or an approval carries; a click opens it full size.
 function pageShot(ev) {
@@ -1595,7 +1626,7 @@ function pvKind(path) {
 }
 async function pvOpenFile(path) {
   const abs = await pvResolve(path);
-  if (!abs) { toast("Not in this project", "error"); return; }
+  if (!abs) { toast("That file isn't there any more", "error"); return; }
   const kind = pvKind(abs);
   const item = { path: abs, kind: kind === "render" ? (/\.(pptx?|odp)$/i.test(abs) ? "pptx" : /\.(xls[xm]?|ods)$/i.test(abs) ? "xlsx" : "docx") : kind, ts: String(Date.now()) };
   if (kind === "render") item.pending = true;
@@ -1637,7 +1668,7 @@ async function fmOpen(opener, x, y) {
   menu.setAttribute("aria-label", "File actions");
   fmState = { menu, opener };
   let abs = raw.startsWith("/") ? raw : null;
-  const need = async () => abs || (abs = await pvResolve(raw)) || (toast("Not in this project", "error"), null);
+  const need = async () => abs || (abs = await pvResolve(raw)) || (toast("That file isn't there any more", "error"), null);
   const item = (label, fn, cls = "") => {
     const b = el("button", "fm-item " + cls, label); b.type = "button"; b.setAttribute("role", "menuitem"); b.tabIndex = -1;
     b.addEventListener("click", async () => { fmClose(); const p = await need(); if (p) fn(p); });

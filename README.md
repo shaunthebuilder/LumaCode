@@ -104,7 +104,9 @@ The draft appears as a card. **Copy** puts formatted text on the clipboard for y
 
 ## Projects and chats
 
-Chats without a folder sit under Chats in the sidebar. Anything they make stays inside LumaCode's own data and goes when you delete the chat. Right-click a project, or press its `…` button, to start a task there, show the folder in Finder or delete the project. Deleting removes its chats from LumaCode, with a few seconds to undo. The folder and everything in it stay where they are.
+Chats without a folder sit under Chats in the sidebar. Anything they make stays inside LumaCode's own data. Deleting the chat erases all of it, so move a file you want to keep first. Right-click a project, or press its `…` button, to start a task there, show the folder in Finder or delete the project. Deleting erases its chats from LumaCode for good, with a few seconds to undo. The folder and everything in it stay where they are.
+
+Files a chat made or changed are listed under the reply. Click one to preview it; right-click to open it in an app or show it in Finder. File names in the reply are links too.
 
 ## Decks, documents and workbooks
 

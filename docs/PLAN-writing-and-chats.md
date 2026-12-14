@@ -36,5 +36,5 @@ A turn that changes something people look at, and ends without looking at it, ge
 
 ## 5. Sidebar
 Chats first, then projects. The + on a project shows again on hover (the rule was lost in ee213e7). Right-click, or the ... button, on
-a project opens a menu: New task here, Show in Finder, Delete project. Deleting moves its chats to `sessions-trash` after an Undo
+a project opens a menu: New task here, Show in Finder, Delete project. Deleting erases its chats after an Undo
 window; the folder on disk is never touched.

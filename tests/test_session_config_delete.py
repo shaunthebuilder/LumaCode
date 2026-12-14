@@ -1,4 +1,4 @@
-"""Per-session model/effort settings and session delete (moves the folder to sessions-trash)."""
+"""Per-session model/effort settings and session delete (erases the chat's own files for good)."""
 import asyncio
 from pathlib import Path
 
@@ -34,7 +34,7 @@ def test_config_and_delete(tmp_path, monkeypatch):
             d.sessions[s["id"]].busy = False
             assert (await c.delete(f"/sessions/{s['id']}", headers=H)).status == 200
             assert s["id"] not in d.sessions and not (tmp_path / "sessions" / s["id"]).exists()
-            assert [p.name.split("-1")[0] for p in (tmp_path / "sessions-trash").iterdir()] and proj.exists()
+            assert proj.exists() and not [p for p in tmp_path.rglob("*") if s["id"] in p.name], "a deleted chat left files behind"
         finally:
             await c.close()
     asyncio.run(go())
@@ -52,9 +52,15 @@ def test_a_chat_without_a_folder_takes_its_own_along(tmp_path, monkeypatch):
             s = await r.json()
             work = Path(s["dir"])
             assert r.status == 201 and s["chat"] is True and "kind" not in s
+            (work / ".luma" / "render").mkdir(parents=True, exist_ok=True)
+            (work / "page.html").write_text("x"), (work / ".luma" / "render" / "app.png").write_bytes(b"x")
+            left = tmp_path / "sessions-deleting" / "old"  # a delete that a restart cut short
+            left.mkdir(parents=True), d.load()
+            assert not left.exists()
             assert work.is_dir() and work == (tmp_path / "sessions" / s["id"] / "work").resolve()
             assert (await c.delete(f"/sessions/{s['id']}", headers=H)).status == 200
             assert not work.exists() and s["id"] not in d.sessions
+            assert not [p for p in tmp_path.rglob("*") if p.name in ("page.html", "app.png") or s["id"] in p.name]
         finally:
             await c.close()
     asyncio.run(go())

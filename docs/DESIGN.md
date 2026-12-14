@@ -138,7 +138,8 @@ Two switches on a message, not a separate workflow. **Goal** is a finish line: w
 ## 6. The app (native shell around a web UI)
 
 **The web UI** is served by the daemon: plain HTML and JavaScript with three vendored libraries (marked, highlight.js, DOMPurify) and no build step.
-- A sidebar of chats without a folder, then projects with their sessions and live status. A project has a `+` on hover and a right-click menu. Deleting one moves its chats to `sessions-trash` after 8 seconds to undo, and never touches the folder.
+- A sidebar of chats without a folder, then projects with their sessions and live status. A project has a `+` on hover and a right-click menu. Deleting one erases its chats after 8 seconds to undo, and never touches the folder. A chat without a folder takes every file it made with it.
+- A list of the files a turn made or changed, under its reply (`outputs.to_open`). The daemon works it out from the disk, so a link never depends on how the model wrote the path.
 - A transcript with streamed thinking, collapsible tool cards, inline approvals and a pinned task list from Qwen Code's plan updates.
 - A preview pane: HTML live, decks and docs as rendered pages that refresh after every build, images, and a diff view.
 - An approvals inbox for parked actions.

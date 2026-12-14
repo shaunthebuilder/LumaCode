@@ -519,7 +519,18 @@ class Session:
                                     latest=self.meta.get("latest", ""))
         except OSError as e:
             log.info("state: could not write: %s", e)
+        if not pursue.live(self):  # a goal or loop links its files once, at the end
+            await self.show_files(wall0)
         await self.emit("turn_end", {"stopReason": stop, "seconds": secs})
+
+    async def show_files(self, since: float) -> None:
+        """Links under the reply to what was made or changed, whether or not the model says where it is."""
+        try:
+            files = await asyncio.to_thread(outputs.to_open, self.meta["dir"], since, self.reply)
+        except OSError as e:
+            return log.info("files: %s", e)
+        if files:
+            await self.emit("files", {"files": files})
 
     async def _follow_up(self, text: str, stop):
         """Keep a turn going when it ended on a refused tool call (Qwen Code ends the turn on any refusal), and remind
@@ -563,6 +574,11 @@ class Session:
         if self.acp_sid:
             await self.emit("acp_ended", {"acp_session": self.acp_sid, "reason": reason})
         self.acp, self.acp_sid = None, None
+
+
+def going() -> Path:
+    """Where a deleted chat's folder sits for the moment it takes to erase it."""
+    return SESSIONS.parent / "sessions-deleting"
 
 
 def not_looked_at(s) -> dict[str, str]:
@@ -909,6 +925,7 @@ class Daemon:
 
     def load(self) -> None:
         SESSIONS.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(going(), ignore_errors=True)  # a delete that a restart cut short
         for mp in sorted(SESSIONS.glob("*/meta.json")):
             meta = json.loads(mp.read_text())
             s = Session(self, meta)
@@ -1154,16 +1171,18 @@ class Daemon:
 
         @r.delete("/sessions/{sid}")
         async def delete_s(req):
-            # Moves the session's folder to sessions-trash rather than erasing it; the project folder is untouched.
+            # Erases the chat's folder: history, pictures and, for a chat without a folder, every file it made.
+            # A project folder is never touched. The interface waits out an Undo before it calls this.
             s = sess(req)
             if s.busy:
                 return web.json_response({"error": "stop the session before deleting it"}, status=409)
             await s.end_acp("deleted by user")
             self.sessions.pop(s.id, None)
-            trash = SESSIONS.parent / "sessions-trash"
-            trash.mkdir(parents=True, exist_ok=True)
             if s.dir.exists():
-                shutil.move(str(s.dir), str(trash / f"{s.id}-{int(time.time())}"))
+                gone = going()
+                gone.mkdir(parents=True, exist_ok=True)
+                s.dir.rename(gone / s.id)
+                await asyncio.to_thread(shutil.rmtree, gone / s.id, ignore_errors=True)
             return web.json_response({"deleted": s.id})
 
         @r.get("/sessions/{sid}")
@@ -1202,7 +1221,7 @@ class Daemon:
                     continue
                 rel = urllib.parse.unquote(x[7:]) if x.startswith("file://") else x
                 p = s.project_path(os.path.expanduser(rel) if rel.startswith("~/") else rel)
-                if p is not None and p.is_file():
+                if p is not None and (p.is_file() or p.suffix == ".app"):
                     found[x] = str(p)
             return web.json_response({"found": found})
 

@@ -1,5 +1,7 @@
 """Requested output files, and the one reminder when a turn ends without writing them."""
 import asyncio
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 from lumacode import outputs
@@ -67,3 +69,23 @@ def test_reviewer_refusal_note_carries_the_reason(tmp_path):
     assert asyncio.run(Session._follow_up(s, "Which version of Splash is installed?", "end_turn")) == "end_turn"
     assert len(prompts) == 1 and "no such machine was mentioned" in prompts[0]
     assert events == []  # the refusal already has its own line in the transcript
+
+
+def test_the_files_a_turn_links_under_its_reply(tmp_path):
+    def put(name, age=0):
+        p = tmp_path / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x")
+        os.utime(p, (1000 - age, 1000 - age))
+        return str(p.resolve())
+    names = lambda since=900, reply="": [Path(p).name for p in outputs.to_open(tmp_path, since, reply)]
+    assert names() == []
+    put("tool.py"), put("before.pdf", age=500)
+    assert names() == ["tool.py"], "a script is the result when nothing else is"
+    put("notes.md"), put("chart.png")
+    assert sorted(names()) == ["chart.png", "notes.md"]
+    put("my page.html"), put(".luma/render/app.png"), put("attachments/in.docx")
+    assert names() == ["my page.html"], "pictures and notes are parts of the page; checks and attachments aren't results"
+    assert names(reply="Made `my page.html` from notes.md.") == ["my page.html", "notes.md"]
+    put("build/Clock.app/Contents/MacOS/Clock"), put("Timer.app/Contents/MacOS/Timer"), put("Timer.app/Contents/Resources/help.html")
+    assert set(names()) == {"Clock.app", "Timer.app", "my page.html"}
