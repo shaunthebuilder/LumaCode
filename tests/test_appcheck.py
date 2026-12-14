@@ -38,9 +38,9 @@ def test_action_flow(tmp_path):
     assert r["steps"][4]["result"] == "''"
 
 
-def test_swift_not_supported(tmp_path):
+def test_mac_app_is_not_a_page(tmp_path):
     (tmp_path / "Package.swift").write_text("")
-    with pytest.raises(ValueError, match="not supported yet"):
+    with pytest.raises(ValueError, match="Mac app, not a page"):
         appcheck.check("Package.swift", tmp_path)
 
 

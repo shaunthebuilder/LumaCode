@@ -1,5 +1,6 @@
 """Per-session model/effort settings and session delete (moves the folder to sessions-trash)."""
 import asyncio
+from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -19,7 +20,7 @@ def test_config_and_delete(tmp_path, monkeypatch):
         c = TestClient(TestServer(d.app()))
         await c.start_server()
         try:
-            r = await c.post("/sessions", json={"dir": str(proj), "kind": "build", "title": "t", "effort": "low"}, headers=H)
+            r = await c.post("/sessions", json={"dir": str(proj), "title": "t", "effort": "low"}, headers=H)
             s = await r.json()
             assert r.status == 201 and s["effort"] == "low" and s["model"] == ""
             r = await c.post(f"/sessions/{s['id']}/config", json={"effort": "xhigh", "model": "qwen4-35b-a3b"}, headers=H)
@@ -34,6 +35,26 @@ def test_config_and_delete(tmp_path, monkeypatch):
             assert (await c.delete(f"/sessions/{s['id']}", headers=H)).status == 200
             assert s["id"] not in d.sessions and not (tmp_path / "sessions" / s["id"]).exists()
             assert [p.name.split("-1")[0] for p in (tmp_path / "sessions-trash").iterdir()] and proj.exists()
+        finally:
+            await c.close()
+    asyncio.run(go())
+
+
+def test_a_chat_without_a_folder_takes_its_own_along(tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "SESSIONS", tmp_path / "sessions")
+
+    async def go():
+        d = dm.Daemon(token=TOKEN)
+        c = TestClient(TestServer(d.app()))
+        await c.start_server()
+        try:
+            r = await c.post("/sessions", json={"title": "t", "kind": "write"}, headers=H)  # an old client's kind is ignored
+            s = await r.json()
+            work = Path(s["dir"])
+            assert r.status == 201 and s["chat"] is True and "kind" not in s
+            assert work.is_dir() and work == (tmp_path / "sessions" / s["id"] / "work").resolve()
+            assert (await c.delete(f"/sessions/{s['id']}", headers=H)).status == 200
+            assert not work.exists() and s["id"] not in d.sessions
         finally:
             await c.close()
     asyncio.run(go())

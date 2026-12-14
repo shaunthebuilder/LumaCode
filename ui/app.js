@@ -58,6 +58,7 @@ function midTrunc(s, n = 48) {
 function relPath(p) {
   const d = state.current?.dir;
   p = String(p || "");
+  if (state.current?.chat && p.replace(/\/+$/, "") === d) return "this chat";
   if (d && p.startsWith(d.replace(/\/+$/, "") + "/")) p = p.slice(d.replace(/\/+$/, "").length + 1);
   return midTrunc(tildify(p));
 }
@@ -101,19 +102,6 @@ function sessionStatus(s) {
 }
 const STATUS_LABEL = { running: "Running", approval: "Needs approval", idle: "Idle", error: "Error", ended: "Ended" };
 
-const KIND_ICON = {
-  write: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 13l1-3 7-7 2 2-7 7-3 1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
-  build: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M5.5 4L2 8l3.5 4M10.5 4L14 8l-3.5 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  research: '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.2 10.2L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
-};
-const KIND_LABEL = { write: "Write: documents, decks, emails", build: "Build: apps and code", research: "Research: reading and briefs" };
-function kindIcon(kind) {
-  const k = el("span", "kind-ic " + (kind || "none"));
-  k.innerHTML = KIND_ICON[kind] || "";
-  k.title = KIND_LABEL[kind] || "Kind not set yet";
-  k.setAttribute("role", "img"); k.setAttribute("aria-label", k.title);
-  return k;
-}
 const rel = (iso) => {
   const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
   return isNaN(s) ? "" : s < 60 ? "now" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
@@ -123,7 +111,7 @@ const byNewest = (a, b) => (b.created || "").localeCompare(a.created || "");
 function sessionRow(s) {
   const b = el("button", "session-row");
   b.type = "button";
-  b.title = `${displayTitle(s)}\n${KIND_INFO[s.kind || ""]?.[0] || ""} · ${tildify(s.dir)}`;
+  b.title = s.chat ? displayTitle(s) : `${displayTitle(s)}\n${tildify(s.dir)}`;
   if (state.current && state.current.id === s.id) b.setAttribute("aria-current", "true");
   const st = sessionStatus(s);
   b.append(el("span", "t", displayTitle(s)));
@@ -141,8 +129,7 @@ function sessionRow(s) {
   del.setAttribute("aria-label", `Delete ${displayTitle(s)}`); del.title = "Delete";
   del.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   del.addEventListener("click", (e) => { e.stopPropagation(); deleteSession(s); });
-  const kind = kindIcon(s.kind); kind.classList.add("row-kind"); kind.setAttribute("aria-hidden", "true");
-  wrap.append(b, del, kind);
+  wrap.append(b, del);
   return wrap;
 }
 
@@ -152,14 +139,31 @@ function sendDelete(id) {
   pendingDel.delete(id);
   return api("DELETE", `/sessions/${encodeURIComponent(id)}`);
 }
+function deleteLater(id, ms) {
+  pendingDel.set(id, setTimeout(() => sendDelete(id).catch((e) => { toast(`Could not delete: ${e.message || e}`, "error"); refresh(); }), ms));
+}
+function undoDelete(ids) {
+  for (const id of ids) { clearTimeout(pendingDel.get(id)); pendingDel.delete(id); }
+  refresh();
+}
 function deleteSession(s) {
   if (sessionStatus(s) === "running") { toast("Stop this task before deleting it", "error"); return; }
-  const timer = setTimeout(() => sendDelete(s.id).catch((e) => { toast(`Could not delete: ${e.message || e}`, "error"); refresh(); }), 6000);
-  pendingDel.set(s.id, timer);
+  deleteLater(s.id, 6000);
   state.sessions = state.sessions.filter((x) => x.id !== s.id);
   if (state.current?.id === s.id) goHome();
   else renderSidebar();
-  toast(`Deleted “${short(displayTitle(s), 40)}”`, "", { label: "Undo", run: () => { clearTimeout(pendingDel.get(s.id)); pendingDel.delete(s.id); refresh(); } }, 6000);
+  toast(`Deleted “${short(displayTitle(s), 40)}”`, "", { label: "Undo", run: () => undoDelete([s.id]) }, 6000);
+}
+const projectSessions = (p) => state.sessions.filter((s) => !s.chat && s.dir === p.dir);
+function deleteProject(p, name) {
+  const all = projectSessions(p), ids = all.map((s) => s.id);
+  if (all.some((s) => s.status === "busy" || sessionStatus(s) === "approval" || runLive(s.run))) { toast(`Stop the task running in ${name} first`, "error"); return; }
+  const n = all.filter((s) => !isOldStep(s)).length;  // the hidden old loop steps go too, but nobody saw them
+  for (const id of ids) deleteLater(id, 8000);
+  state.sessions = state.sessions.filter((s) => !ids.includes(s.id));
+  if (ids.includes(state.current?.id)) goHome();
+  else { renderSidebar(); $("new-btn").focus(); }
+  toast(`Deleted "${name}" and its ${n === 1 ? "chat" : `${n} chats`}. The folder is still on your disk.`, "", { label: "Undo", run: () => undoDelete(ids) }, 8000);
 }
 window.addEventListener("pagehide", () => {
   for (const [id, timer] of pendingDel) {
@@ -191,34 +195,45 @@ function renderSidebar() {
     const p = projects.get(dir); if ((t || "") > p.last) p.last = t || "";
     return p;
   };
-  for (const s of state.sessions) { if (!isOldStep(s)) touch(s.dir, s.created).sessions.push(s); }
-  if (!projects.size) {
-    list.append(el("p", "side-empty", "No projects yet. Describe a task on the home screen to start one."));
-    return;
-  }
+  for (const s of state.sessions) { if (!s.chat && !isOldStep(s)) touch(s.dir, s.created).sessions.push(s); }
   const all = [...projects.values()].sort((a, b) => b.last.localeCompare(a.last));
   const names = projectNames(all.map((p) => p.dir));
   const monthAgo = new Date(Date.now() - 30 * 86400e3).toISOString();
   const isTest = (p) => isTestDir(p.dir, p.sessions);
   const recent = all.filter((p) => !isTest(p) && (p.last >= monthAgo || p.sessions.some((s) => sessionStatus(s) === "running")));
   const older = all.filter((p) => !isTest(p) && !recent.includes(p));
+  const chats = { dir: "chats", chat: true, sessions: state.sessions.filter((s) => s.chat && !isTestDir("", [s])) };
   const group = (p) => {
+    const name = p.chat ? "Chats" : names.get(p.dir);
     const g = el("section", "project");
     const closed = !!sideState.closed[p.dir];
     const head = el("div", "project-head");
     const tog = el("button", "project-toggle"); tog.type = "button";
-    tog.setAttribute("aria-expanded", String(!closed)); tog.title = tildify(p.dir);
+    tog.setAttribute("aria-expanded", String(!closed)); if (!p.chat) tog.title = tildify(p.dir);
     tog.innerHTML = '<svg class="chev" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M4.5 3l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
-    tog.append(el("span", "pn", names.get(p.dir)));
+    tog.append(el("span", "pn", name));
     tog.addEventListener("click", () => { sideState.closed[p.dir] = !closed || undefined; saveSide(); renderSidebar(); });
     const add = el("button", "project-add"); add.type = "button";
-    add.setAttribute("aria-label", `New task in ${names.get(p.dir)}`); add.title = `New task in ${names.get(p.dir)}`;
+    add.title = p.chat ? "New chat" : `New task in ${name}`; add.setAttribute("aria-label", add.title);
     add.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
-    add.addEventListener("click", () => goHome(p.dir));
+    add.addEventListener("click", () => goHome(p.chat ? undefined : p.dir));
     head.append(tog, add); g.append(head);
+    if (!p.chat) {
+      const dots = el("button", "project-add project-more"); dots.type = "button";
+      dots.title = `Actions for ${name}`; dots.setAttribute("aria-label", dots.title); dots.setAttribute("aria-haspopup", "menu");
+      dots.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>';
+      tog.dataset.dir = add.dataset.dir = dots.dataset.dir = p.dir;  // fmClose finds the button again after a redraw
+      const under = (b) => { const r = b.getBoundingClientRect(); projectMenu(p, name, b, r.left, r.bottom + 2); };
+      dots.addEventListener("click", () => under(dots));
+      head.addEventListener("contextmenu", (e) => { e.preventDefault(); projectMenu(p, name, e.target.closest("button") || tog, e.clientX, e.clientY); });
+      head.addEventListener("keydown", (e) => {
+        if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) { e.preventDefault(); e.stopPropagation(); under(e.target.closest("button") || tog); }
+      });
+      head.append(dots);
+    }
     if (closed) return g;
     const live = (x) => sessionStatus(x) === "running" ? 1 : 0;
-    const rows = [...p.sessions].sort((a, b) => live(b) - live(a) || (b.created || "").localeCompare(a.created || ""));
+    const rows = [...p.sessions].sort((a, b) => (p.chat ? 0 : live(b) - live(a)) || (b.created || "").localeCompare(a.created || ""));
     const showAll = !!sideState.more[p.dir];
     const shown = showAll ? rows : rows.slice(0, PROJECT_SHOW);
     for (const r of shown) g.append(sessionRow(r));
@@ -229,6 +244,9 @@ function renderSidebar() {
     }
     return g;
   };
+  list.append(group(chats));
+  if (recent.length || older.length) list.append(el("div", "side-h", "Projects"));
+  else if (!chats.sessions.length) list.append(el("p", "side-empty", "Nothing here yet. Describe a task on the home screen to start."));
   for (const p of recent) list.append(group(p));
   const fold = (label, items, key) => {
     if (!items.length) return;
@@ -266,56 +284,6 @@ function isDark() {
 }
 
 // ---- home screen ------------------------------------------------------------
-const home = { kind: "" };
-const KIND_INFO = {
-  "": ["Auto", "Picks write, build or research from what you ask"],
-  write: ["Write", "Decks, documents, spreadsheets, emails and study pages"],
-  build: ["Build", "Web apps, Mac apps, games and code"],
-  research: ["Research", "Find, read and compare sources, with citations"],
-};
-const AUTO_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 2l1.3 3.2L12.5 6.5 9.3 7.8 8 11 6.7 7.8 3.5 6.5l3.2-1.3zM12.5 10.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>';
-// Cheap word cues for the Auto label while typing; the daemon makes the real pick when the task starts.
-const KIND_CUES = {
-  write: /\b(deck|slides?|presentation|pptx?|keynote|doc|docx|word|excel|xlsx?|spreadsheets?|workbook|sheet|tracker|memo|e-?mail|reply|letter|report|proposal|essay|notes|summar\w*|rewrite|revise|draft|worksheet|quiz|study)\b/gi,
-  build: /\b(app|apps|website|site|web ?page|game|script|code|coding|bug|fix|api|swift|swiftui|python|javascript|html|css|react|tool|extension|cli|build)\b/gi,
-  research: /\b(research|latest|what changed|compare|comparison|sources?|cite|citations?|look up|find out|news|trends?|market|brief on)\b/gi,
-};
-const SKILL_KIND = { deck: "write", doc: "write", sheet: "write", email: "write", study: "write", webapp: "build", game: "build", macapp: "build", research: "research" };
-function guessKind(text) {
-  const tok = (text.match(/(?:^|\s)[\/@]([\w-]+)/) || [])[1];
-  if (tok && SKILL_KIND[tok]) return SKILL_KIND[tok];
-  let best = "", n = 0;
-  for (const [k, rx] of Object.entries(KIND_CUES)) {
-    const c = (text.match(rx) || []).length;
-    if (c > n) { best = k; n = c; }
-  }
-  return best;
-}
-function kindGlyph(k) { return k ? KIND_ICON[k] : AUTO_ICON; }
-function setHomeKind(k) {
-  home.kind = k;
-  syncKindLabel();
-}
-function syncKindLabel() {
-  const k = home.kind, g = k ? "" : guessKind($("h-input").value);
-  $("h-kind-ic").innerHTML = kindGlyph(k || g); $("h-kind-ic").className = "kind-ic " + (k || g);
-  $("h-kind-label").textContent = k ? KIND_INFO[k][0] : g ? `Auto · ${KIND_INFO[g][0]}` : "Auto";
-  $("h-kind-btn").setAttribute("aria-label", `Kind of task: ${$("h-kind-label").textContent}. Change`);
-}
-function kindMenu(open) {
-  const m = $("h-kind-menu"), b = $("h-kind-btn");
-  if (!open) { m.hidden = true; b.setAttribute("aria-expanded", "false"); return; }
-  m.replaceChildren(...Object.entries(KIND_INFO).map(([k, [label, desc]]) => {
-    const x = el("button", "pop-item"); x.type = "button"; x.setAttribute("role", "menuitemradio");
-    x.setAttribute("aria-checked", String(k === home.kind)); x.tabIndex = -1;
-    const ic = el("span", "kind-ic " + k); ic.innerHTML = kindGlyph(k);
-    const txt = el("span", "pi-text"); txt.append(el("span", "pi-label", label), el("span", "pi-sub", desc));
-    x.append(ic, txt, el("span", "pi-check", k === home.kind ? "✓" : ""));
-    x.addEventListener("click", () => { setHomeKind(k); kindMenu(false); $("h-input").focus(); });
-    return x;
-  }));
-  popOpen(m, b);
-}
 // True when the click started inside an element with this class. Uses the path at dispatch time, because a
 // menu item can replace itself (New project turns into a name field) before the document sees the click.
 const inside = (e, cls) => e.composedPath().some((n) => n.classList?.contains(cls));
@@ -353,10 +321,6 @@ function renderHome() {
   const n = state.pending.size;
   $("home-approvals").hidden = !n;
   $("home-approvals").textContent = `${n} approval${n === 1 ? "" : "s"} waiting for you. Review`;
-  if (!$("h-dir").value && !home.dirChosen) {
-    const last = localStorage.getItem("luma-last-dir");
-    if (last) $("h-dir").value = last;
-  }
   syncDirLabel();
 }
 function renderHomeChips() {
@@ -370,10 +334,6 @@ function renderHomeChips() {
   }
 }
 function bootHome() {
-  setHomeKind("");
-  $("h-kind-btn").addEventListener("click", () => kindMenu($("h-kind-menu").hidden));
-  popKeys($("h-kind-menu"), $("h-kind-btn"), () => kindMenu(false));
-  $("h-input").addEventListener("input", () => { if (!home.kind) syncKindLabel(); });
   $("h-attach").addEventListener("click", () => $("file-input").click());
   $("h-input").addEventListener("keydown", (e) => {
     // Enter starts, as in the chat; keyCode 229 is an input method (Hindi, Japanese...) still composing a word
@@ -382,9 +342,6 @@ function bootHome() {
   $("h-input").addEventListener("paste", (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); addFiles(f); } });
   $("home-form").addEventListener("submit", (e) => { e.preventDefault(); startFromHome(); });
   $("home-approvals").addEventListener("click", () => showPanel("inbox"));
-  document.addEventListener("click", (e) => {
-    if (!$("h-kind-menu").hidden && !inside(e, "h-kind")) kindMenu(false);
-  });
   skillMenu($("h-input"));
   bootFolder();
 }
@@ -405,14 +362,11 @@ async function startFromHome() {
   if (!ask && (text || !att.pending.length)) { err.textContent = "Say what you would like to make."; err.hidden = false; $("h-input").focus(); return; }
   $("h-start").disabled = true;
   try {
-    if (!dir) dir = await newProject(titleFrom(ask));
     if (dir.startsWith("~") && state.home) dir = state.home.replace(/\/+$/, "") + dir.slice(1);
-    localStorage.setItem("luma-last-dir", dir);
-    const kind = home.kind;
     const pref = modelPref(), now = pickCur("h");  // what the button shows, when something was picked
-    const s = await api("POST", "/sessions", { dir, kind: kind || undefined, title: titleFrom(ask), request: kind ? undefined : ask,
+    const s = await api("POST", "/sessions", { dir: dir || undefined, title: titleFrom(ask),
                                                model: (pref.model && now.model) || undefined, effort: (pref.effort && now.effort) || undefined });
-    $("h-input").value = ""; home.dirChosen = false; setHomeKind(""); clearRun("h");
+    $("h-input").value = ""; clearRun("h");
     await refresh();
     await openSession(s.id);
     const queued = att.pending.splice(0); renderHomeChips();
@@ -427,7 +381,7 @@ function goHome(dir) {
   state.current = null; state.running = false;
   pvReset(); setPreviewOpen(false, false); setPlan(null); setGauge(0);
   $("reconnect").hidden = true;
-  if (typeof dir === "string") { $("h-dir").value = dir; home.dirChosen = true; }
+  $("h-dir").value = typeof dir === "string" ? dir : "";  // a new task has no folder until one is picked
   showPanel(null); renderHeader(); renderSidebar();
   $("sidebar").classList.remove("open");
   $("h-input").focus();
@@ -452,13 +406,13 @@ function projectNames(dirs) {
 }
 function syncDirLabel() {
   const v = $("h-dir").value.trim(), lab = $("h-dir-label"), b = $("h-dir-btn");
-  lab.textContent = v ? basename(v) : "New project";
+  lab.textContent = v ? basename(v) : "No folder";
   const n = v ? basename(v) : "";  // a long name would have to be cut here; the button below shows it whole
   $("greeting").textContent = n && n.length <= 30 ? `What should we make in ${n}?` : "What should we make?";
-  b.title = v ? tildify(v) : "A new project folder is made from your first words";
-  b.setAttribute("aria-label", v ? `Project folder: ${tildify(v)}. Change` : "Project folder: new project. Change");
+  b.title = v ? tildify(v) : "This chat has no folder. Pick one to work on files";
+  b.setAttribute("aria-label", v ? `Project folder: ${tildify(v)}. Change` : "Project folder: none. Change");
 }
-function setDir(d) { $("h-dir").value = d; home.dirChosen = true; syncDirLabel(); }
+function setDir(d) { $("h-dir").value = d; syncDirLabel(); }
 function pickNative() {
   const h = window.webkit?.messageHandlers?.luma;
   if (!h) return false;
@@ -469,7 +423,7 @@ function pickNative() {
 function folderMenu(open) {
   const m = $("h-dir-menu"), b = $("h-dir-btn");
   if (!open) { m.hidden = true; b.setAttribute("aria-expanded", "false"); return; }
-  const dirs = [...new Set([...state.sessions].sort(byNewest).map((s) => s.dir))].filter((d) => !isTestDir(d)).slice(0, 5);
+  const dirs = [...new Set(state.sessions.filter((s) => !s.chat).sort(byNewest).map((s) => s.dir))].filter((d) => !isTestDir(d)).slice(0, 5);
   const names = projectNames(dirs);
   const item = (icon, label, sub, fn, cls = "") => {
     const x = el("button", "pop-item " + cls); x.type = "button"; x.setAttribute("role", "menuitem"); x.tabIndex = -1;
@@ -480,7 +434,11 @@ function folderMenu(open) {
     return x;
   };
   const cur = $("h-dir").value.trim();
+  const none = item('<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3 3.5h10v7H7.5L5 13v-2.5H3z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
+    "No folder", "Just a chat: answers and drafts appear here, nothing is saved as a file", () => { setDir(""); b.focus(); }, "wrap");
+  if (!cur) none.setAttribute("aria-current", "true");
   const kids = [
+    none,
     item('<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
       "New project…", "Name it; LumaCode makes the folder in ~/LumaCode", newProjectForm),
     item(FOLDER_ICON, "Choose a folder…", "Any folder on this Mac, or make one", () => { if (!pickNative()) editFolder(); }),
@@ -493,7 +451,6 @@ function folderMenu(open) {
     if (d === cur) it.setAttribute("aria-current", "true");
     kids.push(it);
   }
-  if (cur && !dirs.includes(cur)) kids.push(item("", "Use a new project instead", "", () => { $("h-dir").value = ""; home.dirChosen = true; syncDirLabel(); }, "quiet"));
   m.replaceChildren(...kids);
   popOpen(m, b);
 }
@@ -524,7 +481,6 @@ function doneFolder(keep) {
   const i = $("h-dir");
   if (!keep) i.value = i.dataset.prev || "";
   i.hidden = true; $("h-dir-btn").hidden = false;
-  if (i.value.trim() && keep) home.dirChosen = true;
   syncDirLabel();
 }
 function bootFolder() {
@@ -821,8 +777,8 @@ function palActions() {
 }
 function renderPalette() {
   const q = $("pal-input").value.trim().toLowerCase();
-  const all = [...palActions(), ...state.sessions.filter((s) => !isTestDir(s.dir)).sort(byNewest).map((s) => ({
-    label: displayTitle(s), hint: basename(s.dir) + " · " + rel(s.created), kind: s.kind, session: true, run: () => openSession(s.id) }))];
+  const all = [...palActions(), ...state.sessions.filter((s) => !(s.chat ? isTestDir("", [s]) : isTestDir(s.dir))).sort(byNewest).map((s) => ({
+    label: displayTitle(s), hint: (s.chat ? "Chat" : basename(s.dir)) + " · " + rel(s.created), session: true, run: () => openSession(s.id) }))];
   pal.items = all.map((it) => [fuzzy(q, it.label + " " + it.hint), it]).filter(([sc]) => sc > 0)
     .sort((a, b) => (q ? b[0] - a[0] : 0)).map(([, it]) => it).slice(0, 40);
   pal.sel = Math.min(pal.sel, Math.max(0, pal.items.length - 1));
@@ -831,7 +787,7 @@ function renderPalette() {
   pal.items.forEach((it, i) => {
     const li = el("li", "pal-item"); li.id = "pal-" + i; li.setAttribute("role", "option");
     li.setAttribute("aria-selected", String(i === pal.sel));
-    li.append(it.session ? kindIcon(it.kind) : el("span", "pal-act", "›"), el("span", "pal-label", it.label), el("span", "pal-hint", it.hint));
+    li.append(el("span", "pal-act", it.session ? "" : "›"), el("span", "pal-label", it.label), el("span", "pal-hint", it.hint));
     li.addEventListener("mousedown", (e) => { e.preventDefault(); pal.sel = i; runPalette(); });
     ul.append(li);
   });
@@ -858,9 +814,8 @@ function syncComposer() {
   if (!s) return;
   const has = (re) => pv.items.some((x) => re.test(x.path || x));
   $("input").placeholder = state.running ? "Add something while it works, or press Esc to stop"
-    : s.kind === "write" && has(/\.pptx$/i) ? "Ask for changes to the deck" : s.kind === "write" && has(/\.docx$/i) ? "Ask for changes to the document"
-    : s.kind === "write" && has(/\.xlsx$/i) ? "Ask for changes to the workbook"
-    : s.kind === "build" ? "Ask for a change or a fix" : s.kind === "research" ? "Ask a follow-up question" : "Reply to LumaCode";
+    : has(/\.pptx$/i) ? "Ask for changes to the deck" : has(/\.docx$/i) ? "Ask for changes to the document"
+    : has(/\.xlsx$/i) ? "Ask for changes to the workbook" : "Reply to LumaCode";
   syncModelLabel("c");
 }
 
@@ -999,9 +954,9 @@ function setModelDot(m) {
 function renderHeader() {
   const s = state.current;
   $("s-title").textContent = s ? displayTitle(s) : "";
-  $("s-dir").textContent = s ? [tildify(s.dir), KIND_INFO[s.kind]?.[0]].filter(Boolean).join(", ") : "";
+  $("s-dir").textContent = !s ? "" : s.chat ? "No folder" : tildify(s.dir);
   $("end-btn").hidden = !s || s.status === "ended";
-  $("s-dir").title = s ? s.dir : "";
+  $("s-dir").title = s && !s.chat ? s.dir : "";
 }
 
 function setGauge(tokens) {
@@ -1121,7 +1076,7 @@ function schedule(node) {
 
 function closeBlocks() {
   const v = state.view;
-  if (v.msg) renderMarkdown(v.msg, v.msgText);
+  if (v.msg) { renderMarkdown(v.msg, v.msgText); dropRepeat(v.msg); if (v.msg.isConnected) v.lastMsg = v.msg; }
   v.msg = null; v.msgText = "";
   v.thinking = null; v.thinkText = "";
 }
@@ -1413,7 +1368,7 @@ function onEvent(ev) {
         if (ev.run) { const row = el("div", "run-tags"); if (ev.run.goal) row.append(el("span", "", "Goal")); if (ev.run.minutes) row.append(el("span", "loop", `Loop, ${fmtMin(ev.run.minutes)}`)); m.append(row); }
         append(m); }
       { const i = v.queued.indexOf(ev.text); if (i >= 0) { v.queued.splice(i, 1); renderQueued(); } }
-      v.sinceRun = true;
+      v.sinceRun = true; v.drafts = []; v.lastMsg = null;
       setRunning(true);
       v.turnTokensIn = 0; v.turnTokensOut = 0; v.turnCached = 0;
       break;
@@ -1469,6 +1424,7 @@ function onEvent(ev) {
     case "run_end": append(runEndCard(ev)); v.sinceRun = false; break;
     case "turn_end": {
       closeBlocks(); settleSteps();
+      replyActions(v.lastMsg); v.lastMsg = null;
       if (runLive() && ev.stopReason === "end_turn") break;  // the check comes next, and its line says how it went
       const n = Number(ev.seconds), secs = ev.seconds == null ? "" : n < 60 ? `${n.toFixed(1)} s` : `${Math.floor(n / 60)} min ${Math.round(n % 60)} s`;
       const bits = [secs, `${fmtNum(v.turnTokensIn)} tokens in${v.turnTokensIn && v.turnCached ? `, ${Math.floor(100 * v.turnCached / v.turnTokensIn)}% from cache` : ""}`, `${fmtNum(v.turnTokensOut)} out`];
@@ -1479,7 +1435,8 @@ function onEvent(ev) {
     }
     case "artifact": onArtifact(ev); break;
     case "browser": browserStep(ev); break;
-    case "email": emailCard(ev); break;
+    case "draft": draftCard(ev); break;
+    case "email": draftCard(draftFromEmail(ev)); break;  // chats from before drafts
     case "acp_ended": if (ev.reason) notice(`Agent stopped: ${short(ev.reason)}`); break;
     default: break;
   }
@@ -1558,8 +1515,8 @@ function pvSelect(path) {
   $("pv-list").replaceChildren(...pv.items.map((x) => {
     const o = el("option", "", pvRel(x.path)); o.value = x.path; o.selected = x.path === path; return o;
   }));
-  $("pv-name").textContent = tildify(a.path);
-  $("pv-name").title = a.path;
+  $("pv-name").textContent = state.current?.chat ? pvRel(a.path) : tildify(a.path);
+  $("pv-name").title = state.current?.chat ? pvRel(a.path) : a.path;
   $("pv-reload").hidden = a.kind !== "html";
   const body = $("pv-body");
   const pngs = (a.pngs || []).map((p) => pvUrl(p, a.ts)).filter(Boolean);
@@ -1662,7 +1619,9 @@ function fmClose(refocus = true) {
   if (!fmState) return;
   const { menu, opener } = fmState; fmState = null;
   menu.remove();
-  if (refocus && opener?.isConnected) opener.focus();
+  if (!refocus) return;
+  if (opener?.isConnected) opener.focus();
+  else if (opener?.dataset.dir) [...document.querySelectorAll(".project-head button")].find((b) => b.dataset.dir === opener.dataset.dir && b.className === opener.className)?.focus();
 }
 function fmPlace(menu, x, y) {
   const r = menu.getBoundingClientRect();
@@ -1708,6 +1667,26 @@ async function fmOpen(opener, x, y) {
   } catch { if (fmState?.menu === menu) finding.textContent = "Could not list apps"; }
   if (fmState?.menu === menu) fmPlace(menu, x, y);
 }
+function projectMenu(p, name, opener, x, y) {
+  fmClose(false);
+  const menu = el("div", "file-menu"); menu.setAttribute("role", "menu"); menu.setAttribute("aria-label", `Actions for ${name}`);
+  fmState = { menu, opener };
+  const item = (label, fn, cls = "") => {
+    const b = el("button", "fm-item " + cls, label); b.type = "button"; b.setAttribute("role", "menuitem"); b.tabIndex = -1;
+    b.addEventListener("click", () => { fmClose(); fn(); });
+    return b;
+  };
+  const sep = el("div", "fm-sep"); sep.setAttribute("role", "separator");
+  menu.append(
+    item("New task here", () => goHome(p.dir)),
+    item("Show in Finder", () => api("POST", `/sessions/${encodeURIComponent((projectSessions(p)[0] || p.sessions[0]).id)}/open`, { path: p.dir, reveal: true })
+      .catch((e) => toast(`Could not show the folder: ${e.message || e}`, "error"))),
+    sep, item("Delete project", () => deleteProject(p, name), "danger"),
+  );
+  document.body.append(menu);
+  fmPlace(menu, x, y);
+  fmItems(menu)[0].focus();
+}
 function bootFileMenu() {
   document.addEventListener("contextmenu", (e) => {
     const t = e.target.closest?.(FM_SEL);
@@ -1734,39 +1713,6 @@ function bootFileMenu() {
   document.addEventListener("mousedown", (e) => { if (fmState && !fmState.menu.contains(e.target)) fmClose(false); }, true);
   addEventListener("scroll", (e) => { if (fmState && !fmState.menu.contains(e.target)) fmClose(false); }, true);
   addEventListener("resize", () => fmClose(false));
-}
-
-function emailCard(ev) {
-  closeBlocks();
-  const c = el("div", "msg email-card");
-  c.setAttribute("role", "group"); c.setAttribute("aria-label", "Email draft");
-  c.append(el("p", "em-subj", ev.subject || "(no subject)"), el("div", "muted", "To: " + (ev.to || "")));
-  const body = el("div", "em-body");
-  body.innerHTML = DOMPurify.sanitize(ev.html || marked.parse(ev.body_md || ""));
-  const foot = el("div", "em-foot");
-  if (ev.words != null) foot.append(el("span", "muted", `${ev.words} words`));
-  for (const i of ev.issues || []) foot.append(el("span", "chip warn", typeof i === "string" ? i : (i.msg || i.message || JSON.stringify(i))));
-  const copy = el("button", "btn", "Copy"); copy.type = "button";
-  copy.addEventListener("click", async () => {
-    const text = ev.body_md || body.textContent;
-    const html = DOMPurify.sanitize(ev.html || marked.parse(text));
-    try {
-      if (window.ClipboardItem && navigator.clipboard.write) {
-        await navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([html], { type: "text/html" }),
-                                                             "text/plain": new Blob([text], { type: "text/plain" }) })]);
-      } else await navigator.clipboard.writeText(text);
-    } catch { await navigator.clipboard.writeText(text); }
-    copy.textContent = "Copied"; toast("Copied");
-    setTimeout(() => { copy.textContent = "Copy"; }, 1500);
-  });
-  foot.append(copy);
-  if (ev.path) {
-    const o = el("button", "btn", "Open draft file"); o.type = "button";
-    o.addEventListener("click", () => openPath(ev.path));
-    foot.append(o);
-  }
-  c.append(body, foot);
-  append(c);
 }
 
 function bootPreview() {
@@ -1899,7 +1845,7 @@ async function stop() {
 // ---- new session dialog -----------------------------------------------------
 function openNew(prompt = "") {
   $("n-error").hidden = true;
-  if (state.current && !$("n-dir").value) $("n-dir").value = state.current.dir;
+  $("n-dir").value = state.current && !state.current.chat ? state.current.dir : "";
   $("n-prompt").value = prompt;
   $("new-dialog").showModal();
   $("n-dir").focus();
@@ -1907,11 +1853,10 @@ function openNew(prompt = "") {
 
 async function createSession(e) {
   e.preventDefault();
-  const dir = $("n-dir").value.trim(), kind = $("n-kind").value, title = $("n-title").value.trim(), prompt = $("n-prompt").value.trim();
-  if (!dir) return;
+  const dir = $("n-dir").value.trim(), title = $("n-title").value.trim(), prompt = $("n-prompt").value.trim();
   $("n-create").disabled = true;
   try {
-    const s = await api("POST", "/sessions", { dir, kind: kind || undefined, title, request: kind ? undefined : (prompt || title) });
+    const s = await api("POST", "/sessions", { dir: dir || undefined, title });
     $("new-dialog").close();
     $("n-title").value = ""; $("n-prompt").value = "";
     await refresh();

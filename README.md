@@ -6,14 +6,16 @@ LumaCode is a local-first agent harness for Qwen4 on Apple Silicon. It runs codi
 
 [LumaCode-0.7.zip](LumaCode-0.7.zip) is the native Mac app: a window onto the LumaCode UI with a menu-bar item, approval notifications you can answer in place, a Dock badge for pending approvals, and Option+Cmd+L to bring it forward. It is ad-hoc signed, so the first launch needs right-click > Open.
 
-It has six parts:
+It has seven parts:
 
 - **Daemon** (`lumad`): runs Qwen Code sessions over ACP and exposes a local HTTP + WebSocket API.
 - **Model gateway**: sits between the agent and the model server. It keeps every prompt growing only at its end, so the server's cache is reused: 92 to 98% of prompt tokens in testing, shown under each reply. It adds a short focus reminder to every model call, stops runaway or repeating thinking, tells an agent that keeps making the same calls to move on and ends the turn if it doesn't, retries empty or malformed replies, waits out a model-server restart, and logs tokens and speed.
 - **Permission gateway**: every tool call is allowed, denied, or sent to a judge and then to you.
 - **Memory**: a global profile plus per-project notes in `<project>/.luma/`, which the harness writes itself; changes the agent proposes wait for your review.
-- **Work kinds**: each session runs as Write, Build or Research, with its own short prompt. Every kind has every tool, so a wrong guess never leaves a chat unable to finish.
+- **Drafts**: an email, message, post or letter comes back as a card in the chat, with its subject line and a Copy button that keeps the formatting and takes nothing but the text. Ask for a change and the card shows a new version.
+- **Chats without a folder**: a new task starts with no folder, for questions and writing. Pick a folder when the result should be files, or hover over a project in the sidebar and press `+`.
 - **Goal and Loop**: two switches on any message. Goal keeps working until everything you asked for is there; Loop keeps improving the result for as long as you say.
+- **Eyes**: the agent sees what it makes, and checks it against what you asked for and any design picture you attached. Checking a page returns a picture of all of it, not just the first screen; `pdf_build` makes a PDF and shows its pages; a Mac app is opened out of sight and shown in light and dark. Goal and Loop judge the same pictures.
 
 The design is in [docs/DESIGN.md](docs/DESIGN.md) and the build plan in [docs/PLAN.md](docs/PLAN.md).
 
@@ -43,7 +45,7 @@ uv pip install -e '.[test]'
 ```sh
 bin/luma daemon start               # API on http://127.0.0.1:7788
 bin/luma ui                         # open the web UI in your browser, signed in
-bin/luma new ~/code/myproject --kind build --title "first try"
+bin/luma new ~/code/myproject --title "first try"
 bin/luma send <id> "Summarise this repo" --wait
 bin/luma ls                         # list sessions
 bin/luma approvals                  # pending permission requests
@@ -93,6 +95,16 @@ When a page needs JavaScript, clicking or a login, the agent opens it in Google 
 The agent may do anything on a page except send a message, pay or move money, or publish. Those three always wait for your approval. It won't type into password or card fields, download or upload files, or open addresses on this Mac or your local network.
 
 LumaCode decides what counts as sending, paying or publishing from what the page shows, such as a button's label. A site that labels its buttons misleadingly can get past it, so sign in only to sites you'd trust the agent with.
+
+## Writing
+
+Say what you need and paste or attach what it should work from: "reply to the attached letter and agree to the new date". No folder is needed. The text of what you attach goes straight to the model, up to 12,000 characters a file; it reads the rest of a longer one when it needs to.
+
+The draft appears as a card. **Copy** puts formatted text on the clipboard for your mail app, a chat or a document, and **Copy as plain text** leaves the formatting out. An email's subject has its own copy button, because mail apps keep it in a separate field.
+
+## Projects and chats
+
+Chats without a folder sit under Chats in the sidebar. Anything they make stays inside LumaCode's own data and goes when you delete the chat. Right-click a project, or press its `…` button, to start a task there, show the folder in Finder or delete the project. Deleting removes its chats from LumaCode, with a few seconds to undo. The folder and everything in it stay where they are.
 
 ## Decks, documents and workbooks
 

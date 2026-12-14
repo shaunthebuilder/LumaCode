@@ -10,8 +10,8 @@ description: Build a small native Mac app or menu-bar utility in SwiftUI with Sw
    - `Package.swift` with `// swift-tools-version:5.9`, `platforms: [.macOS(.v14)]`, one `.executableTarget`.
    - `Sources/<Name>/<Name>App.swift` with `@main struct <Name>App: App`.
    - Menu-bar apps use `MenuBarExtra("Name", systemImage: "...") { ... }` with `.menuBarExtraStyle(.window)` and set `NSApp.setActivationPolicy(.accessory)` in an `init` or app delegate so no Dock icon shows.
-3. **Build** with `swift build` and fix every error and warning you caused. Build output is long: pipe through `tail -30`.
-4. **Check it runs** with `app_check` if available, or `swift run` briefly in the background and confirm the process starts.
+3. **Build** with `swift build --disable-sandbox` (plain `swift build` can't start its own sandbox inside this one) and fix every error and warning you caused. Build output is long: pipe through `tail -30`.
+4. **Look at it** with `app_check` on the package folder: it opens the app out of sight and shows you its windows, or its menu-bar panel, in light and dark. It can't click, so you see the app as it opens. Fix cut-off labels, cramped or uneven spacing and anything unreadable, build again, and look again. Then run `visual_review` on the folder once and fix every high-severity issue.
 5. **Reply** with the path, how to run it (`swift run` or the built binary path), and what it does.
 
 ## Rules

@@ -121,9 +121,9 @@ def test_preview_ui_wiring():
     from pathlib import Path
     ui = Path(__file__).resolve().parent.parent / "ui"
     js, html = (ui / "app.js").read_text(), (ui / "index.html").read_text()
-    assert 'case "artifact"' in js and 'case "email"' in js
+    assert 'case "artifact"' in js and 'case "draft"' in js
     assert '"allow-scripts allow-forms allow-modals"' in js and "allow-same-origin" not in js
-    assert "DOMPurify.sanitize" in js and "ClipboardItem" in js and "luma-preview" in js
+    assert "DOMPurify.sanitize" in js and "ClipboardItem" in (ui / "drafts.js").read_text() and "luma-preview" in js
     for i in ("preview", "pv-open", "pv-reveal", "pv-close", "preview-toggle"):
         assert f'id="{i}"' in html
 
@@ -142,7 +142,7 @@ def test_home_palette_theme_wiring():
     from pathlib import Path
     ui = Path(__file__).resolve().parent.parent / "ui"
     js, html = (ui / "app.js").read_text(), (ui / "index.html").read_text()
-    for i in ("home", "h-input", "h-dir", "h-dir-menu", "h-kind-btn", "h-kind-menu", "h-attach", "h-start", "search-btn",
+    for i in ("home", "h-input", "h-dir", "h-dir-menu", "h-attach", "h-start", "search-btn",
               "palette", "pal-input", "pal-list", "toasts", "c-meta", "inbox-btn", "settings-btn", "send"):
         assert f'id="{i}"' in html
     assert "window.lumaNewSession" in js and "luma-theme" in js and "prefers-reduced-motion" in (ui / "app.css").read_text()

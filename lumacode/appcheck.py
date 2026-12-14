@@ -1,5 +1,6 @@
-"""app_check: open a project .html page in headless Chrome (offline), report errors, run actions, screenshot.
-play(): use the page the way a person would (press Start, steer, keep going) and report what was seen and measured."""
+"""app_check: open a project .html page in headless Chrome (offline), report errors, run actions, photograph all of it.
+play(): use the page the way a person would (press Start, steer, keep going) and report what was seen and measured.
+look(): pictures for a reviewer, on a desktop window and a phone. to_pdf(): print a page as a PDF and check its pages."""
 from __future__ import annotations
 
 import contextlib
@@ -7,6 +8,7 @@ import functools
 import http.server
 import math
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -15,6 +17,8 @@ from .office.deck import safe
 
 TOTAL_S = 45
 STEP_MS = 5000
+SCREENS = 8  # pictures of one long page, top to bottom
+GAME = 0.12  # a canvas this big a share of the window makes the page a game or a canvas app
 
 
 class _Quiet(http.server.SimpleHTTPRequestHandler):
@@ -49,7 +53,7 @@ def _step(page, a: dict, deadline: float) -> dict:
 def _target(path: str, root) -> tuple[Path, Path]:
     p = safe(path, root)
     if p.suffix == ".swift" or p.name == "Package.swift" or (p.is_dir() and (p / "Package.swift").exists()):
-        raise ValueError("not supported yet: run swift build with the shell tool")
+        raise ValueError("this is a Mac app, not a page")
     if p.suffix.lower() not in (".html", ".htm") or not p.is_file():
         raise ValueError(f"{path} must be an existing .html file in the project")
     return p, Path(root).resolve() if root is not None else p.parent
@@ -113,29 +117,186 @@ _LAYOUT = """() => {
 }"""
 
 
-def check(path: str, root, actions: list | None = None) -> dict:
-    p, base_dir = _target(path, root)
+def _act(page, actions, deadline: float) -> list[dict]:
     if actions is not None and not isinstance(actions, list):
         raise ValueError("actions must be a list")
-    deadline = time.monotonic() + TOTAL_S
-    shot = base_dir / ".luma" / "render" / p.stem / "app.png"
     steps = []
+    for a in actions or []:
+        if time.monotonic() > deadline:
+            steps.append({"action": a, "ok": False, "error": "timed out (45 s total)"})
+            break
+        try:
+            steps.append({"action": a, "ok": True, **_step(page, a, deadline)})
+        except Exception as ex:
+            steps.append({"action": a, "ok": False, "error": str(ex).split("\n")[0][:200]})
+    return steps
+
+
+# What scrolls: the page itself, or else the biggest pane inside it (an app whose frame fills the window).
+_SCROLLER = """() => {
+  const d = document.scrollingElement, big = e => e.clientWidth * e.clientHeight;
+  let s = d;
+  if (d && d.scrollHeight <= innerHeight + 40)
+    s = [...document.querySelectorAll('body *')].filter(e => e.scrollHeight > e.clientHeight + 40
+      && big(e) > innerWidth * innerHeight * 0.25 && /auto|scroll/.test(getComputedStyle(e).overflowY))
+      .sort((a, b) => big(b) - big(a))[0] || d;
+  window.__lumaScroll = s;
+  return s ? {at: s.scrollTop, length: s.scrollHeight, view: s === d ? innerHeight : s.clientHeight} : {at: 0, length: 1, view: 1};
+}"""
+
+
+def _screens(page, cap: int = SCREENS) -> tuple[list[tuple[str, bytes]], int]:
+    """What a person sees scrolling from top to bottom, one labelled picture per screen, and how many screens there
+    are. Scrolling, rather than one tall screenshot, also brings in what appears or loads only when it's reached."""
+    s = page.evaluate(_SCROLLER)
+    n = max(1, math.ceil((s["length"] - 40) / max(1, s["view"])))
+    shots = []
+    if s["at"] > 40:  # the actions left it here, so this is what they led to
+        shots.append(("after the actions", page.screenshot()))
+    for i in range(min(n, cap)):
+        if n > 1:
+            page.evaluate("y => __lumaScroll.scrollTo({top: y, behavior: 'instant'})", i * s["view"])
+            page.wait_for_timeout(450)
+        shots.append((f"screen {i + 1} of {n}", page.screenshot()))
+    if n > 1:
+        page.evaluate("() => __lumaScroll.scrollTo({top: 0, behavior: 'instant'})")
+    return shots, n
+
+
+def check(path: str, root, actions: list | None = None) -> dict:
+    p, base_dir = _target(path, root)
+    deadline = time.monotonic() + TOTAL_S
+    out = base_dir / ".luma" / "render" / p.stem
     with _open(p, base_dir, (1280, 800)) as (page, seen):
         page.wait_for_timeout(500)
-        for a in actions or []:
-            if time.monotonic() > deadline:
-                steps.append({"action": a, "ok": False, "error": "timed out (45 s total)"})
-                break
-            try:
-                steps.append({"action": a, "ok": True, **_step(page, a, deadline)})
-            except Exception as ex:
-                steps.append({"action": a, "ok": False, "error": str(ex).split("\n")[0][:200]})
+        steps = _act(page, actions, deadline)
         layout = page.evaluate(_LAYOUT)
-        shot.parent.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=str(shot))
+        shots, n = _screens(page)
+    out.mkdir(parents=True, exist_ok=True)
+    shot, one = out / "app.png", {}
+    if len(shots) == 1:
+        shot.write_bytes(shots[0][1])
+    else:
+        _sheet(shots, shot, 640, 400)
+        one = {"each_screen": f"{_files(shots, out, 'screen')} show it full size"}
+    if n > SCREENS:
+        one["not_shown"] = f"the page is {n} screens long; only the first {SCREENS} were photographed"
     ok = not seen["console"] and not seen["page"] and not seen["failed"] and all(s["ok"] for s in steps)
     return {"ok": ok, "console_errors": seen["console"], "page_errors": seen["page"], "failed_requests": seen["failed"],
-            "steps": steps, "layout": layout, "screenshot": str(shot)}
+            "steps": steps, "layout": {**layout, "screens": n}, "screenshot": str(shot), **one}
+
+
+def _files(shots: list[tuple[str, bytes]], out: Path, stem: str) -> str:
+    """Save each picture on its own; returns the first path and the last name, for the model to open."""
+    for old in out.glob(f"{stem}-*.png"):
+        old.unlink()
+    for i, (_, data) in enumerate(shots, 1):
+        (out / f"{stem}-{i}.png").write_bytes(data)
+    return f"{out}/{stem}-1.png" + (f" to {stem}-{len(shots)}.png" if len(shots) > 1 else "")
+
+
+def look(path: str, root, actions: list | None = None) -> tuple[str, list[Path], str]:
+    """(type, pictures, what they show) for a reviewer: every screen of the page, then the page on a phone.
+    A game is played for a while instead, since its first picture is only the title."""
+    p, base_dir = _target(path, root)
+    out = base_dir / ".luma" / "render" / p.stem
+    out.mkdir(parents=True, exist_ok=True)
+    with _open(p, base_dir, (1280, 800)) as (page, _):
+        page.wait_for_timeout(500)
+        steps = _act(page, actions, time.monotonic() + TOTAL_S)
+        if bad := [s for s in steps if not s["ok"]]:
+            raise ValueError(f"the action {bad[0]['action']} failed: {bad[0]['error']}")
+        game = not actions and (page.evaluate(_LAYOUT)["canvas_share"] or 0) >= GAME
+        if not game:
+            shots, n = _screens(page)
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_timeout(500)
+            phone, _n = _screens(page, 3)
+    if game:
+        return "game", [Path(play(path, root, 10, out, "review")["sheet"])], "One sheet: the title, then the game in play."
+    _files(shots, out, "look")
+    _sheet(phone, out / "look-phone.png", 390, 844, len(phone))
+    pics = [out / f"look-{i}.png" for i in range(1, len(shots) + 1)]
+    note = (f"Pictures 1 to {len(pics)} are the page on a desktop window, scrolled from top to bottom"
+            if len(pics) > 1 else "Picture 1 is the page on a desktop window")
+    if n > SCREENS:
+        note += f" (the first {SCREENS} of {n} screens)"
+    return "web", pics + [out / "look-phone.png"], (f"{note}. Picture {len(pics) + 1} is the same page on a phone"
+                                              + (f": {len(phone)} screens side by side, as it's scrolled down. What repeats between them is the overlap, not a fault." if len(phone) > 1 else "."))
+
+
+def drawing(p: Path, root) -> Path:
+    """An .svg as a picture."""
+    base_dir = Path(root).resolve() if root is not None else p.parent
+    out = base_dir / ".luma" / "render" / p.name / "drawing.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with _open(p, base_dir, (1200, 900)) as (page, _):
+        page.screenshot(path=str(out))
+    return out
+
+
+# ---- printing it --------------------------------------------------------------
+MIN_PT = 8  # smaller than this is hard to read on paper
+
+# Measured as it will print: text too small for paper (one example of each style), boxes that cut off what's in them, whether the page sets its own margins.
+_PRINT = """min => {
+  const small = {};
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (w.nextNode()) {
+    const t = w.currentNode.textContent.trim(), e = w.currentNode.parentElement;
+    if (t.length < 3 || !e.getClientRects().length || /^(SCRIPT|STYLE|NOSCRIPT)$/.test(e.tagName)) continue;
+    const pt = parseFloat(getComputedStyle(e).fontSize) * 0.75;
+    if (pt < min - 0.05) small[pt.toFixed(1) + e.tagName + e.className] ||= {pt: +pt.toFixed(1), text: t.slice(0, 30)};
+  }
+  const cut = [...document.querySelectorAll('body *')].filter(e => e.clientHeight > 300 && e.scrollHeight > e.clientHeight + 8
+    && /hidden|clip/.test(getComputedStyle(e).overflowY)).slice(0, 5)
+    .map(e => ({what: (e.querySelector('h1,h2,h3')?.innerText || e.className || e.tagName).toString().replace(/\\s+/g, ' ').slice(0, 40),
+                px: e.scrollHeight - e.clientHeight}));
+  let own = false;
+  for (const s of document.styleSheets) try { own = own || [...s.cssRules].some(r => r instanceof CSSPageRule) } catch {}
+  return {small: Object.values(small).sort((a, b) => a.pt - b.pt), cut, own};
+}"""
+
+
+def to_pdf(path: str, out_path: str, root) -> dict:
+    """Print a project page as a PDF, on A4 unless its @page rule says otherwise, and look at every page of it.
+    A Word, PowerPoint or Excel file goes through LibreOffice instead."""
+    from .office import renderer
+    dst = safe(out_path, root)
+    if dst.suffix.lower() != ".pdf":
+        raise ValueError("out_path must end in .pdf")
+    if (src := safe(path, root)).suffix.lower() in (".docx", ".pptx", ".xlsx", ".xlsm"):
+        made = renderer(src.suffix)[1](str(src), root)["pdf"]
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(made, dst)
+        return _pdf_result(dst, root, [])
+    p, base_dir = _target(path, root)
+    with _open(p, base_dir, (794, 1123)) as (page, seen):  # A4 at 96 dpi
+        page.emulate_media(media="print")
+        page.wait_for_timeout(500)
+        _screens(page, 40)  # brings in pictures that load only when they're reached
+        m = page.evaluate(_PRINT, MIN_PT)
+        gap = "0" if m["own"] else "15mm"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        page.pdf(path=str(dst), format="A4", print_background=True, prefer_css_page_size=True,
+                 margin={k: gap for k in ("top", "right", "bottom", "left")})
+    bad = [f"{x['url'].split('/', 3)[-1]} didn't load ({'only files in the project can be used' if x['blocked'] else x['error']})"
+           for x in seen["failed"][:5]]
+    bad += [f"{c['what']!r} cuts off {c['px']} px of its content at the bottom: make it fit." for c in m["cut"]]
+    if m["small"]:
+        bad.append(f"Text too small for paper, which needs {MIN_PT} pt or more: "
+                   + ", ".join(f"{x['text']!r} {x['pt']} pt" for x in m["small"][:10])
+                   + (f" and {len(m['small']) - 10} more styles" if len(m["small"]) > 10 else "") + ".")
+    return _pdf_result(dst, root, bad)
+
+
+def _pdf_result(dst: Path, root, bad: list[str]) -> dict:
+    from .office import deck
+    r = deck.pdf_pages(dst, root)
+    bad += [f"Page {i} is almost empty, probably spilled over from page {i - 1}." for i in r["empty"] if i > 1]
+    more = " (the picture here has only the first 12)" if r["pages"] > 12 else ""
+    return {"path": str(dst), "pages": r["pages"], "problems": bad, "screenshot": r["sheet"],
+            "each_page": f"{r['pngs'][0]} to {Path(r['pngs'][-1]).name}{more}"}
 
 
 # ---- playing it ---------------------------------------------------------------
@@ -182,10 +343,10 @@ def play(path: str, root, seconds: float = 20, out: str | Path | None = None, ta
         page.wait_for_timeout(900)
         f.update(page.evaluate(_LAYOUT))
         first = page.screenshot()
-        shots.append(("start", first))
-        canvas = (f["canvas_share"] or 0) >= 0.12
+        canvas = (f["canvas_share"] or 0) >= GAME
         f["canvas_page"] = canvas
         if canvas:
+            shots.append(("start", first))
             f["started_with"] = _press(page, _START)
             if not f["started_with"]:
                 for act in (lambda: page.keyboard.press("Enter"), lambda: page.mouse.click(720, 560),
@@ -230,6 +391,7 @@ def play(path: str, root, seconds: float = 20, out: str | Path | None = None, ta
             page.wait_for_timeout(500)
             f["canvas_share_resized"] = page.evaluate(_LAYOUT)["canvas_share"]
         else:
+            shots, f["screens"] = _screens(page, 6)
             page.set_viewport_size({"width": 390, "height": 844})
             page.wait_for_timeout(500)
             f["sideways_scroll_phone"] = page.evaluate(_LAYOUT)["sideways_scroll"]
@@ -266,19 +428,18 @@ def problems(f: dict) -> list[str]:
     return out
 
 
-def _sheet(shots: list[tuple[str, bytes]], dst: Path) -> Path:
-    """Join the screenshots, two per row, each labelled with when it was taken."""
+def _sheet(shots: list[tuple[str, bytes]], dst: Path, w: int = 800, h: int = 500, cols: int = 2) -> Path:
+    """Join pictures into one, cols per row, each labelled with what it is."""
     import io
     from PIL import Image, ImageDraw
-    W, H = 800, 500
-    rows = (len(shots) + 1) // 2
-    im = Image.new("RGB", (W * min(2, len(shots)), (H + 22) * rows), (24, 24, 24))
+    cols = min(cols, len(shots))
+    im = Image.new("RGB", (w * cols, (h + 22) * math.ceil(len(shots) / cols)), (24, 24, 24))
     d = ImageDraw.Draw(im)
     for i, (name, data) in enumerate(shots):
         s = Image.open(io.BytesIO(data)).convert("RGB")
-        s.thumbnail((W, H))
-        x, y = (i % 2) * W, (i // 2) * (H + 22)
+        s.thumbnail((w, h))
+        x, y = (i % cols) * w, (i // cols) * (h + 22)
         d.text((x + 6, y + 5), name, fill=(235, 235, 235))
-        im.paste(s, (x + (W - s.width) // 2, y + 22))
+        im.paste(s, (x + (w - s.width) // 2, y + 22))
     im.save(dst, quality=88)
     return dst

@@ -14,9 +14,9 @@ VOICE_CRAFTS = {"deck", "doc", "email"}
 
 _WORDS = {
     "deck": r"pptx|decks?|slides?|presentations?|pitch",
-    "doc": r"docx|word document|memo|reports?|proposals?|letter|policy",
+    "doc": r"docx|word doc(?:ument)?|word file|memo|reports?|proposals?|policy",
     "sheet": r"xlsx?|excel|spreadsheets?|workbooks?|trackers?|gantt|pivot",
-    "email": r"emails?|e-mails?|reply to|draft a reply|thread\.txt",
+    "email": r"emails?|e-mails?|reply to|draft a reply|thread\.txt|letters?|(?:teams|slack|whatsapp) message|message to",
     "study": r"study page|quiz|revision|worksheet|exam prep|teach me|grade \d+",
     "game": r"games?|arcade|shooter|platformer|gameplay",
     "webapp": r"web app|webpage|html|artifact|dashboard",
@@ -24,17 +24,35 @@ _WORDS = {
     "research": r"research|cite|sources|latest|what changed",
 }
 PATTERNS = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in _WORDS.items()}
+WORD_FILE = re.compile(r"\b(?:docx|word doc(?:ument)?|word file)\b", re.I)  # surely a file; "report" and "proposal" may be text
 EXT = {".pptx": "deck", ".docx": "doc", ".xlsx": "sheet", ".xlsm": "sheet", ".xls": "sheet", ".csv": "sheet", ".eml": "email", ".html": "webapp", ".swift": "macapp"}
 
+# "Write an email about the deck" makes an email; "make a deck and an email about it" makes both.
+_VERB = r"make|build|creat|prepar|produc|design|updat|edit|revis|fix|chang|add|turn|convert|generat"
+MADE_TOO = {k: re.compile(rf"\b(?:{_VERB})\w*\b(?:(?!\be-?mail|\bletter|\bmessage)[^.?!\n]){{0,60}}\b(?:{v})\b", re.I) for k, v in _WORDS.items()}
+MADE_TOO["research"] = re.compile(r"\b(?:research|cite|look up|find out)\b", re.I)
 
-def detect(text: str, attachments=()) -> list[str]:
-    hits = {k for k, rx in PATTERNS.items() if rx.search(text or "")}
-    for a in attachments or ():
-        name = Path(str(a)).name.lower()
-        if name == "thread.txt":
-            hits.add("email")
-        elif Path(name).suffix in EXT:
-            hits.add(EXT[Path(name).suffix])
+
+def asking(text: str) -> str:
+    """The part of a message that says what to do: the start and end of a long one. What's pasted between them is
+    material, and its words ("report", "policy", "latest") used to attach guides nobody had asked for."""
+    t = text or ""
+    return t if len(t) <= 900 else f"{t[:500]}\n{t[-300:]}"
+
+
+def detect(text: str, attachments=(), chat: bool = False) -> list[str]:
+    """chat: there's no project folder, so a "report" or "proposal" is text in the chat unless a Word file is asked for."""
+    ask = asking(text)
+    hits = {k for k, rx in PATTERNS.items() if rx.search(ask)}
+    if "email" in hits:
+        hits = {k for k in hits if k == "email" or MADE_TOO[k].search(ask)}
+    if chat and "doc" in hits and not WORD_FILE.search(ask):
+        hits.discard("doc")
+    names = [Path(str(a)).name.lower() for a in attachments or ()]
+    if "thread.txt" in names:
+        hits.add("email")
+    if not hits:  # files are usually material; they only say what the task is when the words don't
+        hits = {EXT[Path(n).suffix] for n in names if Path(n).suffix in EXT}
     if "game" in hits:  # the game guide covers the page itself; the web guide's forms and columns work against it
         hits.discard("webapp")
         if "macapp" in hits:
@@ -97,14 +115,21 @@ def named_skills(text: str, home: Path | None = None) -> list[str]:
     return out
 
 
-def preamble(text: str, kind: str, done: list[str], home: Path | None = None, attachments=(),
-             project: str | None = None, again=()) -> tuple[str, list[str]]:
+PASTE = ("[Harness] Where this skill says to write a text or HTML file for the user to paste, or to use SendUserFile, "
+         "give the text with the draft tool instead.\n")
+
+
+def preamble(text: str, done: list[str], home: Path | None = None, attachments=(),
+             project: str | None = None, again=(), chat: bool = False) -> tuple[str, list[str]]:
     """Return (prefix, newly injected crafts). done is the session's already-injected list; again names guides it
     used before a restart, which the model has to be given once more."""
+    voice = load_settings(home).get("voice_skill")
+    voice = voice if isinstance(voice, str) else ""
     named = [c for c in named_skills(text, home) if c not in done]
-    # A skill the user names replaces the guides keyword detection would add (/learning-material, not study).
-    auto = [] if any(c not in skills.BUILTIN_KINDS for c in named) else [c for c in detect(text, attachments)
-                             if c not in done and c not in named and skills.enabled(c, kind, home)]
+    # A skill the user names replaces the guides keyword detection would add (/learning-material, not study). The voice
+    # skill doesn't: it says how to write, not what.
+    auto = [] if any(c not in skills.BUILTIN_KINDS and c != voice for c in named) else [
+        c for c in detect(text, attachments, chat) if c not in done and c not in named and skills.enabled(c, home)]
     picked = named + [c for c in again if c not in named]
     picked = (picked + [c for c in auto if c not in picked])[:max(MAX_PER_PROMPT, len(picked))]
     if not picked:
@@ -112,8 +137,7 @@ def preamble(text: str, kind: str, done: list[str], home: Path | None = None, at
     out = "".join((f"[Harness] The user picked the {c} skill. Its full instructions are below, so don't load it or any "
                    f"other skill with the skill tool unless these instructions say to. Follow them.\n"
                    if c in named else f"[Harness] Craft guide for this task, from the {c} skill. Follow it.\n")
-                  + f"{body(c, home, project)}\n[End of guide]\n\n" for c in picked)
-    voice = load_settings(home).get("voice_skill")
-    if isinstance(voice, str) and voice and VOICE_CRAFTS & set(picked) and skills.enabled(voice, kind, home):
-        out += f"[Harness] Write all text in the owner's voice: call the skill tool with name {voice} before writing.\n\n"
+                  + f"{body(c, home, project)}\n[End of guide]\n{'' if c in skills.BUILTIN_KINDS else PASTE}\n" for c in picked)
+    if voice and voice not in picked and voice not in done and VOICE_CRAFTS & set(picked) and skills.enabled(voice, home):
+        out += f"[Harness] Write all text in the owner's voice: call the skill tool with name {voice} before writing.\n{PASTE}\n"
     return out, picked

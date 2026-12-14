@@ -54,3 +54,31 @@ def reminder(missing: list[str]) -> str:
 def blocked_note(action: str, reason: str) -> str:
     return (f"[LumaCode check] Your last step ({action[:120]}) was blocked: {reason}. "
             "Don't retry it. Carry on with the task another way and finish it.")
+
+
+SEEN_WITH = {".html": "app_check", ".htm": "app_check", ".svg": "visual_review", ".pptx": "deck_render",
+             ".docx": "doc_render", ".xlsx": "sheet_render", ".pdf": "visual_review"}
+PAGE_PARTS = {".css", ".js", ".jsx"}  # they show in the page beside them, or one folder up
+
+
+def unseen(changed: list[str], looks: dict[str, float], limit: int = 3) -> dict[str, str]:
+    """{file: the tool that shows it} for what people look at and this turn changed without looking at it afterwards."""
+    out: dict[str, str] = {}
+    for f in changed:
+        p = Path(os.path.realpath(f))
+        if "attachments" in p.parts or not p.is_file():
+            continue
+        ext, when = p.suffix.lower(), p.stat().st_mtime
+        pages = [p] if ext in SEEN_WITH else []
+        if ext in PAGE_PARTS:
+            pages = [q for d in (p.parent, p.parent.parent) for q in sorted(d.glob("*.htm*"))][:1]
+        for q in pages:
+            if when > looks.get(str(q), 0):
+                out.setdefault(str(q), SEEN_WITH.get(q.suffix.lower(), "app_check"))
+    return dict(list(out.items())[:limit])
+
+
+def look_note(files: dict[str, str]) -> str:
+    return ("[LumaCode check] You changed " + ", ".join(Path(f).name for f in files) + " and haven't looked at the result. Look now ("
+            + ", ".join(f"{t} on {f}" for f, t in files.items()) + "), compare what you see with what the user asked for, and "
+            "fix what's wrong. If it's right, say so in one line; don't repeat your report.")

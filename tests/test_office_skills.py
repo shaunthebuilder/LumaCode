@@ -65,7 +65,7 @@ def test_sheet_craft_is_found_and_offered():
     assert crafts.detect("Make an Excel tracker for the rollout") == ["sheet"]
     assert crafts.detect("what does this say?", ["orders.xlsx"]) == ["sheet"]
     assert "sheet" in skills.BUILTIN_KINDS and skills.BUILTIN_KINDS["sheet"] == ["write"]
-    assert all(set(mcp_http.SHEET_TOOLS) <= set(mcp_http.MCP_BY_KIND[k]) for k in mcp_http.KINDS)
+    assert set(mcp_http.SHEET_TOOLS) <= set(mcp_http.MCP_TOOLS)
 
 
 @needs_office
@@ -87,7 +87,7 @@ def test_sheet_tools_over_mcp(tmp_path):
         ("artifact", "xlsx", False), ("artifact", "xlsx", False), ("artifact", "xlsx", True)]
     bad, text = tool("sheet_edit", path="../o.xlsx", ops=[])
     assert bad is True and "outside" in text
-    kind, pngs = vision.collect("o.xlsx", tmp_path)
+    kind, pngs, _ = vision.collect("o.xlsx", tmp_path)
     assert kind == "sheet" and pngs and all(".luma/render/o.xlsx/" in str(p) for p in pngs)
 
 

@@ -78,16 +78,11 @@ def test_mcp_endpoint(proj):
 
 
 def test_render_tools():
-    for k in mcp_http.KINDS:
-        p = mcp_http.render_prompt(k)
-        assert "{{TOOLS}}" not in p
-        lines = [l for l in mcp_http.render_tools(k).splitlines()]
-        assert [l[2:].split(":")[0] for l in lines] == mcp_http.ALLOW[k] + mcp_http.MCP_BY_KIND[k] + mcp_http.BROWSER_TOOLS
-        assert all(l in p for l in lines)
-    assert "list_directory" in mcp_http.render_tools("write")  # excluding it blocked plain `ls`
-    assert "run_shell_command" in mcp_http.render_tools("research")  # without it a skill that runs a script can't work
-    with pytest.raises(ValueError):
-        mcp_http.kind_of("chat")
+    p, lines = mcp_http.render_prompt(), mcp_http.render_tools().splitlines()
+    assert "{{TOOLS}}" not in p and all(l in p for l in lines)
+    assert [l[2:].split(":")[0] for l in lines] == mcp_http.ALLOW + mcp_http.MCP_TOOLS + mcp_http.BROWSER_TOOLS
+    assert "list_directory" in mcp_http.render_tools()  # excluding it blocked plain `ls`
+    assert "run_shell_command" in mcp_http.render_tools()  # without it a skill that runs a script can't work
 
 
 def test_startup_line(tmp_path):
@@ -95,6 +90,8 @@ def test_startup_line(tmp_path):
         (tmp_path / f"f{i:02d}").touch()
     line = mcp_http.startup_line(str(tmp_path))
     assert str(tmp_path) in line and "f29" in line and "f30" not in line and "+5 more" in line
+    line = mcp_http.startup_line(str(tmp_path), chat=True)
+    assert "no project folder" in line and str(tmp_path) not in line and "f29" not in line
 
 
 def test_the_browser_has_its_own_server(proj):

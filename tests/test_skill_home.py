@@ -27,11 +27,11 @@ def test_home_vars_and_hosts(tmp_path):
     assert skills.skill_hosts(d) == {"feeds.bbci.co.uk"}
 
 
-def test_named_skill_gets_env_and_hosts_in_any_kind(tmp_path):
-    _install(tmp_path, ["research"])
-    assert skills.project_env("/p", "write", tmp_path) == {}
-    assert skills.project_env("/p", "write", tmp_path, named=["news"]) == {"NEWS_HOME": "/p"}
-    assert skills.project_hosts("write", tmp_path, named=["news"]) == ["feeds.bbci.co.uk"]
+def test_named_skill_gets_env_and_hosts_when_off(tmp_path):
+    _install(tmp_path, [])
+    assert skills.project_env("/p", tmp_path) == {}
+    assert skills.project_env("/p", tmp_path, named=["news"]) == {"NEWS_HOME": "/p"}
+    assert skills.project_hosts(tmp_path, named=["news"]) == ["feeds.bbci.co.uk"]
 
 
 def test_place_rewrites_skill_md_to_project(tmp_path):
@@ -39,7 +39,7 @@ def test_place_rewrites_skill_md_to_project(tmp_path):
     qh = tmp_path / "qh"
     proj = tmp_path / "proj"
     proj.mkdir()
-    assert skills.place(qh, "write", tmp_path, project=str(proj)) == ["news"]
+    assert skills.place(qh, tmp_path, project=str(proj)) == ["news"]
     md = (qh / "skills" / "news" / "SKILL.md").read_text()
     assert "~/News" not in md and f"`{proj}/reader.md`" in md
     assert (qh / "skills" / "news" / "scripts").is_symlink()
@@ -54,7 +54,7 @@ def test_guide_seeds_settings_but_never_secrets(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(fake_home))
     proj = tmp_path / "proj"
     proj.mkdir()
-    out, picked = crafts.preamble("Get me the /news", "write", [], tmp_path, project=str(proj))
+    out, picked = crafts.preamble("Get me the /news", [], tmp_path, project=str(proj))
     assert picked == ["news"]
     assert (proj / "reader.md").read_text() == "keywords: AI"
     assert not (proj / ".telegram.json").exists()

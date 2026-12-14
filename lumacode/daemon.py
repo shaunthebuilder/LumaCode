@@ -6,6 +6,7 @@ the ACP client and answers every session/request_permission through the gateway.
 from __future__ import annotations
 
 import asyncio
+import base64
 import glob
 import json
 import logging
@@ -29,7 +30,7 @@ from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
-from . import kinds, mcp_http, pursue, webproxy
+from . import drafts, mcp_http, pursue, webproxy
 CONTEXT_WINDOW = 131072  # the model's real limit
 VISION_MODELS = {"qwen4-35b-a3b"}  # Splash /v1/models: vision true, input text+image+pdf
 # A ceiling, not the trigger: Qwen Code keeps 33K free for its summary, so it compacts at about 98K. Tests lower it.
@@ -181,10 +182,9 @@ class Session:
         s.setdefault("context", {})["fileName"] = CONTEXT_FILE
         for mp in s.get("modelProviders", {}).get("openai", []):
             mp["baseUrl"] = f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/v1"
-        kind = self.meta.get("kind", "build")
-        # per-kind allow-list: only these built-ins exist (no tool_search/tool_call, so nothing is deferred)
-        s["tools"]["core"] = mcp_http.core(kind)
-        s["tools"]["exclude"] = mcp_http.excluded(kind)
+        # allow-list: only these built-ins exist (no tool_search/tool_call, so nothing is deferred)
+        s["tools"]["core"] = mcp_http.core()
+        s["tools"]["exclude"] = mcp_http.excluded()
         s["model"]["skipStartupContext"] = True
         for mp in s.get("modelProviders", {}).get("openai", []):
             mp.setdefault("generationConfig", {})["contextWindowSize"] = CONTEXT_WINDOW
@@ -196,8 +196,8 @@ class Session:
                                                "trust": True, "alwaysLoadTools": True, "timeout": 30000},
                            mcp_http.WEB_NAME: {"httpUrl": f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/mcp-web",
                                                "trust": False, "alwaysLoadTools": True, "timeout": 120000}}
-        (qh / "system.md").write_text(mcp_http.render_prompt(kind))
-        skills.place(qh, kind, project=self.meta["dir"], named=self.meta.get("named", []))
+        (qh / "system.md").write_text(mcp_http.render_prompt())
+        skills.place(qh, project=self.meta["dir"], named=self.meta.get("named", []))
         # only skills LumaCode placed (user level); skip Qwen Code's bundled, project and extension skills
         s["skills"] = {"disabledLevels": ["project", "extension", "bundled"]}
         s["memory"] = {"enableManagedAutoMemory": False, "enableManagedAutoDream": False, "enableAutoSkill": False}
@@ -206,7 +206,8 @@ class Session:
         s.setdefault("ui", {})["enableFollowupSuggestions"] = False
         (qh / "settings.json").write_text(json.dumps(s, indent=1))
         # frozen per session: profile, then project card, then task state
-        (qh / CONTEXT_FILE).write_text(memory.build_context(self.meta["dir"], mcp_http.startup_line(self.meta["dir"])))
+        (qh / CONTEXT_FILE).write_text(memory.build_context(
+            self.meta["dir"], mcp_http.startup_line(self.meta["dir"], chat=bool(self.meta.get("chat")))))
         return qh
 
     def _argv(self) -> list[str]:
@@ -220,7 +221,7 @@ class Session:
     def _srt_settings(self) -> Path:
         p = self.dir / "srt.json"
         pol = self.d.policy
-        web_hosts = skills.project_hosts(self.meta.get("kind", "build"), named=self.meta.get("named", []))
+        web_hosts = skills.project_hosts(named=self.meta.get("named", []))
         cfg = {
             # allowLocalBinding off: no direct localhost; srt's allow-list proxy admits only 7789 of our ports.
             # An enabled skill may also reach the hosts its own scripts and config name (the news skill: its feeds).
@@ -256,7 +257,7 @@ class Session:
         env = dict(os.environ, QWEN_HOME=str(qh), LUMA_PROJECT=self.meta["dir"], QWEN_SYSTEM_MD=str(qh / "system.md"),
                    # Wait for our MCP tools at start-up; otherwise the first model call goes out without them.
                    QWEN_CODE_LEGACY_MCP_BLOCKING="1",
-                   **skills.project_env(self.meta["dir"], self.meta.get("kind", "build"), named=self.meta.get("named", [])))
+                   **skills.project_env(self.meta["dir"], named=self.meta.get("named", [])))
         self.acp = AcpClient(self.on_request, self.on_notify)
         await self.acp.start(self._argv(), self.meta["dir"], env, str(self.dir / "qwen.stderr.log"))
         init = await self.acp.request("initialize", {"protocolVersion": 1, "clientCapabilities": {
@@ -264,6 +265,7 @@ class Session:
         res = await self.acp.request("session/new", {"cwd": self.meta["dir"], "mcpServers": [
             {"type": "http", "name": mcp_http.MCP_NAME, "url": f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/mcp", "headers": []}]}, timeout=180)
         self.acp_sid = res["sessionId"]
+        self.pictures_seen = {}  # mcp_http._seen: what this process has been shown
         self.meta.setdefault("acp_sessions", []).append({"id": self.acp_sid, "started": now()})
         self.meta["status"] = "active"
         self.save()
@@ -286,6 +288,7 @@ class Session:
             return  # large and static; not useful in the event log
         if k == "agent_message_chunk" and (c := COMPACTED.match((u.get("content") or {}).get("text") or "")):
             # Qwen Code says this inside the reply, worded like a warning. It's routine, and not the model talking.
+            self.pictures_seen = {}  # the summary has no pictures in it, so the next check shows them again
             sizes = [f"{round(int(n) / 1000)}K" for n in re.findall(r"~?(\d+)", c["sizes"] or "")]
             await self.emit("notice", {"text": "Made room by summarising older history"
                                                + (f" ({sizes[0]} to {sizes[1]})" if len(sizes) == 2 else "") + ". The work carries on."})
@@ -394,8 +397,8 @@ class Session:
             if self.stop_asked:
                 raise pursue.Stopped
             if self._fresh():  # a new process hasn't read the guides this chat uses
-                note = crafts.preamble("", self.meta.get("kind", "build"), [], project=self.meta["dir"],
-                                       again=self.meta.get("crafts", []))[0] + note
+                note = crafts.preamble("", [], project=self.meta["dir"],
+                                       again=self.meta.get("crafts", []), chat=bool(self.meta.get("chat")))[0] + note
             run = self.meta["run"]
             try:
                 await self._turn(note)
@@ -422,7 +425,11 @@ class Session:
                                  **({"run": {"goal": run["goal"], "minutes": run["minutes"]}} if run else {})})
         if attachments:
             root = Path(self.meta["dir"]).resolve()
-            text += "\n\n[Attached files]\n" + "\n".join(describe_attachment(a, root) for a in attachments)
+            text += "\n\n[Attached files]\n" + await asyncio.to_thread(attached, attachments, root)
+            shown = [a for a in attachments if Path(a).suffix.lower() in PICTURE_EXT]
+            if shown:  # visual_review compares the work with them
+                self.meta["pictures"] = (self.meta.get("pictures", []) + shown)[-6:]
+                self.save()
         return text
 
     async def _take_queued(self) -> list[str]:
@@ -467,8 +474,9 @@ class Session:
                 if n not in self.meta.setdefault("named", []):
                     self.meta["named"].append(n)
             # a fresh process hasn't read the guides this chat already uses
-            guide, picked = crafts.preamble(text, self.meta.get("kind", "build"), [] if self._fresh() else had,
-                                            attachments=attachments, project=self.meta["dir"], again=had if self._fresh() else ())
+            guide, picked = crafts.preamble(text, [] if self._fresh() else had,
+                                            attachments=attachments, project=self.meta["dir"],
+                                            again=had if self._fresh() else (), chat=bool(self.meta.get("chat")))
         except OSError:
             guide, picked = "", []
         self.meta["crafts"] = had + [c for c in picked if c not in had]
@@ -479,9 +487,10 @@ class Session:
             model_text += await pursue.begin(self, run)
             if self.stop_asked:
                 raise pursue.Stopped
-        await self._turn(guide + model_text, text)
+        root = Path(self.meta["dir"]).resolve()
+        await self._turn(guide + model_text, text, await asyncio.to_thread(prompt_pictures, attachments, root))
 
-    async def _turn(self, prompt: str, text: str = "") -> None:
+    async def _turn(self, prompt: str, text: str = "", pictures: list[dict] | None = None) -> None:
         """One turn of the model. text is the user's message; empty when the harness is the one talking."""
         self.calls_this_turn = 0
         self.plan_call = 0
@@ -494,12 +503,13 @@ class Session:
             self.meta.setdefault("latest", asked[-1])
         await self.ensure_acp()
         await self.wait_mcp()
-        prompt = pursue.recap(before) + prompt
+        prompt = pursue.recap(before) + (drafts.recap(self.meta) if asked else "") + prompt
         memory.log(self.meta["dir"], f"[{self.id}] prompt: {(text or prompt)[:200]}")
         self.reply, self.turn_files, wall0 = "", [], time.time() - 1
+        self.turn_since = wall0
         t0 = time.monotonic()
         res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
-                                                        "prompt": [{"type": "text", "text": prompt}]})
+                                                        "prompt": [{"type": "text", "text": prompt}, *(pictures or [])]})
         stop = self.last_stop = await self._follow_up(text, res.get("stopReason"))
         secs = round(time.monotonic() - t0, 1)
         memory.log(self.meta["dir"], f"[{self.id}] turn ended: {stop} in {secs}s")
@@ -512,9 +522,9 @@ class Session:
         await self.emit("turn_end", {"stopReason": stop, "seconds": secs})
 
     async def _follow_up(self, text: str, stop):
-        """Keep a turn going when it ended on a refused tool call (Qwen Code ends the turn on any refusal),
-        and remind the model once about files the user asked for that it didn't write."""
-        reminded = False
+        """Keep a turn going when it ended on a refused tool call (Qwen Code ends the turn on any refusal), and remind
+        the model once about files the user asked for that it didn't write, and once to look at what it made."""
+        reminded = looked = False
         self.follow_ups = 0
         while self.follow_ups < MAX_FOLLOW_UPS:
             if stop != "end_turn":
@@ -527,11 +537,17 @@ class Session:
                 self.sent_back = False
             else:
                 missing = [] if reminded else outputs.missing_outputs(text, Path(self.meta["dir"]))
-                if not missing:
-                    return stop
-                reminded, names = True, ", ".join(missing)
-                note = outputs.reminder(missing)
-                await self.emit("notice", {"text": f"Asked the model to save {names}"})
+                if missing:
+                    reminded, names = True, ", ".join(missing)
+                    note = outputs.reminder(missing)
+                    await self.emit("notice", {"text": f"Asked the model to save {names}"})
+                else:
+                    # a goal or loop looks at the work itself after each pass
+                    blind = {} if looked or pursue.live(self) else await asyncio.to_thread(not_looked_at, self)
+                    if not blind:
+                        return stop
+                    looked, note = True, outputs.look_note(blind)
+                    await self.emit("notice", {"text": f"Asked the model to look at {', '.join(Path(f).name for f in blind)}"})
             self.follow_ups += 1
             memory.log(self.meta["dir"], f"[{self.id}] follow-up: {note[:160]}")
             res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
@@ -547,6 +563,11 @@ class Session:
         if self.acp_sid:
             await self.emit("acp_ended", {"acp_session": self.acp_sid, "reason": reason})
         self.acp, self.acp_sid = None, None
+
+
+def not_looked_at(s) -> dict[str, str]:
+    """What this turn changed, people will look at, and the model hasn't seen since."""
+    return outputs.unseen(memory.changed_since(s.meta["dir"], getattr(s, "turn_since", time.time())), getattr(s, "looks", {}))
 
 
 # ---- attachments ------------------------------------------------------------
@@ -610,7 +631,8 @@ def make_sidecar(p: Path, root: Path) -> dict:
             import docx
             res = doc_import(str(p), str(root))
             txt = p.with_name(p.name + ".txt")
-            txt.write_text("\n".join(par.text for par in docx.Document(str(p)).paragraphs))
+            txt.write_text("\n".join(b.text if hasattr(b, "text") else "\n".join("\t".join(c.text for c in r.cells) for r in b.rows)
+                                     for b in docx.Document(str(p)).iter_inner_content()))
             out["sidecar"] = rel(txt)
             if res.get("path"):
                 out["spec"] = rel(res["path"])
@@ -811,6 +833,45 @@ def describe_attachment(rel: str, root: Path) -> str:
     return f"- {rel} ({', '.join(bits)})"
 
 
+# Attached text goes into the message itself: a letter to answer shouldn't need a search for where it is.
+INLINE_ONE, INLINE_ALL = 12_000, 40_000  # characters, about 3,000 and 10,000 tokens
+INLINE_EXT = {".txt", ".md", ".eml", ".vtt", ".srt"}
+PICTURE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
+PICTURES_SHOWN = 4
+
+
+def attached(rels: list[str], root: Path) -> str:
+    """The attached files as the model reads them: what each is, and its text when that isn't long."""
+    out, left, shown = [], INLINE_ALL, 0
+    for rel in rels:
+        p = root / rel
+        line = describe_attachment(rel, root)
+        if p.suffix.lower() in PICTURE_EXT and shown < PICTURES_SHOWN:
+            shown += 1
+            line = f"- {rel} (picture {shown} below)"
+        side = p if p.suffix.lower() in INLINE_EXT else p.with_name(p.name + ".txt")
+        try:
+            text = side.read_text(errors="replace").replace("\f", "\n").strip()
+        except OSError:
+            text = ""
+        if text and len(text) <= min(INLINE_ONE, left):
+            left -= len(text)
+            line += f"\n  Its text, so there's no need to open it:\n<<<\n{text}\n>>>"
+        out.append(line)
+    return "\n".join(out)
+
+
+def prompt_pictures(rels: list[str], root: Path) -> list[dict]:
+    """Attached pictures for the prompt itself, so the model has them in view from the first word."""
+    out = []
+    for rel in [r for r in rels if Path(r).suffix.lower() in PICTURE_EXT][:PICTURES_SHOWN]:
+        try:
+            out.append({"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(mcp_http.small_jpeg(root / rel)).decode()})
+        except Exception as e:  # a damaged picture: read_file can still say so
+            log.info("picture %s: %s", rel, e)
+    return out
+
+
 # ---- daemon -----------------------------------------------------------------
 PROJECTS_ROOT = Path.home() / "LumaCode"
 
@@ -867,22 +928,20 @@ class Daemon:
             if a.get("status") == "pending":
                 approvals_append({"id": aid, "status": "expired", "resolved": now(), "by": "daemon restart"})
 
-    def create(self, d: str, title: str = "", kind: str = "build", picked: dict | None = None) -> Session:
-        kind = mcp_http.kind_of(kind)
-        d = os.path.realpath(os.path.expanduser(d))
+    def create(self, d: str, title: str = "") -> Session:
+        """A chat in folder `d`; without one it works in a folder of its own, which goes when the chat is deleted."""
+        sid = time.strftime("%m%d") + "-" + uuid.uuid4().hex[:6]
+        chat = not d
+        d = os.path.realpath(os.path.expanduser(d or SESSIONS / sid / "work"))
         os.makedirs(d, exist_ok=True)
         memory.ensure_project(d, title)
-        sid = time.strftime("%m%d") + "-" + uuid.uuid4().hex[:6]
-        meta = {"id": sid, "dir": d, "title": title, "created": now(), "status": "idle", "turns": 0, "kind": kind}
-        (SESSIONS / sid).mkdir(parents=True)
+        meta = {"id": sid, "dir": d, "title": title, "created": now(), "status": "idle", "turns": 0}
+        if chat:
+            meta["chat"] = True
+        (SESSIONS / sid).mkdir(parents=True, exist_ok=True)
         s = Session(self, meta)
         s.save()
         self.sessions[sid] = s
-        ev = {"ts": now(), "type": "kind", "kind": kind, "source": "picker" if picked else "explicit"}
-        if picked:
-            ev.update({k: picked[k] for k in ("probs", "seconds", "error") if k in picked})
-        with open(s.events, "a") as f:
-            f.write(json.dumps(ev) + "\n")
         return s
 
     @staticmethod
@@ -1025,7 +1084,7 @@ class Daemon:
                     "error": m.get("error") or ("agent process exited" if s.acp and not s.acp.alive else None),
                     "goal": m.get("goal", ""),
                     "turns": m.get("turns", 0), "restarts": m.get("restarts", 0),
-                    "acp_sessions": len(m.get("acp_sessions", [])), "kind": m.get("kind", ""),
+                    "acp_sessions": len(m.get("acp_sessions", [])), "chat": bool(m.get("chat")),
                     "model": m.get("model", ""), "effort": m.get("reasoning_effort", ""),
                     "run": pursue.public(m.get("run")),
                     "queued": [t for t in ((i[0] if isinstance(i, tuple) else i) for i in getattr(s.queue, "_queue", ())) if t]
@@ -1072,14 +1131,8 @@ class Daemon:
         @r.post("/sessions")
         async def new_s(req):
             b = await req.json()
-            picked = None
-            named = [n for n in crafts.named_skills(b.get("request") or "") if skills.BUILTIN_KINDS.get(n)]
-            if not b.get("kind") and named:
-                b["kind"] = skills.BUILTIN_KINDS[named[0]][0]
-            if not b.get("kind") and (b.get("request") or b.get("title")):
-                picked = await kinds.pick(b.get("request") or b.get("title"), await models.route(self.policy["judge"], b.get("model")))
             try:
-                s = self.create(b["dir"], b.get("title", ""), b.get("kind") or (picked or {}).get("kind") or "build", picked)
+                s = self.create(b.get("dir") or "", b.get("title", ""))
             except ValueError as e:
                 return web.json_response({"error": str(e)}, status=400)
             if err := apply_config(s, {k: b[k] for k in ("model", "effort") if k in b}):
@@ -1345,7 +1398,7 @@ class Daemon:
         @r.get("/ui/{name}")
         async def ui_static(req):
             name = req.match_info["name"]
-            if name not in ("index.html", "app.css", "app.js"):
+            if name not in ("index.html", "app.css", "app.js", "drafts.js"):
                 raise web.HTTPNotFound(text="not found")
             return ui_file(UI_DIR / name)
 

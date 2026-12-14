@@ -10,7 +10,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from lumacode import checks, cloud, crafts, judge, keys, kinds, models, reviewer, vision
+from lumacode import checks, cloud, crafts, judge, keys, models, reviewer, vision
 from lumacode.gateway import Gateway
 
 KEY = "sk-test-very-secret-42"
@@ -293,7 +293,6 @@ def test_a_local_chat_never_reaches_a_cloud_model(home, monkeypatch, tmp_path):
             assert "cloud" not in cfg
             assert (await judge.judge("rm x", "do it", "/p", cfg))["verdict"] == "park"
             assert (await reviewer.review("rm x", "do it", "/p", {**cfg, "url": "http://127.0.0.1:9/v1/chat/completions"}))["decision"] != "approve"
-            assert (await kinds.pick("write a memo", cfg))["kind"] == "build"
             for call in (checks.ask("q", model=mid), vision.review("x.png", tmp_path, model=mid), models.choose("q", {}, judge.OPTIONS, mid)):
                 with pytest.raises(Exception):
                     await call
@@ -305,12 +304,11 @@ def test_who_judges_a_cloud_chat(home):
     async def go():
         def says(t):
             return {"content": [{"type": "text", "text": t}], "stop_reason": "end_turn"}
-        a = await Service(says("allow"), says("escalate"), says("Allow, I think"), (500, {}), says("write"), says("seen")).start()
+        a = await Service(says("allow"), says("escalate"), says("Allow, I think"), (500, {}), says("seen")).start()
         home([{"id": "local", "url": "http://127.0.0.1:9/v1"}], [a.entry()])
         cfg = await models.route(CFG, "svc:opus")
         got = [await judge.judge("ls", "list", "/p", cfg) for _ in range(4)]
         assert [x["verdict"] for x in got] == ["allow", "park", "park", "park"] and got[0]["by"] == "Opus"
-        assert (await kinds.pick("a memo", cfg))["kind"] == "write"
         assert await checks.ask("what's here?", model="svc:opus") == "seen"
         b = await Service({"option_ids": ["allow", "escalate"], "probabilities": [0.97, 0.03]}).start()
         home([{"id": "local", "url": b.url}], [a.entry()])  # now the local model is up

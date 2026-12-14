@@ -69,7 +69,7 @@ Every event answers in three ways at once: picture, motion and sound.
 
 ## Check it by playing it
 
-Run `app_check` with `"play": 20`. It presses Start, steers for 20 seconds, and reports crashes with line numbers, frozen screens, how much of the window the game fills, and frames a second. Fix everything it lists, then play again. Then run `visual_review` on the sheet it saved and fix what looks weak.
+Run `app_check` with `"play": 20`. It presses Start, steers for 20 seconds, and reports crashes with line numbers, frozen screens, how much of the window the game fills, and frames a second. Fix everything it lists, then play again. Then run `visual_review` on the page: it plays the game and judges the title and the play. Fix what looks weak.
 
 ## Before you say it's done
 

@@ -54,15 +54,6 @@ def test_health_open():
     assert body == {"ok": True}
 
 
-def test_kind_picker_body_and_fallback():
-    import asyncio
-    from lumacode import kinds
-    b = kinds.body("Draft an email to my manager")
-    assert [o["id"] for o in b["options"]] == ["write", "build", "research"] and "question" in b
-    r = asyncio.run(kinds.pick("x", {"url": "http://127.0.0.1:9/v1/judgments", "timeout_s": 1}, default="research"))
-    assert r["kind"] == "research" and "error" in r
-
-
 def test_compaction_shows_as_a_notice_not_as_the_reply(tmp_path, monkeypatch):
     import asyncio
 

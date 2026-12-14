@@ -106,14 +106,13 @@ def test_new_task_row_and_menus_fit_the_window(kit, serve, page):  # noqa: F811
         localStorage.setItem("luma-model", '{"effort":"xhigh"}'); setDir("/x/A project folder with a long name that keeps going"); syncModelLabel("h"); }""")
     for w, h in ((1200, 800), (900, 600), (480, 700)):  # the app's default and smallest windows, and a narrow browser
         page.set_viewport_size({"width": w, "height": h})
-        box = {i: page.locator("#" + i).bounding_box() for i in ("home-form", "h-attach", "h-goal", "h-loop", "h-model-btn", "h-start", "h-dir-btn", "h-kind-btn")}
+        box = {i: page.locator("#" + i).bounding_box() for i in ("home-form", "h-attach", "h-goal", "h-loop", "h-model-btn", "h-start", "h-dir-btn")}
         mid = {i: b["y"] + b["height"] / 2 for i, b in box.items()}
         card = box["home-form"]
         assert max(mid[i] for i in ("h-attach", "h-goal", "h-loop", "h-model-btn", "h-start")) - mid["h-attach"] < 2, (w, mid)
         assert 0 < card["x"] + card["width"] - box["h-start"]["x"] - box["h-start"]["width"] < 20, w
         assert box["h-model-btn"]["x"] + box["h-model-btn"]["width"] <= box["h-start"]["x"], w
-        assert box["h-kind-btn"]["x"] + box["h-kind-btn"]["width"] <= card["x"] + card["width"], w
-        for b, m in (("h-dir-btn", "h-dir-menu"), ("h-kind-btn", "h-kind-menu"), ("h-model-btn", "h-model-menu")):
+        for b, m in (("h-dir-btn", "h-dir-menu"), ("h-model-btn", "h-model-menu")):
             page.locator("#" + b).click()
             at = page.locator("#" + m).bounding_box()
             assert at["y"] >= 0 and at["y"] + at["height"] <= h and at["x"] >= 0 and at["x"] + at["width"] <= w, (w, m, at)

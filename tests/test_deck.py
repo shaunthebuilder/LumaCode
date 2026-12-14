@@ -91,10 +91,8 @@ def call(sess, method, params=None):
 
 
 def test_every_kind_lists_the_same_tools(tmp_path):
-    names = {k: [t["name"] for t in call(Sess(tmp_path, k), "tools/list")["result"]["tools"]]
-             for k in mcp_http.KINDS}
-    assert "deck_build" in names["write"] and names["write"] == names["build"] == names["research"]
-    assert "mcp__luma__deck_check" in mcp_http.core("write")
+    assert "deck_build" in [t["name"] for t in call(Sess(tmp_path, "x"), "tools/list")["result"]["tools"]]
+    assert "mcp__luma__deck_check" in mcp_http.core()
     assert all(len(d["description"].split()) < 60 for d in mcp_http.TOOL_DEFS)
 
 

@@ -220,8 +220,6 @@ def main() -> None:
     n = sp.add_parser("new")
     n.add_argument("dir")
     n.add_argument("--title", default="")
-    n.add_argument("--kind", default=None, choices=["write", "build", "research"])
-    n.add_argument("--request", default="", help="first request; picks the kind when --kind is absent")
     s = sp.add_parser("send")
     s.add_argument("session")
     s.add_argument("msg")
@@ -243,7 +241,6 @@ def main() -> None:
     k = sp.add_parser("skills")
     k.add_argument("action", choices=["ls", "install", "enable", "disable", "update", "remove"])
     k.add_argument("name", nargs="?")
-    k.add_argument("--kinds", default="", help="comma list, e.g. write,build")
     lo = sp.add_parser("loop", help="work on a project for as long as you say",
                        description="Opens a chat in the folder with Loop on: it builds what you ask, checks the result itself, and "
                                    "keeps improving it until the time is up. The chat is in the app like any other.")
@@ -252,7 +249,6 @@ def main() -> None:
     ls_.add_argument("dir", help="project folder")
     ls_.add_argument("--goal", required=True, help="what to build or improve, in plain words")
     ls_.add_argument("--time", default="30m", help="how long to run, e.g. 15m, 1h30m or 8h (default 30m)")
-    ls_.add_argument("--kind", default="build", choices=["write", "build", "research"], help="session kind (default: build)")
     ls_.add_argument("--check", help="command that must pass, e.g. \"npm test\"")
     lsp.add_parser("ls", help="list the chats with a loop or goal")
     for c, h in (("status", "show where a loop stands and its checklist"), ("stop", "stop a loop now"), ("resume", "carry on a loop that ended")):
@@ -262,7 +258,7 @@ def main() -> None:
     if args.cmd == "daemon":
         daemon(args.action)
     elif args.cmd == "new":
-        r = call("POST", "/sessions", {"dir": os.path.abspath(args.dir), "title": args.title, "kind": args.kind, "request": args.request})
+        r = call("POST", "/sessions", {"dir": os.path.abspath(args.dir), "title": args.title})
         print(r["id"])
     elif args.cmd == "send":
         since = call("GET", f"/sessions/{args.session}/events?since=0")["next"]
@@ -334,7 +330,7 @@ def loop_cmd(args) -> None:
         d = os.path.realpath(args.dir)
         if any(os.path.realpath(x["dir"]) == d for x in call("GET", "/loops")):  # before there's a chat that can't start
             sys.exit("another loop is already working in this folder")
-        sid = call("POST", "/sessions", {"dir": d, "title": "", "kind": args.kind, "request": args.goal})["id"]
+        sid = call("POST", "/sessions", {"dir": d, "title": ""})["id"]
         call("POST", f"/sessions/{sid}/prompt", body)
         print(sid)
     elif c == "ls":
@@ -366,7 +362,7 @@ def skills_cmd(args) -> None:
     if args.action == "ls":
         for x in call("GET", "/skills"):
             print(f"{x['name']:24} {x['source'] or '-':7} {x['verdict']:12} {'installed' if x['installed'] else '-':9} "
-                  f"kinds={','.join(x['kinds']) or '-':18} {'update ' if x['update_available'] else ''}"
+                  f"{'on' if x['enabled'] else 'off':4} {'update ' if x['update_available'] else ''}"
                   f"tok={x['desc_tokens']}/{x['body_tokens']}" + (f"  missing={','.join(x['missing'])}" if x['missing'] else ""))
         return
     if not args.name:
@@ -375,9 +371,7 @@ def skills_cmd(args) -> None:
         cur = next((x for x in call("GET", "/skills") if x["name"] == args.name), None)
         if not cur:
             sys.exit(f"no skill named {args.name}")
-        want = {k for k in args.kinds.split(",") if k}
-        kinds = (set(cur["kinds"]) | want) if args.action == "enable" else (set(cur["kinds"]) - want if want else set())
-        r = call("POST", f"/skills/{args.name}/kinds", {"kinds": sorted(kinds)})
+        r = call("POST", f"/skills/{args.name}/kinds", {"kinds": cur["allowed_kinds"] if args.action == "enable" else []})
     else:
         r = call("POST", f"/skills/{args.name}/{args.action}", {})
     if isinstance(r, dict) and r.get("error"):

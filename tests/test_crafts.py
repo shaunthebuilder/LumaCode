@@ -12,7 +12,7 @@ def test_detect():
     assert crafts.detect("draft a reply to Sam", ["thread.txt"]) == ["email"]
     assert crafts.detect("build a quiz for grade 6") == ["study"]
     assert crafts.detect("a SwiftUI menubar app") == ["macapp"]
-    assert crafts.detect("turn this into slides", ["notes.docx"]) == ["deck", "doc"]
+    assert crafts.detect("turn this into slides", ["notes.docx"]) == ["deck"]
     assert crafts.detect("research the latest MLX release and cite sources") == ["research"]
     assert "research" not in crafts.detect("report a bug in the parser")
     assert crafts.detect("fix the failing unit test") == []
@@ -51,9 +51,9 @@ class FakeAcp:
         return {"stopReason": "end_turn"}
 
 
-def _session(home, kind):
+def _session(home):
     d = daemon.Daemon(token="t")
-    meta = {"id": "s1", "dir": str(home / "proj"), "kind": kind}
+    meta = {"id": "s1", "dir": str(home / "proj")}
     (home / "proj").mkdir(exist_ok=True)
     (home / "sessions" / "s1").mkdir(parents=True, exist_ok=True)
     s = daemon.Session(d, meta)
@@ -67,25 +67,26 @@ def _session(home, kind):
 
 
 def test_injection_once_per_session(home):
-    crafts.save_settings({"voice_skill": "email"}, home)
-    s = _session(home, "write")
-    asyncio.run(s._run_prompt("Write an email to Sam about the deck"))
+    crafts.save_settings({"voice_skill": "study"}, home)
+    s = _session(home)
+    asyncio.run(s._run_prompt("Make a deck and write an email to Sam"))
     asyncio.run(s._run_prompt("Now a shorter email"))
     first, second = s.acp.sent
     assert first.startswith("[Harness] Craft guide for this task, from the deck skill. Follow it.\n")
     assert "from the email skill" in first and "[End of guide]" in first and "---\nname:" not in first
-    assert "call the skill tool with name email" in first
-    assert first.endswith("Write an email to Sam about the deck")
+    assert "call the skill tool with name study" in first and "use the draft tool instead" not in first and crafts.PASTE in first
+    assert first.endswith("Make a deck and write an email to Sam")
     assert second == "Now a shorter email"
     evs = [json.loads(l) for l in s.events.read_text().splitlines()]
     users = [e["text"] for e in evs if e["type"] == "user"]
-    assert users == ["Write an email to Sam about the deck", "Now a shorter email"]
+    assert users == ["Make a deck and write an email to Sam", "Now a shorter email"]
     assert [e["text"] for e in evs if e["type"] == "notice"] == ["Using the deck guide", "Using the email guide"]
     assert s.meta["crafts"] == ["deck", "email"]
 
 
-def test_disabled_kind_not_injected(home):
-    s = _session(home, "build")
+def test_disabled_skill_not_injected(home):
+    sk.set_kinds("deck", [], home)
+    s = _session(home)
     asyncio.run(s._run_prompt("Make a slide deck"))
     assert s.acp.sent == ["Make a slide deck"]
 
@@ -111,30 +112,26 @@ def test_settings_and_remove_api(home):
     asyncio.run(go())
 
 
-def test_named_skill_injected_first_any_kind(home):
+def test_named_skill_injected_first_even_when_off(home):
     sk.set_kinds("research", [], home)
-    s = _session(home, "build")
+    s = _session(home)
     asyncio.run(s._run_prompt("Ada wants /research and @nosuch on the slide deck"))
     asyncio.run(s._run_prompt("again @research"))
     first, second = s.acp.sent
     assert first.startswith("[Harness] The user picked the research skill.")
-    assert "from the deck skill" not in first  # deck not enabled for build
+    assert "from the deck skill" in first
     assert second == "again @research"
     assert crafts.named_skills("path/research x@deck", home) == []
 
 
 def test_named_skill_counts_toward_max(home):
-    pre, picked = crafts.preamble("@study /webapp write an email and a slide deck", "write", [], home)
+    pre, picked = crafts.preamble("@study /webapp write an email and a slide deck", [], home)
     assert picked == ["study", "webapp"]
 
 
-def test_projects_endpoint_and_named_kind(home, monkeypatch):
+def test_projects_endpoint(home, monkeypatch):
     monkeypatch.setattr(daemon, "PROJECTS_ROOT", home / "LC")
     H = {"X-Luma-Token": "t", "Host": "127.0.0.1:7788"}
-
-    async def boom(*a, **k):
-        raise AssertionError("model should not be asked")
-    monkeypatch.setattr(daemon.kinds, "pick", boom)
 
     async def go():
         c = TestClient(TestServer(daemon.Daemon(token="t").app()))
@@ -147,8 +144,6 @@ def test_projects_endpoint_and_named_kind(home, monkeypatch):
             r = await c.post("/projects", headers=H, json={"name": "!!!"})
             assert (await r.json())["dir"].endswith("/project")
             assert (await c.post("/projects", headers=H, json={"name": "  "})).status == 400
-            r = await c.post("/sessions", headers=H, json={"dir": str(home / "LC" / "project"), "request": "Sam needs /research on tides"})
-            assert (await r.json())["kind"] == "research"
             ls = await (await c.get("/skills", headers=H)).json()
             deck = next(x for x in ls if x["name"] == "deck")
             assert deck["enabled"] is True and set(deck["allowed_kinds"]) <= {"write", "build", "research"} and deck["allowed_kinds"]
@@ -171,7 +166,43 @@ def test_fresh_install_on_by_default(home, tmp_path):
 
 
 def test_game_guide_brings_its_kit_into_the_project(tmp_path):
-    guide, picked = crafts.preamble("Build an arcade game", "build", [], home=tmp_path / "home", project=str(tmp_path))
+    guide, picked = crafts.preamble("Build an arcade game", [], home=tmp_path / "home", project=str(tmp_path))
     if not picked:  # nothing enabled in an empty home: the body itself does the copying
         crafts.body("game", tmp_path / "home", str(tmp_path))
     assert (tmp_path / ".luma/kit/game.html").is_file() and (tmp_path / ".luma/kit/example.js").is_file()
+
+
+PASTED = ("Please write screening feedback for Alex, to be sent to Sam on email. My view: give him the case study.\n\n"
+          + "Recap: the latest policy and the proposal for the dashboard came up, with a report, an html page and a game. " * 12)
+
+
+@pytest.mark.parametrize("text, files, want", [
+    (PASTED, (), ["email"]),  # words in pasted material aren't the task
+    ("Write an email to Sam about the deck and the latest report", (), ["email"]),
+    ("Make a deck and write an email about it", (), ["deck", "email"]),
+    ("Research the tides and draft an email to Sam", (), ["email", "research"]),
+    ("Reply to this", ("attachments/plan.docx", "attachments/q3.xlsx"), ["email"]),
+    ("Fix the totals in this", ("attachments/q3.xlsx",), ["sheet"]),
+    ("Write a letter to the school", (), ["email"]),
+    ("Build a small dashboard", (), ["webapp"]),
+    ("Write a proposal for the museum trip", (), ["doc"]),
+])
+def test_guides_follow_the_ask_not_the_material(text, files, want):
+    assert crafts.detect(text, files) == want
+
+
+def test_without_a_folder_a_report_is_text_unless_a_word_file_is_asked_for():
+    assert crafts.detect("Write a short report on tides", chat=True) == []
+    assert crafts.detect("Write a report on tides as a Word document", chat=True) == ["doc"]
+
+
+def test_the_voice_skill_says_how_not_what(home):
+    """/my-voice used to switch the email guide off."""
+    (home / "skills" / "myvoice").mkdir(parents=True)
+    (home / "skills" / "myvoice" / "SKILL.md").write_text("---\nname: myvoice\ndescription: x\n---\nWrite it to a .html file.\n")
+    reg = sk.load_registry(home)
+    reg["myvoice"] = {"kinds": ["write"], "source": "user"}
+    sk.save_registry(reg, home)
+    crafts.save_settings({"voice_skill": "myvoice"}, home)
+    pre, picked = crafts.preamble("Write an email to Sam in /myvoice", [], home)
+    assert picked == ["myvoice", "email"] and crafts.PASTE in pre and "call the skill tool" not in pre

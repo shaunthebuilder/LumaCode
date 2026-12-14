@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import checks as looking
+from . import checks as looking, drafts
 from .checks import ask, parse_json
 
 log = logging.getLogger("lumacode.pursue")
@@ -34,7 +34,8 @@ CLAIMS = 2              # times the builder may say "already there" before its w
 CRASHES, CRASH_WAIT = 3, 20  # turns in a row that may fail before the run gives up, and the pause before each retry
 RESUME_GAP = 600        # a service that's back within 10 minutes carries on; after that the user presses Resume
 MAX_FILES, MAX_BYTES = 3000, 200 * 1024 * 1024  # a bigger folder gets no safe copies
-_DOCS = (".pptx", ".docx", ".xlsx")
+_DOCS = (".pptx", ".docx", ".xlsx", ".pdf")
+PICTURES = 12           # slides or pages the judge is shown
 _SKIP = ["node_modules/", ".venv/", "venv/", "__pycache__/", ".build/", "build/", "dist/", "DerivedData/", "attachments/",
          ".luma/", ".git/", ".DS_Store"]
 
@@ -198,12 +199,20 @@ async def look(sess, run: dict, tag: str) -> dict:
     folder = await asyncio.to_thread(work_folder, root, since)
     v = await looking.use_project(folder, run.get("check"), None, sess.dir / "shots", tag)
     v["folder"], v["pictures"] = folder, [v["sheet"]] if v.get("sheet") else []
-    doc = None if v["sheet"] else await asyncio.to_thread(newest_doc, root, since)
+    doc = await asyncio.to_thread(newest_doc, root, since)
+    page = looking.main_html(folder) if v["sheet"] else None
+    if doc and page:
+        if sess.meta.get("printed", {}).get(str(doc)) != str(page):
+            doc = None  # the page is the work
+        else:  # the page was written to be printed: judge the PDF, not how it fits a phone
+            v["printed"], v["pictures"], v["problems"] = True, [], [x for x in v["problems"] if "phone width" not in x]
+            if page.stat().st_mtime > doc.stat().st_mtime + 2:
+                v["problems"].append(f"{page.name} changed after {doc.name} was made, so the PDF is out of date: run pdf_build again.")
     if doc:
         from .office import renderer
         try:
             r = await asyncio.to_thread(renderer(doc.suffix)[1], doc, Path(root))
-            v["pictures"] = [str(p) for p in (r.get("pngs") or [])[:6]]
+            v["pictures"] = [str(p) for p in (r.get("pngs") or [])[:PICTURES]]
             v["how"] += f" Opened {doc.name}: {len(r.get('pngs') or [])} pages or slides."
         except Exception as e:
             v["ok"] = False
@@ -462,7 +471,7 @@ async def next_note(sess) -> str | None:
         await finish(sess, "interrupted", "The battery is nearly empty. Press Resume once it's charging.")
         return None
     await tell(sess, phase="checking")
-    said = getattr(sess, "reply", "") or ""
+    said = "\n\n".join(x for x in (getattr(sess, "reply", "") or "", drafts.said(sess.meta)) if x)
     items = asks(sess)
     blind = ""
     if not run["checks"] or len(items) != run["asked"]:
@@ -556,7 +565,7 @@ async def next_note(sess) -> str | None:
         # nobody wants a result that can't be used because the clock ran out: some extra time, for that alone
         run["sent"], run["pass"], run["extra"] = faults, run["pass"] + 1, True
         await tell(sess, phase="working", deadline=t + max(300, min(1200, (run["minutes"] or GOAL_CAP) * 30)))
-        return RESCUE.format(items=numbered(faults), howto=howto(v["folder"], run, items))
+        return RESCUE.format(items=numbered(faults), howto=howto(v["folder"], run, items, v.get("printed", False)))
     if run["stale"] >= STALE:
         if not hard and not unmet and broken and (run["goal"] or not run["minutes"]):
             return await finish(sess, "done", "Everything on the checklist is there. A few smaller faults stayed open after three tries.")
@@ -584,18 +593,20 @@ async def next_note(sess) -> str | None:
     if not run["sent"]:  # the check or the search for improvements failed: carry on without a list
         return SELF if run["blind"] == 0 else "[Harness] Use what you built, compare it with each of the user's messages, and fix what's missing or broken."
     return (FIX if todo else IMPROVE).format(
-        met=met, total=total, howto=howto(v["folder"], run, items), items=numbered(run["sent"]))
+        met=met, total=total, howto=howto(v["folder"], run, items, v.get("printed", False)), items=numbered(run["sent"]))
 
 
 def numbered(rows: list[dict]) -> str:
     return "\n".join(f"{i}. {x['text']}" + (f" ({x['why']})" if x.get("why") else "") for i, x in enumerate(rows, 1))
 
 
-def howto(folder: str, run: dict, items: list[str]) -> str:
+def howto(folder: str, run: dict, items: list[str], printed: bool = False) -> str:
     from . import crafts
     if run.get("check"):
         return f"`{run['check']}`"
     kinds = crafts.detect(" ".join(items))
+    if printed:
+        return "pdf_build, then look at every page"
     if "game" in kinds:
         return 'app_check with "play": 20'
     if looking.main_html(folder) or "webapp" in kinds:

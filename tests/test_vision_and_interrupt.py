@@ -25,7 +25,7 @@ def test_gateway_forwards_image_parts_unchanged():
 
 
 def test_visual_review_tool_listed():
-    assert all("visual_review" in mcp_http.MCP_BY_KIND[k] for k in mcp_http.KINDS)
+    assert "visual_review" in mcp_http.MCP_TOOLS
     d = [t for t in mcp_http.TOOL_DEFS if t["name"] == "visual_review"][0]
     assert len(d["description"].split()) < 50
 

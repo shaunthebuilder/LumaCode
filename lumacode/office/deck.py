@@ -545,11 +545,16 @@ def render(path, root=None, timeout=90, prefix="slide", pngs=True) -> dict:
         raise ValueError("soffice produced no PDF")
     if not pngs:
         return {"pdf": str(pdf), "pngs": []}
+    return _pictures(pdf, outdir, prefix, timeout)
+
+
+def _pictures(pdf: Path, outdir: Path, prefix: str, timeout: int = 90, dpi: int = 80) -> dict:
+    """One PNG per page of a PDF."""
     tool = shutil.which("pdftoppm") or ("/opt/homebrew/bin/pdftoppm" if Path("/opt/homebrew/bin/pdftoppm").exists()
                                         else None)
     if tool:
         try:
-            subprocess.run([tool, "-png", "-r", "80", str(pdf), str(outdir / prefix)], capture_output=True,
+            subprocess.run([tool, "-png", "-r", str(dpi), str(pdf), str(outdir / prefix)], capture_output=True,
                            timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
             raise ValueError(f"pdftoppm timed out after {timeout}s") from None
@@ -562,9 +567,38 @@ def render(path, root=None, timeout=90, prefix="slide", pngs=True) -> dict:
     with fitz.open(pdf) as doc:
         for i, page in enumerate(doc, 1):
             f = outdir / f"{prefix}-{i:02d}.png"
-            page.get_pixmap(dpi=80).save(f)
+            page.get_pixmap(dpi=dpi).save(f)
             pngs.append(str(f))
     return {"pdf": str(pdf), "pngs": pngs}
+
+
+def pdf_pages(path, root=None, timeout=90) -> dict:
+    """A finished PDF as pictures: one per page, all of them on one sheet, and the pages with next to nothing on them."""
+    from PIL import Image, ImageChops
+    from ..appcheck import _sheet
+    p = safe(path, root)
+    if not p.is_file():
+        raise ValueError(f"not found: {path}")
+    if p.read_bytes()[:5] != b"%PDF-":
+        raise ValueError(f"{path} isn't a PDF")
+    outdir = render_dir(p, root)
+    outdir.mkdir(parents=True, exist_ok=True)
+    for old in outdir.glob("*.png"):
+        old.unlink()
+    r = _pictures(p, outdir, "page", timeout, 110)  # 110 dpi: small print is still legible to a reviewer
+    if not r["pngs"]:
+        raise ValueError(r.get("note") or "the PDF has no pages that can be shown")
+    empty = []
+    for i, f in enumerate(r["pngs"], 1):
+        with Image.open(f) as im:
+            g = im.convert("L").resize((200, 280))
+        ink = sum(ImageChops.difference(g, Image.new("L", g.size, g.getpixel((2, 2)))).histogram()[24:]) / (200 * 280)
+        if ink < 0.004:
+            empty.append(i)
+    with Image.open(r["pngs"][0]) as im:
+        w, h, cols = (400, 566, 4) if im.height >= im.width else (640, 400, 2)
+    sheet = _sheet([(f"page {i}", Path(f).read_bytes()) for i, f in enumerate(r["pngs"][:12], 1)], outdir / "sheet.jpg", w, h, cols)
+    return {**r, "pages": len(r["pngs"]), "empty": empty, "sheet": str(sheet)}
 
 
 # ---------- import ----------

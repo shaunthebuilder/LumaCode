@@ -61,8 +61,7 @@ def test_ocr_images_contained_and_expands_folders(tmp_path, monkeypatch):
 
 
 def test_image_tools_offered():
-    for kind in mcp_http.KINDS:
-        assert "ocr_images" in mcp_http.MCP_BY_KIND[kind] and "ingest_photos" in mcp_http.MCP_BY_KIND[kind]
+    assert {"ocr_images", "ingest_photos"} <= set(mcp_http.MCP_TOOLS)
 
 
 # 3. ingest_photos
@@ -101,8 +100,8 @@ def test_ingest_photos_failure_returns_stderr(tmp_path, monkeypatch):
 
 def test_ingest_photos_hidden_without_skill(monkeypatch):
     monkeypatch.setattr(mcp_http, "lm_ingest_script", lambda: None)
-    assert "ingest_photos" not in [d["name"] for d in mcp_http.tool_defs("write")]
-    assert "ocr_images" in [d["name"] for d in mcp_http.tool_defs("write")]
+    assert "ingest_photos" not in [d["name"] for d in mcp_http.tool_defs()]
+    assert "ocr_images" in [d["name"] for d in mcp_http.tool_defs()]
 
 
 # 4. ensure_adapted

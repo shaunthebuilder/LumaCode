@@ -1,4 +1,4 @@
-"""2d steps 4-5: enabled-plugin filter, per-kind enable, placement, policy, API."""
+"""2d steps 4-5: enabled-plugin filter, enable, placement, policy, API."""
 import asyncio
 import json
 import shutil
@@ -49,9 +49,10 @@ def test_placement(home, tmp_path):
     _inst("plain", home)
     sk.set_kinds("plain", ["write"], home)
     qh = tmp_path / "qh"
-    assert sk.place(qh, "write", home) == ["plain"]
+    assert sk.place(qh, home) == ["plain"] and sk.enabled("plain", home)
     assert (qh / "skills" / "plain").is_symlink() and (qh / "skills" / "plain" / "SKILL.md").is_file()
-    assert sk.place(qh, "build", home) == [] and not any((qh / "skills").iterdir())
+    sk.set_kinds("plain", [], home)
+    assert not sk.enabled("plain", home) and sk.place(qh, home) == [] and not any((qh / "skills").iterdir())
 
 
 def test_policy_skill_reads_and_scripts(home, tmp_path):

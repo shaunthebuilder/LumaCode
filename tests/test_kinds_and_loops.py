@@ -1,4 +1,4 @@
-"""Every chat can do everything; its kind only changes the guidance. And no chat runs on a step it finished long ago."""
+"""Every chat can do everything. And no chat runs on a step it finished long ago."""
 import asyncio
 
 import pytest
@@ -15,15 +15,14 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-@pytest.mark.parametrize("kind", mcp_http.KINDS)
-def test_no_kind_lacks_a_tool(kind):
-    assert "run_shell_command" not in mcp_http.excluded(kind) and mcp_http.core(kind) == mcp_http.core("write")
-    assert sk.kind_refusal(["Bash", "Read", "Write"], kind) is None
+def test_no_chat_lacks_a_tool():
+    assert "run_shell_command" not in mcp_http.excluded() and set(mcp_http.ALLOW + mcp_http.MCP_TOOLS) <= set(mcp_http.core())
+    assert all(sk.kind_refusal(["Bash", "Read", "Write"], k) is None for k in mcp_http.KINDS)
 
 
 @pytest.mark.parametrize("stuck, status", [(True, "stuck"), (False, "stopped")])
 def test_a_goal_or_loop_that_went_round_in_circles_says_so(home, monkeypatch, stuck, status):
-    s, ended = daemon.Daemon().create(str(home / "p"), "t", "research"), []
+    s, ended = daemon.Daemon().create(str(home / "p"), "t"), []
 
     async def prompt(*a):
         s.meta["run"], s.stuck, s.stop_asked = {"status": "running"}, stuck, True

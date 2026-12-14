@@ -1,4 +1,4 @@
-"""visual_review: show rendered pages/slides/screenshots to the local vision model and get a ranked critique."""
+"""visual_review: show anything people will look at to the vision model, all of it, and get a ranked critique."""
 from __future__ import annotations
 
 import base64
@@ -14,7 +14,8 @@ from . import cloud, models
 MAX_IMAGES = 12
 MAX_W = 1600
 TIMEOUT_S = 180
-CAP = 1800
+CAP = 2600
+MAX_REFS = 3
 
 _FORMAT = ("List at most 8 issues, most severe first, one per line as "
            "\"{unit} N / area: problem -> concrete fix [high|medium|low]\". "
@@ -28,11 +29,23 @@ PROMPTS = {
     "sheet": "You are a demanding analyst reviewing page images of an Excel workbook in order (page 1 first). "
              "Judge whether the main finding is clear at a glance, chart readability, number formats and units, column "
              "widths and cut-off text, alignment, spacing, and consistency across sheets. ",
-    "web": "You are a demanding UI designer reviewing a screenshot of a web page. "
+    "web": "You are a demanding UI designer reviewing a web page. "
            "Judge layout, overlapping elements, clipped or misplaced elements, contrast, and visual hierarchy. ",
+    "pdf": "You are a demanding print designer reviewing the pages of a PDF in order (page 1 first). "
+           "Judge page layout and margins, hierarchy, text too small to read on paper, badly cropped or wrong photos, "
+           "empty or half-empty pages, consistency from page to page, and things that only work on a screen, such as buttons. ",
+    "game": "You are a demanding game artist reviewing pictures of a game in the order they were taken. "
+            "Judge the title screen, how clearly the player, enemies and threats stand out, empty space, overlapping or "
+            "unreadable text, and how rich the scene looks. ",
+    "mac": "You are a demanding Mac app designer reviewing an app's windows, each in light and in dark. "
+           "Judge cut-off labels, alignment, spacing, hierarchy, contrast in both, and whether it looks at home on a Mac. "
+           "The pictures leave out title bars, and a menu-bar panel never has one, so don't ask for one. "
+           "macOS itself draws disabled buttons pale and segmented pickers grey: those aren't faults either. ",
+    "image": "You are a demanding graphic designer reviewing one picture. "
+             "Judge composition, clipped or overlapping parts, contrast, legibility at a small size, and colour. ",
 }
-KINDS = {".pptx": "deck", ".docx": "doc", ".xlsx": "sheet", ".xlsm": "sheet"}
-UNIT = {"deck": "slide", "doc": "page", "sheet": "page", "web": "area"}
+KINDS = {".pptx": "deck", ".docx": "doc", ".xlsx": "sheet", ".xlsm": "sheet", ".pdf": "pdf"}
+UNIT = {"deck": "slide", "doc": "page", "sheet": "page", "web": "picture", "pdf": "page", "game": "picture", "mac": "window", "image": "area"}
 
 
 def _safe(path: str, root) -> Path:
@@ -40,21 +53,28 @@ def _safe(path: str, root) -> Path:
     return safe(path, root)
 
 
-def collect(path: str, root) -> tuple[str, list[Path]]:
-    """Return (type, image paths) for a .pptx/.docx/.xlsx/.html/.png; renders when no fresh PNGs exist."""
+def collect(path: str, root, actions: list | None = None) -> tuple[str, list[Path], str]:
+    """(type, pictures, a note on what they show) for anything people look at; renders it when no fresh pictures exist."""
+    from . import appcheck, macshot
+    if macshot.package(path, root):
+        r = macshot.shoot(path, root)
+        if not r["ok"]:
+            raise ValueError(" ".join(r["problems"]) + (f" It said: {r['output'][-300:]}" if r["output"] else ""))
+        return "mac", [Path(r["screenshot"])], " ".join(r["problems"])
     p = _safe(path, root)
     if not p.is_file():
         raise ValueError(f"not found: {path}")
     ext = p.suffix.lower()
-    if ext in (".png", ".jpg", ".jpeg"):
-        return "web", [p]
+    if ext in (".png", ".jpg", ".jpeg", ".webp"):
+        return "web", [p], ""
+    if ext == ".svg":
+        return "image", [appcheck.drawing(p, root)], ""
     if ext in (".html", ".htm"):
-        from . import appcheck
-        return "web", [Path(appcheck.check(str(p), root)["screenshot"])]
+        return appcheck.look(str(p), root, actions)
     from .office import deck, renderer
     kind = KINDS.get(ext)
     if not kind:
-        raise ValueError("path must be a .pptx, .docx, .xlsx, .html, .png or .jpg")
+        raise ValueError("path must be a .pptx, .docx, .xlsx, .pdf, .html, .svg, .png or .jpg, or a Mac app's folder")
     outdir = deck.render_dir(p, root)
     mt = p.stat().st_mtime
     key = lambda q: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", q.name)]
@@ -63,7 +83,7 @@ def collect(path: str, root) -> tuple[str, list[Path]]:
         pngs = [Path(x) for x in renderer(ext)[1](str(p), root).get("pngs") or []]
     if not pngs:
         raise ValueError("render produced no images")
-    return kind, pngs
+    return kind, pngs, ""
 
 
 def encode(p: Path) -> str:
@@ -77,8 +97,19 @@ def encode(p: Path) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
-def build_body(kind: str, images: list[str], focus: str | None, m: dict) -> dict:
-    text = PROMPTS[kind] + _FORMAT.format(unit=UNIT[kind])
+ASKED = ("\nThe person who will use it asked for this, in their own words, oldest first:\n{asks}\n"
+         "First go through what they asked for that can be seen in the pictures, at most 8 lines, one each: \"Asked: ... -> yes\" or "
+         "\"Asked: ... -> no: what's wrong -> concrete fix\". Leave out what a picture can't show. Then, on new lines, the review. ")
+REFS = ("The first {n} picture{s} {are} theirs, a reference and not the work: don't review {it}, but say under \"Asked\" where the work "
+        "differs from {it} in layout, colour, type or content. ")
+
+
+def build_body(kind: str, images: list[str], focus: str | None, m: dict, note: str = "", asks: str = "", refs: int = 0) -> dict:
+    text = PROMPTS[kind] + (note + " " if note else "")
+    if refs:
+        one = refs == 1
+        text += REFS.format(n=refs, s="" if one else "s", are="is" if one else "are", it="it" if one else "them")
+    text += (ASKED.format(asks=asks) if asks else "") + _FORMAT.format(unit=UNIT[kind])
     if focus:
         text += f" Pay extra attention to: {focus[:300]}"
     content = [{"type": "text", "text": text}] + [{"type": "image_url", "image_url": {"url": u}} for u in images]
@@ -91,14 +122,18 @@ def score(text: str) -> str | None:
     return m.group(1) if m else None
 
 
-async def review(path: str, root, focus: str | None = None, upstream: str | None = None, model: str | None = None) -> dict:
+async def review(path: str, root, focus: str | None = None, upstream: str | None = None, model: str | None = None,
+                 actions: list | None = None, asks: str = "", refs: list | None = None) -> dict:
+    """asks: what the user wants, in their words. refs: pictures they attached to show what they mean."""
     import asyncio
     t0 = time.monotonic()
-    kind, pngs = await asyncio.to_thread(collect, path, root)
-    pngs = pngs[:MAX_IMAGES]
-    images = await asyncio.to_thread(lambda: [encode(p) for p in pngs])
+    kind, pngs, note = await asyncio.to_thread(collect, path, root, actions)
+    total, pngs = len(pngs), pngs[:MAX_IMAGES]
+    refs = [q for q in map(Path, refs or []) if q.resolve() not in {x.resolve() for x in pngs}][-MAX_REFS:]
+    images = await asyncio.to_thread(lambda: [encode(p) for p in [*refs, *pngs]])
     m = await models.up(model)
-    body = build_body(kind, images, focus, m)
+    body = build_body(kind, images, focus, m, note, asks, len(refs))
+    seen = {"images": len(pngs), "of": total, "pictures": [str(x) for x in pngs], "type": kind}
     if m.get("cloud"):
         try:
             text = await cloud.complete(m, body["messages"], max_tokens=body["max_tokens"], timeout=TIMEOUT_S)
@@ -106,7 +141,7 @@ async def review(path: str, root, focus: str | None = None, upstream: str | None
             raise ValueError(str(e))
         if not text:
             raise ValueError("model returned no review")
-        return {"review": text[:CAP], "images": len(pngs), "type": kind, "score": score(text), "seconds": round(time.monotonic() - t0, 1)}
+        return {**seen, "review": text[:CAP], "score": score(text), "seconds": round(time.monotonic() - t0, 1)}
     try:
         with models.using(m):
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as s:
@@ -122,5 +157,4 @@ async def review(path: str, root, focus: str | None = None, upstream: str | None
         raise ValueError(f"bad model reply: {str(data)[:200]}")
     if not text:
         raise ValueError("model returned no review")
-    return {"review": text[:CAP], "images": len(pngs), "type": kind, "score": score(text),
-            "seconds": round(time.monotonic() - t0, 1)}
+    return {**seen, "review": text[:CAP], "score": score(text), "seconds": round(time.monotonic() - t0, 1)}

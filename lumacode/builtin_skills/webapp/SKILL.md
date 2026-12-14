@@ -10,9 +10,9 @@ description: Build or improve a small web app, page or interactive artifact. Gam
 1. **Name the main flow** in one line (for example: add a habit, tick today, see the streak). Everything serves it.
 2. **One file first.** A single `.html` with inline CSS and JS, no build step and no CDN, so it works offline and opens by double-click. Split files only when the user asks or it passes ~800 lines.
 3. **Build the flow end to end** before any polish.
-4. **Run `app_check`** on the page with the clicks that walk through the main flow: it uses a real browser and reports errors and a screenshot. Fix every error.
+4. **Run `app_check`** on the page with the clicks that walk through the main flow: it uses a real browser, reports errors, and shows you a picture of the whole page. Fix every error and everything that looks wrong.
 5. **Polish** (below), then run `app_check` again.
-6. **Run `visual_review`** on the page and fix every high-severity issue, then build and review once more. Stop after two review rounds.
+6. **Run `visual_review`** on the page, with `actions` that put some real content in it, so that it isn't judged empty. It sees every screen and the phone layout. Fix every high-severity issue, then build and review once more. Stop after two review rounds.
 7. **Reply** with the path, how to use it in two lines, and anything left out.
 
 ## Make it work

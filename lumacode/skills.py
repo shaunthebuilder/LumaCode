@@ -431,22 +431,22 @@ def to_dict(s: Skill) -> dict:
     return asdict(s)
 
 
-# ---------- per-kind enable and placement ----------
+# ---------- enable and placement ----------
 
 def available_tools() -> frozenset:
-    """Tools that exist: every kind's allow-list plus the luma MCP tools."""
+    """Tools that exist: the allow-list plus the luma MCP tools."""
     from lumacode import mcp_http
-    return frozenset(t for k in mcp_http.KINDS for t in mcp_http.ALLOW[k]) | frozenset(mcp_http.MCP_TOOLS)
+    return frozenset(mcp_http.ALLOW) | frozenset(mcp_http.MCP_TOOLS)
 
 
-def enabled(name: str, kind: str, home: Path | None = None) -> bool:
+def enabled(name: str, home: Path | None = None) -> bool:
     home = home or config.DATA
-    return kind in load_registry(home).get(name, {}).get("kinds", []) and (home / "skills" / name / "SKILL.md").is_file()
+    return bool(load_registry(home).get(name, {}).get("kinds")) and (home / "skills" / name / "SKILL.md").is_file()
 
 
 def kind_tools(kind: str) -> set[str]:
     from lumacode import mcp_http
-    return set(mcp_http.ALLOW[kind]) | set(mcp_http.MCP_TOOLS)
+    return set(mcp_http.ALLOW) | set(mcp_http.MCP_TOOLS)
 
 
 def mapped(required) -> set[str]:
@@ -485,8 +485,8 @@ def set_kinds(name: str, kinds: list[str], home: Path | None = None, available=N
     return reg[name]["kinds"]
 
 
-def place(qwen_home: Path, kind: str, home: Path | None = None, project: str | None = None, named=()) -> list[str]:
-    """Symlink the skills enabled for kind into <qwen_home>/skills (Qwen Code 0.29.7 follows symlinks).
+def place(qwen_home: Path, home: Path | None = None, project: str | None = None, named=()) -> list[str]:
+    """Symlink the skills that are on (or named by the user) into <qwen_home>/skills (Qwen Code 0.29.7 follows symlinks).
     A skill with a home folder gets a real folder instead: links to its files plus a SKILL.md that names the project."""
     home = home or config.DATA
     dest = Path(qwen_home) / "skills"
@@ -498,7 +498,7 @@ def place(qwen_home: Path, kind: str, home: Path | None = None, project: str | N
     names = []
     for name, entry in sorted(load_registry(home).items()):
         src = home / "skills" / name
-        if (kind in entry.get("kinds", []) or name in named) and (src / "SKILL.md").is_file():
+        if (entry.get("kinds") or name in named) and (src / "SKILL.md").is_file():
             defaults = list(home_vars(src).values()) if project else []
             if defaults:
                 (dest / name).mkdir()
@@ -548,12 +548,12 @@ def home_vars(skill_dir: Path) -> dict[str, str]:
     return out
 
 
-def project_env(project: str, kind: str, home: Path | None = None, named=()) -> dict[str, str]:
-    """Home-folder variables of the skills enabled for kind (or named by the user), all pointed at the project folder."""
+def project_env(project: str, home: Path | None = None, named=()) -> dict[str, str]:
+    """Home-folder variables of the skills that are on (or named by the user), all pointed at the project folder."""
     home = home or config.DATA
     env: dict[str, str] = {}
     for name, entry in load_registry(home).items():
-        if kind in entry.get("kinds", []) or name in named:
+        if entry.get("kinds") or name in named:
             for var in home_vars(home / "skills" / name):
                 env[var] = project
     return env
@@ -602,11 +602,11 @@ def skill_hosts(skill_dir: Path) -> set[str]:
     return out
 
 
-def project_hosts(kind: str, home: Path | None = None, named=()) -> list[str]:
-    """Hosts the skills enabled for kind (or named by the user) need, for the sandbox's network allow-list."""
+def project_hosts(home: Path | None = None, named=()) -> list[str]:
+    """Hosts the skills that are on (or named by the user) need, for the sandbox's network allow-list."""
     home = home or config.DATA
     hosts: set[str] = set()
     for name, entry in load_registry(home).items():
-        if (kind in entry.get("kinds", []) or name in named) and (home / "skills" / name / "SKILL.md").is_file():
+        if (entry.get("kinds") or name in named) and (home / "skills" / name / "SKILL.md").is_file():
             hosts |= skill_hosts(home / "skills" / name)
     return sorted(hosts)

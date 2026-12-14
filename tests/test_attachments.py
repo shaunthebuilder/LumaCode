@@ -11,7 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from lumacode import daemon as dm
 from lumacode.config import PORT
-from lumacode.daemon import Daemon, Session
+from lumacode.daemon import Daemon, Session, attached, prompt_pictures
 
 TOKEN = "ab" * 16
 H = {"Host": f"127.0.0.1:{PORT}", "X-Luma-Token": TOKEN}
@@ -120,14 +120,15 @@ def test_model_text_gets_block_user_event_does_not(tmp_path):
     (root / "attachments").mkdir(parents=True)
     (root / "attachments/report.pdf").write_bytes(b"%PDF")
     (root / "attachments/report.pdf.txt").write_text("page one\fpage two\f")
-    (root / "attachments/chart.png").write_bytes(PNG)
+    from PIL import Image
+    Image.new("RGB", (40, 30), "white").save(root / "attachments/chart.png")
     events, prompts = [], []
 
     class Acp:
         alive = True
 
         async def request(self, method, params):
-            prompts.append(params["prompt"][0]["text"])
+            prompts.append(params["prompt"])
             return {"stopReason": "end_turn"}
 
     async def emit(t, d):
@@ -135,17 +136,28 @@ def test_model_text_gets_block_user_event_does_not(tmp_path):
 
     async def noop():
         pass
-    s = SimpleNamespace(id="s1", meta={"dir": str(root), "kind": "build"}, emit=emit, ensure_acp=noop, wait_mcp=noop,
+    s = SimpleNamespace(id="s1", meta={"dir": str(root)}, emit=emit, ensure_acp=noop, wait_mcp=noop,
                         save=lambda: None, acp=Acp(), acp_sid="a1")
     for m in ("_follow_up", "_heard", "_fresh", "_turn"):
         setattr(s, m, getattr(Session, m).__get__(s))
     asyncio.run(Session._run_prompt(s, "summarise this", ["attachments/report.pdf", "attachments/chart.png"]))
     user = [d for t, d in events if t == "user"][0]
     assert user["text"] == "summarise this" and user["attachments"] == ["attachments/report.pdf", "attachments/chart.png"]
-    text = prompts[0]
+    text = prompts[0][0]["text"]
     assert "[Attached files]" in text
     assert "- attachments/report.pdf (PDF, 2 pages; text in attachments/report.pdf.txt; read_file shows the pages)" in text
-    assert "attachments/chart.png (image; look at it with read_file" in text
+    assert "<<<\npage one\npage two\n>>>" in text  # short enough to be in the message itself
+    assert "attachments/chart.png (picture 1 below)" in text
+    assert [p["type"] for p in prompts[0]] == ["text", "image"] and prompts[0][1]["mimeType"] == "image/jpeg"
+    assert s.meta["pictures"] == ["attachments/chart.png"]
+
+
+def test_long_attachments_stay_files(tmp_path):
+    (tmp_path / "long.txt").write_text("x" * 13000)
+    (tmp_path / "bad.png").write_bytes(b"not a picture")
+    out = attached(["long.txt", "bad.png"], tmp_path)
+    assert "long.txt" in out and "xxxx" not in out and "<<<" not in out
+    assert prompt_pictures(["bad.png"], tmp_path) == []
 
 
 # ---- zip pipeline: unzip, convert HEIC, load ------------------------------------
