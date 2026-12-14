@@ -26,6 +26,14 @@ TOKEN_FILE = DATA / "api.token"
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
 
+def with_homebrew(path: str) -> str:
+    """PATH with Homebrew's folder in it. An app opened from the Dock hands the daemon only the system folders,
+    and the sandbox launcher (srt) finds node through PATH, so without this every chat dies at its first prompt."""
+    if "/opt/homebrew/bin" in path.split(":"):
+        return path
+    return ":".join(["/opt/homebrew/bin", "/usr/local/bin"] + [d for d in path.split(":") if d and d != "/usr/local/bin"])
+
+
 def ensure_token() -> str:
     """Create api.token in the data home (32 hex, mode 600) if missing; return it."""
     import secrets

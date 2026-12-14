@@ -1585,7 +1585,8 @@ class Daemon:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     DATA.mkdir(parents=True, exist_ok=True)
-    from .config import ensure_profile
+    from .config import ensure_profile, with_homebrew
+    os.environ["PATH"] = with_homebrew(os.environ.get("PATH", ""))
     ensure_profile()
     d = Daemon()
     d.load()

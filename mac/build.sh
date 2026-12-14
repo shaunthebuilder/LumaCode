@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build LumaCode.app, zip it at the repo root, install to ~/Applications.
+# Build LumaCode.app, zip it at the repo root, install to /Applications.
 set -euo pipefail
 cd "$(dirname "$0")"
 VERSION=0.7
@@ -57,11 +57,12 @@ rm -f "$ROOT"/LumaCode-*.zip
 ditto -c -k --keepParent "$APP" "$ROOT/LumaCode-$VERSION.zip"
 echo "zip: $(du -h "$ROOT/LumaCode-$VERSION.zip" | cut -f1)"
 
-DEST="$HOME/Applications/LumaCode.app"
-mkdir -p "$HOME/Applications"
+# One copy on the Mac: /Applications. Updating it in place needs no admin; only the first install does.
+DEST="/Applications/LumaCode.app"
 if [ -d "$DEST" ]; then
   rsync -a --delete "$APP/" "$DEST/"
 else
   cp -R "$APP" "$DEST"
 fi
-echo "installed to ~/Applications/LumaCode.app"
+rm -rf build
+echo "installed to $DEST"

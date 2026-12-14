@@ -28,6 +28,7 @@ class AcpClient:
 
     async def start(self, argv: list[str], cwd: str, env: dict, stderr_path: str) -> None:
         self._stderr = open(stderr_path, "ab")
+        self._stderr_from = self._stderr.seek(0, 2)  # the file is shared by every start of this chat's agent
         self.proc = await asyncio.create_subprocess_exec(
             *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=self._stderr, limit=1 << 25)
@@ -93,7 +94,17 @@ class AcpClient:
                         fut.set_result(msg.get("result") or {})
         for fut in self._pending.values():
             if not fut.done():
-                fut.set_exception(AcpError("agent process exited"))
+                fut.set_exception(AcpError("agent process exited" + self._last_words()))
+
+    def _last_words(self) -> str:
+        """What the agent printed last before it died: usually the reason."""
+        try:
+            with open(self._stderr.name, "rb") as f:
+                f.seek(self._stderr_from)
+                lines = [x.strip() for x in f.read().decode(errors="replace").splitlines() if x.strip()]
+        except (OSError, AttributeError):
+            return ""
+        return f": {lines[-1][:300]}" if lines else ""
 
     async def close(self) -> None:
         if self.proc is not None:
