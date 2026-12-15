@@ -47,6 +47,13 @@
 
     <div id="reconnect" class="reconnect muted" role="status" hidden>Reconnecting…</div>
     <section id="panel" class="panel" hidden aria-live="polite"></section>
+    <div id="find" class="find" role="search" hidden>
+      <input id="find-input" type="text" aria-label="Find in this chat" placeholder="Find in this chat" autocomplete="off" spellcheck="false">
+      <span id="find-count" class="muted" role="status"></span>
+      <button id="find-prev" type="button" class="btn quiet" aria-label="Previous match">↑</button>
+      <button id="find-next" type="button" class="btn quiet" aria-label="Next match">↓</button>
+      <button id="find-close" type="button" class="btn quiet" aria-label="Close">✕</button>
+    </div>
     <section id="transcript" class="transcript" aria-live="polite" aria-label="Transcript">
       <div id="empty" hidden></div>
     </section>
@@ -164,8 +171,8 @@
 </dialog>
 
 <dialog id="palette" class="palette" aria-label="Command palette">
-  <label for="pal-input" class="sr-only">Search sessions and actions</label>
-  <input id="pal-input" type="text" placeholder="Jump to a session or run an action" autocomplete="off" spellcheck="false" role="combobox" aria-controls="pal-list" aria-expanded="true">
+  <label for="pal-input" class="sr-only">Search chats and actions</label>
+  <input id="pal-input" type="text" placeholder="Search your chats, or run an action" autocomplete="off" spellcheck="false" role="combobox" aria-controls="pal-list" aria-expanded="true">
   <ul id="pal-list" class="pal-list" role="listbox" aria-label="Results"></ul>
 </dialog>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>

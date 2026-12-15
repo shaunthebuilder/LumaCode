@@ -773,7 +773,7 @@ function bootLoops() {
 }
 
 // ---- command palette --------------------------------------------------------
-const pal = { items: [], sel: 0 };
+const pal = { items: [], sel: 0, hits: [], asked: "" };  // hits: what the service found inside chats, for the words in asked
 function fuzzy(q, text) {
   if (!q) return 1;
   text = text.toLowerCase(); let score = 0, at = -1, run = 0;
@@ -798,33 +798,121 @@ function renderPalette() {
   const q = $("pal-input").value.trim().toLowerCase();
   const all = [...palActions(), ...state.sessions.filter((s) => !(s.chat ? isTestDir("", [s]) : isTestDir(s.dir))).sort(byNewest).map((s) => ({
     label: displayTitle(s), hint: (s.chat ? "Chat" : basename(s.dir)) + " · " + rel(s.created), session: true, run: () => openSession(s.id) }))];
-  pal.items = all.map((it) => [fuzzy(q, it.label + " " + it.hint), it]).filter(([sc]) => sc > 0)
-    .sort((a, b) => (q ? b[0] - a[0] : 0)).map(([, it]) => it).slice(0, 40);
+  // A title with the very words in it comes first, then what was said inside chats, then titles that only nearly match.
+  const words = q.split(/\s+/), plain = (it) => words.every((w) => it.label.toLowerCase().includes(w));
+  const near = all.map((it) => [fuzzy(q, it.label + " " + it.hint), it]).filter(([sc]) => sc > 0).sort((a, b) => (q ? b[0] - a[0] : 0)).map(([, it]) => it);
+  const named = q ? near.filter(plain) : near;
+  const inside = q !== pal.asked ? [] : pal.hits.map((h) => [h, state.sessions.find((s) => s.id === h.id)]).filter(([, s]) => s)
+    .map(([h, s]) => ({ label: displayTitle(s), hint: `${s.chat ? "Chat" : basename(s.dir)} · ${rel(s.created)}`, line: h, session: true,
+      run: async () => { await openSession(s.id); openFind(h.find, true); } }));
+  pal.items = [...named, ...inside, ...(q && !named.length && !inside.length ? near : [])].slice(0, 40);
   pal.sel = Math.min(pal.sel, Math.max(0, pal.items.length - 1));
   const ul = $("pal-list"); ul.replaceChildren();
   if (!pal.items.length) { ul.append(el("li", "pal-none", "Nothing matches.")); return; }
   pal.items.forEach((it, i) => {
     const li = el("li", "pal-item"); li.id = "pal-" + i; li.setAttribute("role", "option");
     li.setAttribute("aria-selected", String(i === pal.sel));
-    li.append(el("span", "pal-act", it.session ? "" : "›"), el("span", "pal-label", it.label), el("span", "pal-hint", it.hint));
+    li.append(el("span", "pal-act", it.session ? "" : "›"), palText(it), el("span", "pal-hint", it.hint));
     li.addEventListener("mousedown", (e) => { e.preventDefault(); pal.sel = i; runPalette(); });
     ul.append(li);
   });
   $("pal-input").setAttribute("aria-activedescendant", "pal-" + pal.sel);
   $("pal-" + pal.sel)?.scrollIntoView({ block: "nearest" });
 }
+function palText(it) {
+  const t = el("span", "pal-label", it.label);
+  if (!it.line) return t;
+  const l = el("span", "pal-line", `${it.line.who}: `), i = it.line.line.toLowerCase().indexOf(it.line.find);
+  if (i < 0) l.append(it.line.line);
+  else l.append(it.line.line.slice(0, i), el("mark", "", it.line.line.slice(i, i + it.line.find.length)), it.line.line.slice(i + it.line.find.length));
+  t.append(l);
+  return t;
+}
+async function palSearch() {
+  const q = $("pal-input").value.trim().toLowerCase();
+  if (q.length < 2 && q) return;
+  try {
+    const hits = await api("GET", `/search?q=${encodeURIComponent(q)}`);  // with no words it only gets ready
+    if (q && q === $("pal-input").value.trim().toLowerCase()) { pal.hits = hits; pal.asked = q; renderPalette(); }
+  } catch {}
+}
 function openPalette() {
   const d = $("palette"); if (d.open) { d.close(); return; }
-  $("pal-input").value = ""; pal.sel = 0; renderPalette(); d.showModal(); $("pal-input").focus();
+  $("pal-input").value = ""; pal.sel = 0; renderPalette(); d.showModal(); $("pal-input").focus(); palSearch();
 }
 function runPalette() { const it = pal.items[pal.sel]; $("palette").close(); if (it) it.run(); }
 function bootPalette() {
-  $("pal-input").addEventListener("input", () => { pal.sel = 0; renderPalette(); });
+  let soon;
+  $("pal-input").addEventListener("input", () => { pal.sel = 0; renderPalette(); clearTimeout(soon); soon = setTimeout(palSearch, 120); });
   $("pal-input").addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const n = pal.items.length || 1; pal.sel = (pal.sel + (e.key === "ArrowDown" ? 1 : -1) + n) % n; renderPalette(); }
     else if (e.key === "Enter") { e.preventDefault(); runPalette(); }
   });
   $("palette").addEventListener("click", (e) => { if (e.target === $("palette")) $("palette").close(); });
+}
+
+// ---- find in this chat --------------------------------------------------------
+// Marks matches without touching the page (CSS highlights), also where a match runs across bold or a link.
+const find = { hits: [], at: -1 };
+function findRanges(q) {
+  const out = [], blocks = new Map();
+  const w = document.createTreeWalker(transcript(), NodeFilter.SHOW_TEXT, (n) => n.parentElement.closest(".tool, .thinking, .sr-only, [hidden], button, textarea") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
+  for (let n; (n = w.nextNode());) {
+    const b = n.parentElement.closest("p, li, pre, td, th, h1, h2, h3, h4, blockquote, summary, div") || transcript();
+    (blocks.get(b) || blocks.set(b, []).get(b)).push(n);
+  }
+  for (const nodes of blocks.values()) {
+    const text = nodes.map((n) => n.data).join("").toLowerCase().replace(/\s/g, " ");
+    for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + q.length)) {
+      const r = new Range();
+      const set = (how, pos, end) => { for (const n of nodes) { if (pos < n.length || (end && pos === n.length)) { r[how](n, pos); return; } pos -= n.length; } };
+      set("setStart", i, false); set("setEnd", i + q.length, true);
+      out.push(r);
+    }
+  }
+  return out;
+}
+function runFind(last) {
+  const q = $("find-input").value.toLowerCase().replace(/\s+/g, " ").trim();
+  find.hits = q ? findRanges(q) : []; find.at = -1;
+  window.CSS?.highlights?.set("found", new Highlight(...find.hits));
+  if (find.hits.length) stepFind(last ? -1 : 1); else { CSS.highlights?.delete("found-now"); $("find-count").textContent = q ? "Not found" : ""; }
+}
+function stepFind(by) {
+  const n = find.hits.length;
+  if (!n) return;
+  find.at = find.at < 0 ? (by > 0 ? 0 : n - 1) : (find.at + by + n) % n;
+  const r = find.hits[find.at], box = r.startContainer.parentElement;
+  if (!box?.isConnected) return runFind();  // the chat moved on
+  for (let d = box.closest("details:not([open])"); d; d = d.parentElement?.closest("details:not([open])")) d.open = true;
+  window.CSS?.highlights?.set("found-now", new Highlight(r));
+  box.scrollIntoView({ block: "center" });
+  $("find-count").textContent = `${find.at + 1} of ${n}`;
+}
+function openFind(q, last) {
+  if (!state.current || state.panel) return;
+  $("find").hidden = false;
+  if (q) $("find-input").value = q;
+  $("find-input").focus(); $("find-input").select();
+  runFind(last);
+}
+function closeFind() {
+  if ($("find").hidden) return;
+  $("find").hidden = true; find.hits = [];
+  window.CSS?.highlights?.delete("found"); window.CSS?.highlights?.delete("found-now");
+  $("input").focus();
+}
+function bootFind() {
+  $("find-input").addEventListener("input", () => runFind());
+  $("find").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeFind(); }
+    else if (e.key === "Enter" && e.target === $("find-input")) { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
+  });
+  $("find-next").addEventListener("click", () => stepFind(1)); $("find-prev").addEventListener("click", () => stepFind(-1));
+  $("find-close").addEventListener("click", closeFind);
+  document.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f" && state.current && !state.panel) { e.preventDefault(); openFind(); }
+  });
 }
 
 // ---- composer placeholder and meta ------------------------------------------
@@ -1987,6 +2075,7 @@ async function openSession(id, again = false) {  // again: the connection droppe
   if (late()) return;
   if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
   state.retry = 0; $("reconnect").hidden = true;
+  if (!again) closeFind();
   keepBox();
   state.current = s;
   syncHome();
@@ -2520,7 +2609,7 @@ function boot() {
   if (!TOKEN) { showNoToken(); return; }
   applyTheme();
   $("app").hidden = false;
-  bootHome(); bootPalette(); syncHome();
+  bootHome(); bootPalette(); bootFind(); syncHome();
   bootModelPicker("h"); bootModelPicker("c");
   $("search-btn").addEventListener("click", openPalette);
   skillMenu($("input")); loadSkills();

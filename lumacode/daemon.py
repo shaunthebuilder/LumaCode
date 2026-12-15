@@ -34,7 +34,7 @@ from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, LOG_FILE, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
-from . import drafts, mcp_http, outside, pursue, undo, webproxy
+from . import drafts, mcp_http, outside, pursue, search, undo, webproxy
 CONTEXT_WINDOW = 131072  # the model's real limit
 VISION_MODELS = {"qwen4-35b-a3b"}  # Splash /v1/models: vision true, input text+image+pdf
 # A ceiling, not the trigger: Qwen Code keeps 33K free for its summary, so it compacts at about 98K. Tests lower it.
@@ -1464,6 +1464,11 @@ class Daemon:
             if err := apply_config(s, {k: b[k] for k in ("model", "effort") if k in b}):
                 return web.json_response({"error": err}, status=400)
             return web.json_response(summary(s), status=201)
+
+        @r.get("/search")
+        async def find_chats(req):
+            newest = sorted(self.sessions.values(), key=lambda s: s.meta.get("created") or "", reverse=True)
+            return web.json_response(await asyncio.to_thread(search.find, [(s.id, s.events) for s in newest], req.query.get("q", "")[:200]))
 
         @r.post("/sessions/{sid}/config")
         async def config_s(req):
