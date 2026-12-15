@@ -22,8 +22,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT))
-API = "http://127.0.0.1:7788"
-TOKEN_FILE = Path.home() / "Library/Application Support/LumaCode/api.token"
+PORT = os.environ.get("LUMA_PORT", "7788")  # with LUMACODE_HOME: run against a private copy, not the one in use
+API = f"http://127.0.0.1:{PORT}"
+TOKEN_FILE = Path(os.environ.get("LUMACODE_HOME") or Path.home() / "Library/Application Support/LumaCode") / "api.token"
 DENY_AFTER_S = 90
 TEXT_EXT = {".md", ".txt", ".html", ".htm", ".docx", ".pptx"}
 
@@ -31,7 +32,7 @@ TEXT_EXT = {".md", ".txt", ".html", ".htm", ".docx", ".pptx"}
 # ---------------------------------------------------------------- daemon client
 def api(method: str, path: str, body: dict | None = None, tries: int = 20):
     data = json.dumps(body).encode() if body is not None else None
-    hdr = {"X-Luma-Token": TOKEN_FILE.read_text().strip(), "Host": "127.0.0.1:7788",
+    hdr = {"X-Luma-Token": TOKEN_FILE.read_text().strip(), "Host": f"127.0.0.1:{PORT}",
            "Content-Type": "application/json"}
     for i in range(tries):
         try:
@@ -69,7 +70,7 @@ class Ctx:
         return [p for p in self.changed() if p.suffix.lower() == ext]
 
     def emails(self) -> list[dict]:
-        return [e for e in self.events if e.get("type") == "email"]
+        return [e for e in self.events if e.get("type") in ("email", "draft")]  # a draft card; "email" until 0.7
 
     def reply(self) -> str:
         return assistant_text(self.events)

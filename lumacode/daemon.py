@@ -134,12 +134,71 @@ def _event(line: str) -> dict | None:
     return ev if isinstance(ev, dict) else None
 
 
+SAVE_EVERY, SAVE_AT = 2, 4000  # streamed text is saved after this many seconds or characters
+
+
+def _piece(ev: dict) -> tuple[str, str] | None:
+    """(kind, text) of a streamed piece of a reply or a thought that carries nothing else."""
+    u = ev.get("update") if ev.get("type") == "update" and len(ev) == 3 else None
+    if not isinstance(u, dict) or len(u) != 2 or u.get("sessionUpdate") not in ("agent_message_chunk", "agent_thought_chunk"):
+        return None
+    c = u.get("content")
+    return (u["sessionUpdate"], c["text"]) if isinstance(c, dict) and len(c) == 2 and c.get("type") == "text" and isinstance(c.get("text"), str) else None
+
+
+def join_pieces(lines) -> list[str]:
+    """Saved events with the neighbouring pieces of one text as one event. Nine lines in ten were a single token."""
+    out, last, parts = [], None, []
+
+    def close():
+        if last:
+            last["update"]["content"]["text"] = "".join(parts)
+            out.append(json.dumps(last))
+    for line in lines:
+        ev = _event(line) if "_chunk" in line else None
+        p = _piece(ev) if ev else None
+        if not p:
+            close()
+            last = None
+            out.append(line)
+        elif last and last["update"]["sessionUpdate"] == p[0]:
+            parts.append(p[1])
+        else:
+            close()
+            last, parts = ev, [p[1]]
+    close()
+    return out
+
+
+def _told(lines) -> list[str]:
+    """What the lines say, however the text is cut up: to check a joined file against the one it replaces."""
+    out, kind = [], None
+    for line in lines:
+        p = _piece(_event(line) or {})
+        if p and p[0] == kind:
+            out[-1] += p[1]
+        else:
+            out.append(p[1] if p else line)
+        kind = p and p[0]
+    return out
+
+
+class _Hold:
+    """Takes a new reader's place while it's sent the saved events, so what happens meanwhile follows them."""
+
+    def __init__(self):
+        self.late: list[dict] = []
+
+    async def send_json(self, ev: dict) -> None:
+        self.late.append(ev)
+
+
 class Session:
     def __init__(self, daemon: "Daemon", meta: dict):
         self.d = daemon
         self.meta = meta
         self.dir = SESSIONS / meta["id"]
-        self.events = self.dir / "events.jsonl"
+        self._events, self.waiting = self.dir / "events.jsonl", None
         self.acp: AcpClient | None = None
         self.acp_sid: str | None = None
         self.queue: asyncio.Queue = asyncio.Queue()
@@ -183,10 +242,52 @@ class Session:
     def nevents(self) -> int:
         return sum(1 for _ in open(self.events)) if self.events.exists() else 0
 
+    @property
+    def events(self) -> Path:
+        """The saved events, with nothing left waiting: whoever reads the file sees all of it."""
+        self.flush()
+        return self._events
+
+    def flush(self) -> None:
+        w, self.waiting = self.waiting, None
+        if w:
+            self._write(w)
+
+    def _write(self, ev: dict) -> None:
+        with open(self._events, "a") as f:
+            f.write(json.dumps(ev) + "\n")
+
+    def _keep(self, ev: dict) -> None:
+        """Save an event. Streamed text is gathered first, because a line for each token made a day's loop 550 MB."""
+        p, w = _piece(ev), self.waiting
+        if p and w and w["update"]["sessionUpdate"] == p[0] and len(w["update"]["content"]["text"]) < SAVE_AT:
+            w["update"]["content"]["text"] += p[1]
+            return
+        self.flush()
+        if p:
+            self.waiting = json.loads(json.dumps(ev))
+            asyncio.get_running_loop().call_later(SAVE_EVERY, self.flush)
+        else:
+            self._write(ev)
+
+    def join_saved(self) -> None:
+        """Once for each chat from before that: the same words in about a fifth of the space. Checked before it's swapped in."""
+        if self.meta.get("joined") or not self._events.exists():
+            return
+        old = self._events.read_text().splitlines()
+        new = join_pieces(old)
+        if len(new) < len(old):
+            if _told(new) != _told(old):
+                return log.warning("chat %s: the joined events don't match; left as they were", self.id)
+            tmp = self._events.with_suffix(".tmp")
+            tmp.write_text("\n".join(new) + "\n")
+            os.replace(tmp, self._events)
+        self.meta["joined"] = True
+        self.save()
+
     async def emit(self, kind: str, data: dict) -> None:
         ev = {"ts": now(), "type": kind, **data}
-        with open(self.events, "a") as f:
-            f.write(json.dumps(ev) + "\n")
+        self._keep(ev)
         dead = []
         for ws in self.subscribers:
             try:
@@ -976,6 +1077,7 @@ class Daemon:
             raise ValueError("its id isn't the name of its folder")
         s = Session(self, meta)
         self.sessions[s.id] = s
+        s.join_saved()
         if meta.get("status") == "active" and meta.get("acp_sessions"):
             old = meta["acp_sessions"][-1]
             if not old.get("ended"):
@@ -1470,10 +1572,16 @@ class Daemon:
             s = sess(req)
             ws = web.WebSocketResponse(heartbeat=30, protocols=("luma",))
             await ws.prepare(req)
-            since = int(req.query.get("since", 0))
-            if s.events.exists():
-                for l in s.events.read_text().splitlines()[since:]:
+            since, first = int(req.query.get("since", 0)), _Hold()
+            saved = s.events.read_text().splitlines()[since:] if s.events.exists() else []
+            s.subscribers.add(first)
+            try:
+                for l in saved:
                     await ws.send_str(l)
+                while first.late:
+                    await ws.send_json(first.late.pop(0))
+            finally:
+                s.subscribers.discard(first)
             s.subscribers.add(ws)
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
@@ -1783,7 +1891,7 @@ class Daemon:
 
     async def close_streams(self) -> None:
         """Tell every open browser stream we are going away, so shutdown does not wait on them."""
-        wss = [ws for s in self.sessions.values() for ws in list(s.subscribers)]
+        wss = [ws for s in self.sessions.values() for ws in list(s.subscribers) if hasattr(ws, "close")]
         for s in self.sessions.values():
             s.subscribers.clear()
         if wss:
@@ -1804,6 +1912,7 @@ class Daemon:
                     await s.emit("turn_end", {"stopReason": "interrupted", "seconds": secs})
                 except Exception:
                     log.exception("interrupt notice failed")
+            getattr(s, "flush", lambda: None)()
         await self.close_streams()
         workers = [s.worker for s in self.sessions.values() if getattr(s, "worker", None) and not s.worker.done()]
         for w in workers:

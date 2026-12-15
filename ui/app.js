@@ -1862,9 +1862,9 @@ function bootPreview() {
 }
 
 // ---- session open / stream --------------------------------------------------
-async function openSession(id) {
+async function openSession(id, again = false) {  // again: the connection dropped, so the same chat is read afresh
   const mine = state.opening = {}, late = () => state.opening !== mine;  // another chat was picked while this one loaded
-  showPanel(null);
+  if (!again) showPanel(null);
   const s = await api("GET", `/sessions/${id}`);
   if (late()) return;
   if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
@@ -1894,7 +1894,15 @@ async function openSession(id) {
   connect(id);
   syncComposer();
   settleNotes();
-  $("input").focus();
+  if (!again) $("input").focus();
+}
+
+// Text is saved in larger pieces than it's shown in, so there's no telling which of it got here before the connection
+// dropped. Reading the chat again is quick and can't double or lose any.
+async function rejoin(id) {
+  const t = transcript(), at = t.scrollTop, end = t.scrollHeight - at - t.clientHeight < 80;
+  await openSession(id, true);
+  if (!end) t.scrollTop = at;
 }
 
 function connect(id) {
@@ -1913,7 +1921,7 @@ function connect(id) {
     const wait = Math.min(10, 2 ** state.retry) * 1000;  // 1, 2, 4, 8, 10 s
     state.retry++;
     $("reconnect").hidden = false;
-    setTimeout(() => { if (state.ws === ws && state.current?.id === id) connect(id); }, wait);
+    setTimeout(() => { if (state.ws === ws && state.current?.id === id) rejoin(id).catch(() => ws.onclose()); }, wait);
   };
 }
 
