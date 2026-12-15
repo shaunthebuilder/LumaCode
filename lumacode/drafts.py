@@ -2,9 +2,13 @@
 of each draft is in the chat's meta, every version in its events."""
 from __future__ import annotations
 
+import asyncio
 import difflib
 import json
 import re
+import sys
+
+from . import config, crafts
 
 FORMATS = ("email", "message", "post", "letter", "text")
 FIELDS = ("title", "subject", "to", "cc")
@@ -19,7 +23,7 @@ _FENCE = re.compile(r"^```\w*\n(.*)\n```$", re.S)
 
 def faults(d: dict) -> list[str]:
     """What the model should fix, in words it can act on. Length isn't one: a word limit made it rewrite good emails."""
-    out, text = [], d["text"]
+    out, text = [], "\n".join(x for x in d["text"].splitlines() if not x.lstrip().startswith(">"))
     if DASH.search(text):
         out.append("uses an em or en dash as a dash; use a comma, full stop or parentheses")
     for m in dict.fromkeys(x.group(0).lower() for x in SLOP.finditer(text)):
@@ -30,6 +34,46 @@ def faults(d: dict) -> list[str]:
         if not d["subject"]:
             out.append("no subject line")
     return out
+
+
+PLAIN = {"in order to": "to", "due to the fact that": "because", "in the event that": "if", "at this point in time": "now",
+         "prior to": "before", "subsequent to": "after"}
+_PLAIN = re.compile(r"\b(" + "|".join(PLAIN) + r")\b", re.I)
+# The voice checker raises many "look again" points. These are the ones worth writing the text again for.
+WORTH = {"over the 40 ceiling": (), "idiom that does not travel": (), "contraction in considered writing": ("email", "letter")}
+
+
+def tidy(text: str) -> str:
+    """Mend what needs no judgement, so the model doesn't write the whole text again for it. Quoted lines and code stay."""
+    out, code = [], False
+    for line in text.split("\n"):
+        if line.lstrip().startswith("```"):
+            code = not code
+        elif not code and not line.lstrip().startswith(">"):
+            line = re.sub(r"(?<=\S)\s+[—–]\s+(?=\S)|(?<=\w)—(?=\w)", ", ", line)
+            line = _PLAIN.sub(lambda m: PLAIN[m[0].lower()].capitalize() if m[0][0].isupper() else PLAIN[m[0].lower()], line)
+        out.append(line)
+    return "\n".join(out)
+
+
+async def voice_faults(d: dict) -> list[str]:
+    """What the owner's own voice checker says, when their voice skill has one."""
+    voice = await asyncio.to_thread(crafts.voice_skill)
+    script = config.DATA / "skills" / voice / "scripts" / "check.py"
+    if not voice or d["format"] not in ("email", "letter", "message") or not script.is_file():
+        return []
+    try:
+        p = await asyncio.create_subprocess_exec(sys.executable, "-I", str(script), *(["--notes"] if d["format"] == "message" else []),
+                                                 stdin=-1, stdout=-1, stderr=-3)
+    except OSError:
+        return []
+    try:
+        out, _ = await asyncio.wait_for(p.communicate(d["text"].encode()), 5)
+    except (asyncio.TimeoutError, OSError):
+        p.kill()
+        return []
+    flags = [x[2:] for x in out.decode("utf-8", "replace").splitlines() if x.startswith("- ")]
+    return [f for f in flags if any(k in f and (not only or d["format"] in only) for k, only in WORTH.items())][:6]
 
 
 def _clean(args: dict) -> dict:
@@ -49,7 +93,7 @@ def _clean(args: dict) -> dict:
             text = text[m.end():].lstrip("\n")
         if not text.strip():
             raise ValueError("text has only the address lines; add the email itself")
-    d["text"] = text
+    d["text"] = text if d["format"] == "text" else tidy(text)
     return d
 
 
@@ -102,11 +146,15 @@ def recap(meta: dict) -> str:
 
 async def call(sess, args: dict) -> str:
     d = put(sess.meta, args)
-    fix = faults(d)
+    fix = faults(d) + await voice_faults(d)
     if save := getattr(sess, "save", None):
         save()
     await sess.emit("draft", {**d, "words": len(re.findall(r"\w[\w'’.-]*", d["text"])), "notes": fix})
     r = {"id": d["id"], "version": d["v"], "note": "Shown to the user in a card. Now end your turn without a word about it, unless the user has to decide something."}
-    if fix:
-        r["fix"] = fix
+    # Once per draft and turn: asked again and again, the model goes round in circles over a matter of taste.
+    asked = sess.__dict__.setdefault("fixes_asked", set())
+    key = (d["id"], getattr(sess, "turn_since", 0))
+    if fix and key not in asked:
+        asked.add(key)
+        r["fix"], r["note"] = fix, "Shown to the user in a card. Mend only these: call draft once more with this id and the whole text, then end your turn."
     return json.dumps(r, separators=(",", ":"), ensure_ascii=False)

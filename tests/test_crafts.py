@@ -74,14 +74,14 @@ def test_injection_once_per_session(home):
     first, second = s.acp.sent
     assert first.startswith("[Harness] Craft guide for this task, from the deck skill. Follow it.\n")
     assert "from the email skill" in first and "[End of guide]" in first and "---\nname:" not in first
-    assert "call the skill tool with name study" in first and "use the draft tool instead" not in first and crafts.PASTE in first
+    assert "This is the study skill." in first and crafts.WRITE_ONCE in first and "use the draft tool instead" not in first and crafts.PASTE in first
     assert first.endswith("Make a deck and write an email to Sam")
     assert second == "Now a shorter email"
     evs = [json.loads(l) for l in s.events.read_text().splitlines()]
     users = [e["text"] for e in evs if e["type"] == "user"]
     assert users == ["Make a deck and write an email to Sam", "Now a shorter email"]
-    assert [e["text"] for e in evs if e["type"] == "notice"] == ["Using the deck guide", "Using the email guide"]
-    assert s.meta["crafts"] == ["deck", "email"]
+    assert [e["text"] for e in evs if e["type"] == "notice"] == ["Using the deck guide", "Using the email guide", "Using the study guide"]
+    assert s.meta["crafts"] == ["deck", "email", "study"]
 
 
 def test_disabled_skill_not_injected(home):
@@ -206,3 +206,19 @@ def test_the_voice_skill_says_how_not_what(home):
     crafts.save_settings({"voice_skill": "myvoice"}, home)
     pre, picked = crafts.preamble("Write an email to Sam in /myvoice", [], home)
     assert picked == ["myvoice", "email"] and crafts.PASTE in pre and "call the skill tool" not in pre
+
+
+def test_an_email_gets_the_voice_and_its_examples_at_once(home):
+    v = home / "skills" / "myvoice"
+    (v / "references").mkdir(parents=True)
+    (v / "SKILL.md").write_text("---\nname: myvoice\ndescription: x\n---\nBe plain.\n")
+    (v / "references" / "examples.md").write_text("Like this one.")
+    reg = crafts.skills.load_registry(home)
+    reg["myvoice"] = {"kinds": ["write"], "source": "user"}
+    crafts.skills.save_registry(reg, home)
+    crafts.save_settings({"voice_skill": "myvoice"}, home)
+    pre, picked = crafts.preamble("Draft a reply to Sam", [], home)
+    assert picked == ["email", "myvoice"] and "Like this one." in pre and crafts.WRITE_ONCE in pre and "call the skill tool" not in pre
+    assert crafts.preamble("Draft a reply to Ana", picked, home) == ("", [])
+    pre, picked = crafts.preamble("Make a deck on sales", [], home)
+    assert "call the skill tool with name myvoice" in pre and "myvoice" not in picked

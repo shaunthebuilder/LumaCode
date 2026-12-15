@@ -119,6 +119,28 @@ PASTE = ("[Harness] Where this skill says to write a text or HTML file for the u
          "give the text with the draft tool instead.\n")
 
 
+WRITE_ONCE = ("[Harness] That is all of the voice skill you need, so don't load it or open its files. Write the text once, straight "
+              "into the draft tool: not to a file first, and without running a checking script. The draft tool checks it.\n")
+EXAMPLES_CAP = 12000
+
+
+def voice_guide(voice: str, home: Path | None = None, project: str | None = None) -> str:
+    """The voice skill with its examples. Left to itself the model loads the skill, then opens the examples, writes a
+    file, runs the skill's checker and writes it all again as a draft: 10 model calls for one email (1215-eaf2ab)."""
+    more = (home or config.DATA) / "skills" / voice / "references" / "examples.md"
+    try:
+        shown = f"\n\n[references/examples.md]\n{more.read_text()[:EXAMPLES_CAP]}"
+    except OSError:
+        shown = ""
+    return body(voice, home, project) + shown
+
+
+def voice_skill(home: Path | None = None) -> str:
+    """The skill that says how the owner writes, or "" when there's none or it's switched off."""
+    v = load_settings(home).get("voice_skill")
+    return v if isinstance(v, str) and v and skills.enabled(v, home) else ""
+
+
 def preamble(text: str, done: list[str], home: Path | None = None, attachments=(),
              project: str | None = None, again=(), chat: bool = False) -> tuple[str, list[str]]:
     """Return (prefix, newly injected crafts). done is the session's already-injected list; again names guides it
@@ -137,7 +159,16 @@ def preamble(text: str, done: list[str], home: Path | None = None, attachments=(
     out = "".join((f"[Harness] The user picked the {c} skill. Its full instructions are below, so don't load it or any "
                    f"other skill with the skill tool unless these instructions say to. Follow them.\n"
                    if c in named else f"[Harness] Craft guide for this task, from the {c} skill. Follow it.\n")
-                  + f"{body(c, home, project)}\n[End of guide]\n{'' if c in skills.BUILTIN_KINDS else PASTE}\n" for c in picked)
-    if voice and voice not in picked and voice not in done and VOICE_CRAFTS & set(picked) and skills.enabled(voice, home):
+                  + (f"{voice_guide(c, home, project)}\n[End of guide]\n{WRITE_ONCE}" if c == voice and "email" in picked
+                     else f"{body(c, home, project)}\n[End of guide]\n")
+                  + f"{'' if c in skills.BUILTIN_KINDS else PASTE}\n" for c in picked)
+    if voice and voice not in picked and voice not in done and "email" in picked and skills.enabled(voice, home):
+        try:
+            out += (f"[Harness] Write in the owner's voice. This is the {voice} skill.\n{voice_guide(voice, home, project)}\n"
+                    f"[End of guide]\n{WRITE_ONCE}{PASTE}\n")
+            picked.append(voice)
+        except OSError:
+            pass
+    elif voice and voice not in picked and voice not in done and VOICE_CRAFTS & set(picked) and skills.enabled(voice, home):
         out += f"[Harness] Write all text in the owner's voice: call the skill tool with name {voice} before writing.\n{PASTE}\n"
     return out, picked
