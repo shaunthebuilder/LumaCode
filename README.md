@@ -4,7 +4,7 @@ LumaCode is a local-first agent harness for Qwen4 on Apple Silicon. It runs codi
 
 ## Download
 
-[LumaCode-0.7.zip](LumaCode-0.7.zip) is the native Mac app: a window onto the LumaCode UI with a menu-bar item, approval notifications you can answer in place, a Dock badge for pending approvals, and Option+Cmd+L to bring it forward. It is ad-hoc signed, so the first launch needs right-click > Open.
+[LumaCode-0.7.zip](LumaCode-0.7.zip) is the native Mac app: a window onto the LumaCode UI with a menu-bar item, approval notifications you can answer in place, a Dock badge for pending approvals, and Option+Cmd+L to bring it forward. It isn't notarized by Apple, so macOS blocks the first launch: try to open it once, then go to System Settings > Privacy & Security and click Open Anyway ([why](https://developer.apple.com/news/?id=saqachfa)).
 
 It has seven parts:
 
@@ -106,6 +106,20 @@ The draft appears as a card. **Copy** puts formatted text on the clipboard for y
 
 Chats without a folder sit under Chats in the sidebar. Anything they make stays inside LumaCode's own data. Deleting the chat erases all of it, so move a file you want to keep first. Right-click a project, or press its `…` button, to start a task there, show the folder in Finder or delete the project. Deleting erases its chats from LumaCode for good, with a few seconds to undo. The folder and everything in it stay where they are.
 
+### Find something you said
+
+Press Cmd+K and type. The search covers chat titles, your messages, replies, drafts and the names of files, and opens the chat at that line. Cmd+F finds words in the open chat. The inside of files isn't searched.
+
+### See what changed, and undo it
+
+When a task has changed files, a line under it says how many. **Review** shows each change, also the words of Word, PowerPoint and Excel files. **Undo** puts the files back as they were before the task, and pressing it again redoes them. A file you changed since is left alone.
+
+LumaCode keeps the earlier versions of the last 10 tasks of each chat, at most 200 MB in all. Undo doesn't cover files over 50 MB, installed packages and build output, git commits, or a folder with over 10,000 files or 2 GB. It's a way back from a mistake, not a backup.
+
+### When it's done
+
+The Mac app tells you when a task of a minute or more has ended, or failed, while you're in another app. Click the notification to open the chat. If a Goal or Loop asked for approval and moved on, the question stays open, and your late yes is passed back to it. Your own messages go ahead of a Goal or Loop running in another chat.
+
 Files a chat made or changed are listed under the reply. Click one to preview it; right-click to open it in an app or show it in Finder. File names in the reply are links too.
 
 ## Decks, documents and workbooks
@@ -151,8 +165,9 @@ To start the daemon at login: `luma daemon install` (and `luma daemon uninstall`
 ## Security model
 
 1. The API binds 127.0.0.1 only, checks Host and Origin, and needs the `X-Luma-Token` from the data home on every call except `GET /health`.
-2. Agent shell commands run inside a Seatbelt sandbox (`srt`) with a network allow-list.
+2. Agent shell commands run inside a Seatbelt sandbox (`srt`) with a network allow-list. They can't read your logins and keys (the list in `policy.toml`), browser data, shell histories, Mail, Messages or your other chats, and can write only in the project, temp folders and LumaCode's package cache (emptied when it passes 500 MB). They can read the rest of your files. Each chat's tools need a key that its scripts don't get.
 3. Every tool call passes `lumacode/policy.py` and `policy.toml`: allow, deny, ask or gray. Anything that sends or publishes off this Mac (`git push`, changes on GitHub, package publishing, `ssh`, deploys) is ask: it always waits for you, and no model can approve it.
+   When you approve a `git push`, a `gh` command, `brew install`, or a file saved to another folder, LumaCode runs it itself outside the sandbox, exactly as the card shows it. Only simple, whole commands qualify. It refuses a push from a repository whose own settings could start another program.
 4. Gray calls go to a model judge, which can only allow or park them for your approval.
 5. Every decision is written to an append-only audit log. What LumaCode wants to remember about you, or as a decision, waits for your yes on a card in the chat. See, add or remove it in Settings, under Memory.
 
