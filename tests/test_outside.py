@@ -60,6 +60,8 @@ def test_push_runs_only_where_the_repo_names_no_programs(ctx, tmp_path, monkeypa
         ran.append((argv[1:], env))
         return True, "pushed"
     monkeypatch.setattr(outside, "_exec", fake)
+    assert outside.plan(ctx, shell(f'git -C "{p}" push origin main')).action == "git push origin main"
+    assert outside.plan(ctx, shell(f'git -C "{tmp_path}" push origin main')) is None
     job = outside.plan(ctx, shell("git push -u origin main 2>&1"))
     assert asyncio.run(job.run()) == (True, "pushed")
     assert ran[0][0] == ["push", "-u", "origin", "main"] and "/dev/null" in ran[0][1].values()
@@ -83,3 +85,10 @@ def test_which_commands_qualify(ctx):
 def test_the_model_hears_it_was_done_for_it():
     job = outside.Job("git push origin main", "x", None)
     assert "It worked. It said:\nok" in outside.note(job, True, "ok") and "It failed." in outside.note(job, False, "")
+
+
+def test_a_push_inside_a_longer_command_is_sent_back_unasked():
+    assert "`git push`" in outside.joined(shell("git add -A && git commit -m x && git push origin main"))
+    assert "`git push`" in outside.joined(shell('git -C "/a b" commit -m x && git -C "/a b" push'))
+    assert "`brew install`" in outside.joined(shell("which jq || brew install jq"))
+    assert not outside.joined(shell("echo 'git push is off'")) and not outside.joined(shell("git status"))

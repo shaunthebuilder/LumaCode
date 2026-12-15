@@ -1263,6 +1263,9 @@ class Daemon:
                 d = decide_tool(s.ctx, tc)
                 if d.verdict in ("ask", "gray") and (job := outside.plan(s.ctx, tc)):
                     d = Decision("ask", job.reason, job.action)
+                elif d.verdict in ("ask", "gray") and getattr(s, "follow_ups", 0) < MAX_FOLLOW_UPS and (alone := outside.joined(tc)):
+                    s.ran, s.follow_ups = alone, getattr(s, "follow_ups", 0) + 1
+                    return pick("reject_once")
         except ValueError as e:  # the browser can't do it at all; the tool call itself then says why
             d = Decision("allow", str(e)[:200], f"{tool}")
         except Exception as e:

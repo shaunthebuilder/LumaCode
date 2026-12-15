@@ -157,6 +157,8 @@ def plan(ctx, tool_call: dict) -> Job | None:
     words, cwd = got
     if raw.get("directory"):
         cwd = os.path.realpath(os.path.join(project, raw["directory"]))
+    if words[:2] == ["git", "-C"] and len(words) > 3:  # how Qwen4 writes it; _git_job checks the folder
+        words, cwd = ["git", *words[3:]], os.path.realpath(os.path.join(cwd, os.path.expanduser(words[2])))
     prog, args = words[0], words[1:]
     if prog == "git" and args[:1] == ["push"] and all(NAME.fullmatch(a) or re.fullmatch(r"[\w./:-]+", a) and not a.startswith("-") and "::" not in a
                                                       or a in PUSH_FLAGS for a in args[1:]):
@@ -172,6 +174,16 @@ def plan(ctx, tool_call: dict) -> Job | None:
         if len(files) == 2 and not any(f.startswith("-") for f in files):
             return _save_job(ctx, ctx.resolve(files[0], cwd), None, ctx.resolve(files[1], cwd))
     return None
+
+
+def joined(tool_call: dict) -> str:
+    """The note for a push or an install that's part of a longer command: the sandbox would block it even after a yes, so
+    you aren't asked. Told here rather than in the prompt, where it would cost every task that never pushes anything."""
+    raw = tool_call.get("rawInput") if isinstance(tool_call.get("rawInput"), dict) else {}
+    cmd = raw.get("command")
+    m = re.search(r"(?:^|[;&|\n]\s*)(git (?:-C (?:\"[^\"]*\"|'[^']*'|\S+) )?push|gh (?:pr|issue|release|repo|run|workflow)|brew install)\b", cmd) if isinstance(cmd, str) else None
+    return (f"[LumaCode] None of that command ran. Send `{'git push' if m[1].startswith('git') else m[1]}` as a plain command of its own, with nothing joined to it and no "
+            "variables: LumaCode then asks the user and runs it for you. Run the other parts separately.") if m else ""
 
 
 def note(job: Job, worked: bool, said: str) -> str:

@@ -328,7 +328,7 @@ def c_quiz_scores(ctx):
     r = _app(ctx, QUIZ_ACTIONS)
     steps = r.get("steps") or []
     res = str(steps[-1].get("result", "")) if steps else ""
-    ok = bool(r.get("ok")) and re.search(r"\['[01]', '.+'\]", res) is not None
+    ok = bool(r.get("ok")) and re.search(r"""\['[01]', ['"].+['"]\]""", res) is not None
     return ok, res[:200] or json.dumps(steps)[:200]
 
 
