@@ -659,7 +659,7 @@ class Gateway:
         out = {**(m.get("sampling") or {}), **out}
         seat = Seat(self, s, m)
         await seat.take()
-        s.model_used = time.monotonic()
+        s.model_used, self.d.model_off = time.monotonic(), False
         try:
             return await self._chat(req, s, out, card, seat)
         finally:

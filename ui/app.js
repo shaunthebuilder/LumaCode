@@ -756,7 +756,7 @@ function bootLoops() {
   for (const p of ["h", "c"]) {
     loopFields(p);
     for (const k of ["goal", "loop"]) $(`${p}-${k}`).addEventListener("click", () => setRun(p, k, !runOn(p, k)));
-    $(p === "h" ? "h-input" : "input").addEventListener("input", () => syncWords(p));
+    $(p === "h" ? "h-input" : "input").addEventListener("input", () => { syncWords(p); wakeModel(); });
   }
   setInterval(renderRun, 5000);
 }
@@ -913,6 +913,14 @@ function bootModelPicker(p) {
   popKeys(m, b, () => modelMenu(p, false));
   document.addEventListener("click", (e) => { if (!m.hidden && !inside(e, p + "-model")) modelMenu(p, false); });
   syncModelLabel(p);
+}
+
+// The model leaves memory after a few quiet minutes. Typing brings it back, so it's ready when you press Enter.
+let woke = -1e9;
+function wakeModel() {
+  if (performance.now() - woke < 60000) return;
+  woke = performance.now();
+  api("POST", "/wake", { session: state.current?.id }).catch(() => {});
 }
 
 async function refresh() {

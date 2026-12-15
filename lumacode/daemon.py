@@ -21,6 +21,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+from types import SimpleNamespace
 from pathlib import Path
 
 import aiohttp
@@ -44,7 +45,10 @@ from .judge import judge
 from .reviewer import review
 from .policy import Ctx, Decision, decide_tool, load_policy
 
-STANDBY_AFTER = 10  # seconds of quiet after a finished turn before the model is released (a stopped turn: at once)
+# Seconds of quiet before the model is released. At 10 s nearly every reply started cold (6 s to the first word, not
+# 0.4), because reading an answer takes longer than that. It goes sooner when the Mac runs short of memory.
+STANDBY_AFTER = 180
+IDLE_CLOSE, IDLE_CLOSE_SHORT = 2 * 3600, 20 * 60  # a chat's helper processes (150 to 350 MB) close after this; short of memory: sooner
 log = logging.getLogger("lumad")
 RUN_WAIT = 180  # seconds a goal or loop waits for an approval before it carries on without; the user may well be looking
 MAX_FOLLOW_UPS = 3  # notes the harness may send to keep one turn going
@@ -86,6 +90,15 @@ def approvals_append(rec: dict) -> None:
 def notify(title: str, body: str) -> None:
     """Phase 4 will send ntfy with signed Approve/Deny; for now it only logs."""
     log.warning("NOTIFY %s: %s", title, body)
+
+
+def memory_short() -> bool:
+    """macOS says it's running out of memory."""
+    try:
+        out = subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True, timeout=5)
+        return int(out.stdout) >= 2
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 # ---- sessions ---------------------------------------------------------------
@@ -396,8 +409,8 @@ class Session:
                     await pursue.finish(self, "failed", f"It ran into an error: {str(e)[:200]}")
             finally:
                 self.busy = False
-        # Stopped by the user: hand the model's memory back now, not after the usual short wait.
-        self.d.schedule_standby(0 if getattr(self, "last_stop", None) == "cancelled" else None)
+        self.quiet_since = time.monotonic()
+        self.d.schedule_standby()
 
     async def _pursue(self) -> None:
         """A goal or loop is on: check the work after each turn and send back what's missing, until it's done."""
@@ -1621,6 +1634,12 @@ class Daemon:
                 await asyncio.wait({s.worker}, timeout=5)
             return web.json_response({"stopping": True, "status": (s.meta.get("run") or {}).get("status")})
 
+        @r.post("/wake")
+        async def wake(req):
+            b = await req.json() if req.can_read_body else {}
+            self._waking = asyncio.create_task(self.wake(self.sessions.get((b or {}).get("session"))))
+            return web.json_response({"ok": True}, status=202)
+
         @r.get("/health")
         async def health(req):
             return web.json_response({"ok": True})
@@ -1673,7 +1692,10 @@ class Daemon:
                 except Exception:
                     log.exception("goal or loop resume failed")
 
+            self._tidying = asyncio.create_task(self._tidy())
+
         async def gw_stop(_):
+            self._tidying.cancel()
             await self.gw.stop()
             if getattr(self, "webproxy", None):
                 self.webproxy.close()
@@ -1691,8 +1713,49 @@ class Daemon:
     def _all_idle(self) -> bool:
         return not any(getattr(s, "busy", False) for s in self.sessions.values())
 
+    async def wake(self, s: Session | None = None) -> None:
+        """You're about to type: have the model back in memory by the time you press Enter. Never loads another model."""
+        gw = getattr(self, "gw", None)
+        m = gw and gw._model(s or SimpleNamespace(meta={}))
+        if not gw or not getattr(self, "model_off", True) or gw.gate.busy or m.get("cloud"):
+            return
+        if await asyncio.to_thread(memory_short) or (m.get("load") and not await models.answers(m)) or gw.gate.busy:
+            return
+        await gw.gate.acquire()
+        self.model_off = False
+        try:
+            async with gw._client().post(m["url"] + "/chat/completions", json={
+                    "model": m["id"], "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1},
+                    timeout=aiohttp.ClientTimeout(total=60)) as r:
+                await r.read()
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            log.info("wake: %s", e)
+        finally:
+            gw.gate.release()
+            self.schedule_standby()
+
+    async def close_idle(self) -> None:
+        """Close the helper processes of chats nobody has used for a while. The next message starts them again."""
+        after = IDLE_CLOSE_SHORT if await asyncio.to_thread(memory_short) else IDLE_CLOSE
+        for s in list(self.sessions.values()):
+            if (s.acp and not s.busy and s.queue.empty() and not pursue.live(s)
+                    and time.monotonic() - getattr(s, "quiet_since", time.monotonic()) > after):
+                await s.end_acp("idle")
+
+    async def _tidy(self) -> None:
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await self.close_idle()
+            except Exception:
+                log.exception("closing idle chats failed")
+
     async def _standby_after(self, delay: float, tries: int = 180) -> None:
-        await asyncio.sleep(delay)
+        end = time.monotonic() + delay
+        while (left := end - time.monotonic()) > 0:
+            await asyncio.sleep(min(5, left))
+            if await asyncio.to_thread(memory_short):
+                break
         gw = getattr(self, "gw", None)
         if not gw:
             return
@@ -1706,6 +1769,7 @@ class Daemon:
                     async with c.post((gw.upstream or (await models.up())["url"]) + "/memory/release") as r:
                         log.info("standby: model memory release -> %s", r.status)
                         if r.status != 409:
+                            self.model_off = r.status == 200
                             return
             except Exception as e:
                 log.info("standby: release failed: %s", e)
