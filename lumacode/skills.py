@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from lumacode import config
+from lumacode.clones import clone
 
 # Claude Code tool -> harness tool (or an instruction, for AskUserQuestion).
 MAPPING = {
@@ -315,7 +316,7 @@ def ensure_adapted(home: Path | None = None, claude_home: Path | None = None) ->
             continue
         if dest.exists():
             shutil.rmtree(dest)
-        shutil.copytree(orig, dest, ignore=shutil.ignore_patterns("*.zip", ".git"))
+        shutil.copytree(orig, dest, ignore=shutil.ignore_patterns("*.zip", ".git"), copy_function=clone)
         shutil.copyfile(ours, dest / "SKILL.md")
         done.append(folder.name)
     # An installed copy (home/skills/<name>) is what sessions run; refresh it when the adapted copy moved on,
@@ -364,7 +365,7 @@ def install(skill: Skill, home: Path | None = None, available=HARNESS_TOOLS) -> 
     dest = home / "skills" / skill.name
     if dest.exists():
         shutil.rmtree(dest)
-    shutil.copytree(skill.path, dest, ignore=shutil.ignore_patterns(".*"))
+    shutil.copytree(skill.path, dest, ignore=shutil.ignore_patterns(".*"), copy_function=clone)
     for p in _text_files(dest):
         try:
             t = p.read_text()

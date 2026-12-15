@@ -795,7 +795,7 @@ class Gateway:
         return app
 
     async def start(self, host: str = GW_HOST, port: int = GW_PORT) -> None:
-        self.runner = web.AppRunner(self.app(), shutdown_timeout=1.0)
+        self.runner = web.AppRunner(self.app(), shutdown_timeout=1.0, access_log=None)
         await self.runner.setup()
         self.site = web.TCPSite(self.runner, host, port, reuse_address=True)
         await self.site.start()

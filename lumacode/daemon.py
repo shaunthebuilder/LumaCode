@@ -10,6 +10,7 @@ import base64
 import glob
 import json
 import logging
+import logging.handlers
 import os
 import re
 
@@ -17,6 +18,7 @@ import signal
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -27,10 +29,10 @@ from pathlib import Path
 import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import apps, browser, crafts, memory, models, outputs, settings_api, skills
+from . import apps, browser, clones, crafts, memory, models, outputs, settings_api, skills
 from .office import renderer
 from .acp import AcpClient
-from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, PORT, PYTHON, QWEN_HOME_TEMPLATE,
+from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, LOG_FILE, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
 from . import drafts, mcp_http, pursue, webproxy
 CONTEXT_WINDOW = 131072  # the model's real limit
@@ -1924,9 +1926,20 @@ class Daemon:
             await asyncio.gather(*closes, return_exceptions=True)  # keep status active so the next start re-injects and resumes
 
 
+def log_to_file() -> None:
+    """At most 4 MB of log. It used to be one file that nobody trimmed, 80 MB in a week, nearly all of it requests."""
+    if LOG_FILE.exists() and LOG_FILE.stat().st_size > 5_000_000:
+        with open(LOG_FILE, "rb") as f:
+            f.seek(-1_000_000, os.SEEK_END)
+            tail = f.read()
+        LOG_FILE.write_bytes(tail[tail.find(b"\n") + 1:])
+    out = logging.StreamHandler() if sys.stderr.isatty() else logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=2_000_000, backupCount=1)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s", handlers=[out])
+
+
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     DATA.mkdir(parents=True, exist_ok=True)
+    log_to_file()
     from .config import ensure_profile, with_homebrew
     os.environ["PATH"] = with_homebrew(os.environ.get("PATH", ""))
     ensure_profile()
@@ -1935,12 +1948,13 @@ def main() -> None:
     try:
         skills.ensure_builtins(available=d.tools)
         skills.ensure_adapted()
+        threading.Thread(target=clones.share_skills, args=(DATA, Path.home() / ".claude"), daemon=True).start()
     except Exception:
         logging.exception("builtin skill install failed")
     pidf = DATA / "lumad.pid"
     pidf.write_text(str(os.getpid()))
     try:
-        web.run_app(d.with_gateway(d.app()), host=HOST, port=PORT, shutdown_timeout=3.0, print=lambda *_: log.info("lumad listening on %s:%s", HOST, PORT))
+        web.run_app(d.with_gateway(d.app()), host=HOST, port=PORT, shutdown_timeout=3.0, access_log=None, print=lambda *_: log.info("lumad listening on %s:%s", HOST, PORT))
     finally:
         try:
             if pidf.read_text().strip() == str(os.getpid()):

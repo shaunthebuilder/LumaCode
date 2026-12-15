@@ -87,14 +87,15 @@ def daemon(action: str) -> None:
         busy = wait_ports_free()
         if busy:
             sys.exit(f"port {HOST}:{busy} is still in use; is another lumad running?")
-        logf = open(DATA / "lumad.log", "ab")
+        err = DATA / "lumad.err.log"  # only what the daemon can't log itself, such as a crash on the way up
+        logf = open(err, "wb" if err.exists() and err.stat().st_size > 1_000_000 else "ab")
         subprocess.Popen([str(PYTHON), "-m", "lumacode.daemon"], cwd=str(HARNESS), stdout=logf, stderr=logf,
                          start_new_session=True, env=dict(os.environ, PYTHONPATH=str(HARNESS)))
         for _ in range(50):
             if up():
                 return print(f"started on {BASE}")
             time.sleep(0.2)
-        sys.exit(f"did not start; see {DATA / 'lumad.log'}")
+        sys.exit(f"did not start; see {DATA / 'lumad.err.log'} and lumad.log")
     elif action == "stop":
         pidf = DATA / "lumad.pid"
         pid = _read_pid(pidf)
