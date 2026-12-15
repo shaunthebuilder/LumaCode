@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -29,7 +30,7 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
-from . import figures, spec_json, theme
+from . import figures, keep, spec_json, theme
 from .deck import _need, col_shares, EM, pick_row, render as _render, safe
 
 THEMES = tuple(k for k in theme.THEMES if k != "ink")  # ink is for dark pages, which paper is not
@@ -764,13 +765,14 @@ def build(spec_path, out_path, root=None) -> dict:
     out = safe(out_path, root)
     if out.suffix.lower() != ".docx":
         raise ValueError("out_path must end in .docx")
+    keep.guard(out, root)
     c = Ctx(spec, root if root is not None else sp.parent)
     if c.has_toc and c.heads:
         _measure(c)
     doc = _compose(c)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(out)
-    return {"path": str(out), "blocks": len(spec["blocks"]), "warnings": mended + c.warnings}
+    with keep.building(out, root) as (tmp, kept):
+        doc.save(tmp)
+    return {"path": str(out), "blocks": len(spec["blocks"]), "warnings": mended + c.warnings, **kept}
 
 
 # ---------- check ----------
@@ -969,73 +971,116 @@ def doc_import(path, root=None) -> dict:
 
 # ---------- revise (tracked changes) ----------
 
-def revise(path, out_path, changes, author="LumaCode", root=None) -> dict:
+def _stories(doc):
+    """Every paragraph someone can read: the body with its tables and text boxes, then headers and footers."""
+    parts = [doc._body]
+    for s in doc.sections:
+        parts += [h for h in (s.header, s.footer, s.first_page_header, s.first_page_footer, s.even_page_header,
+                              s.even_page_footer) if not h.is_linked_to_previous]
+    for part in parts:
+        for p in part._element.iter(qn("w:p")):
+            yield Paragraph(p, part), part is parts[0]
+
+
+def revise(path, out_path, changes, author="LumaCode", root=None, track=True) -> dict:
+    """Replace exact text, as tracked changes or, with track=False, plainly. A change with all: true does every match."""
     p = safe(path, root)
     if not p.is_file():
         raise ValueError(f"not found: {path}")
-    out = safe(out_path, root)
+    out = safe(out_path, root) if out_path else p
     if out.suffix.lower() != ".docx":
         raise ValueError("out_path must end in .docx")
     if not isinstance(changes, list) or not changes:
-        raise ValueError("changes must be a non-empty list of {find, replace, comment?}")
-    doc = Document(str(p))
-    ids = iter(range(9001, 99999))
-    date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    applied, not_found = [], []
-    paras = [pp for pp, _ in _all_paras(doc)]
+        raise ValueError("changes must be a non-empty list of {find, replace, comment?, all?}")
     for ch in changes:
         if not isinstance(ch, dict) or not isinstance(ch.get("find"), str) or not ch["find"]:
             raise ValueError("each change needs non-empty 'find' text")
-        find, rep = ch["find"], ch.get("replace") or ""
-        para = next((pp for pp in paras if find in "".join(r.text for r in pp.runs)), None)
-        if para is None:
-            not_found.append(find)
-            continue
-        run = next((r for r in para.runs if find in r.text), None)
-        if run is None:
-            # min: text spans runs, so merge the paragraph's runs into the first; later runs' formatting is lost
-            runs = para.runs
-            runs[0].text = "".join(r.text for r in runs)
-            for r in runs[1:]:
-                r._r.getparent().remove(r._r)
-            run = runs[0]
-        r, txt = run._r, run.text
-        i = txt.index(find)
-        before, after = txt[:i], txt[i + len(find):]
+    doc = Document(str(p))
+    ids = iter(range(9001, 99999))
+    date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    applied, not_found, replaced = [], [], 0
+    paras = list(_stories(doc))
 
-        def mk(text, tag="w:t"):
-            nr = deepcopy(r)
-            for kid in list(nr):
-                if kid.tag != qn("w:rPr"):
-                    nr.remove(kid)
-            t = OxmlElement(tag); t.text = text; t.set(qn("xml:space"), "preserve"); nr.append(t)
-            return nr
+    def change(para, at: int, find: str, rep: str):
+        """Replace the match at character `at` of the paragraph's runs. Returns the run a comment can hang on."""
+        left, hits, pos = len(find), [], 0
+        for run in para.runs:
+            n = len(run.text)
+            a, b = max(at - pos, 0), min(at + left - pos, n)
+            if a < b:
+                hits.append((run, a, b))
+            pos += n
 
-        def wrap(tag, child):
+        def piece(like, text, deleted=False):
+            r = OxmlElement("w:r")
+            if like._r.rPr is not None:
+                r.append(deepcopy(like._r.rPr))
+            if deleted:
+                d = OxmlElement("w:delText")
+                d.text = text
+                d.set(qn("xml:space"), "preserve")
+                r.append(d)
+            else:
+                Run(r, para).text = text  # turns tabs and line breaks back into Word's own
+            return r
+
+        def mark(tag, r):
             w = OxmlElement(tag)
-            w.set(qn("w:id"), str(next(ids))), w.set(qn("w:author"), author), w.set(qn("w:date"), date)
-            w.append(child)
+            w.set(qn("w:id"), str(next(ids)))
+            w.set(qn("w:author"), author)
+            w.set(qn("w:date"), date)
+            w.append(r)
             return w
 
-        new, target = [], None
-        if before:
-            new.append(mk(before))
-        dr = mk(find, "w:delText")
-        new.append(wrap("w:del", dr))
-        if rep:
-            target = mk(rep)
-            new.append(wrap("w:ins", target))
-        if after:
-            new.append(mk(after))
-        anchor = r
-        for e in new:
-            anchor.addnext(e)
-            anchor = e
-        r.getparent().remove(r)
-        if ch.get("comment"):
-            doc.add_comment(Run(target if target is not None else dr, para), text=str(ch["comment"]),
-                            author=author, initials=author[:2])
-        applied.append(find)
+        target, gone = None, []
+        for k, (run, a, b) in enumerate(hits):
+            text, new = run.text, []
+            if a:
+                new.append(piece(run, text[:a]))
+            if track:
+                gone.append(piece(run, text[a:b], deleted=True))
+            if k == len(hits) - 1:
+                if gone:
+                    new.append(mark("w:del", gone[0]))
+                    new[-1].extend(gone[1:])
+                    target = gone[0]
+                if rep:
+                    target = piece(hits[0][0], rep)
+                    new.append(mark("w:ins", target) if track else target)
+                if b < len(text):
+                    new.append(piece(run, text[b:]))
+            for e in new:
+                run._r.addprevious(e)
+            run._r.getparent().remove(run._r)
+        return target
+
+    for ch in changes:
+        find, rep, done = ch["find"], ch.get("replace") or "", 0
+        for para, in_body in paras:
+            at = 0
+            while (at := "".join(r.text for r in para.runs).find(find, at)) >= 0:
+                target = change(para, at, find, rep)
+                if not done and ch.get("comment") and target is not None and in_body:
+                    doc.add_comment(Run(target, para), text=str(ch["comment"]), author=author, initials=author[:2])
+                done += 1
+                at += 0 if track else len(rep)  # a tracked change is no longer among the paragraph's plain runs
+                if ch.get("all") is not True:
+                    break
+            if done and ch.get("all") is not True:
+                break
+        (applied if done else not_found).append(find)
+        replaced += done
+    if not applied:
+        return {"path": str(p), "applied": applied, "not_found": not_found, "replaced": 0, "note": "nothing matched, so nothing was written"}
+    kept = keep.backup(out, root)
     out.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(out)
-    return {"path": str(out), "applied": applied, "not_found": not_found}
+    fd, tmp = tempfile.mkstemp(prefix=".luma-", suffix=".docx", dir=out.parent)
+    os.close(fd)
+    try:
+        doc.save(tmp)
+        shutil.copymode(p, tmp)
+        os.replace(tmp, out)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    return {"path": str(out), "applied": applied, "not_found": not_found, "replaced": replaced,
+            **({"backup": str(kept)} if kept else {})}

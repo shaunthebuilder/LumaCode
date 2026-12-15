@@ -22,7 +22,7 @@ from pathlib import Path
 import xlsxwriter
 from xlsxwriter.utility import xl_rowcol_to_cell
 
-from . import spec_json, theme, xlsx_calc
+from . import keep, spec_json, theme, xlsx_calc
 from .deck import _need, safe
 from .deck import render as _render
 from .slides import mix
@@ -444,17 +444,18 @@ def build(spec_path, out_path, root=None) -> dict:
     src, out = safe(spec_path, root), safe(out_path, root)
     _need(src.is_file(), "spec", f"not found: {spec_path}")
     _need(out.suffix.lower() == ".xlsx", "output", "must end in .xlsx")
+    keep.guard(out, root)
     spec, mended = spec_json.load(src)
     validate(spec, root)
     with tempfile.TemporaryDirectory() as tmp:
         first = Path(tmp) / "first.xlsx"
         _write(spec, first, root)
         got = xlsx_calc.recalc(first)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    book = _write(spec, out, root, {k: c["value"] for k, c in (got or {}).items() if c["formula"] is not None})
+    with keep.building(out, root) as (tmp, kept):
+        book = _write(spec, tmp, root, {k: c["value"] for k, c in (got or {}).items() if c["formula"] is not None})
     if got is None:
         book.warnings.append("LibreOffice could not work out the formulas; previews show 0 until Excel opens the file")
-    return {"path": str(out), "sheets": [s["name"] for s in spec["sheets"]], "warnings": mended + book.warnings,
+    return {"path": str(out), "sheets": [s["name"] for s in spec["sheets"]], "warnings": mended + book.warnings, **kept,
             **({"figures": book.figures} if got is not None and book.figures else {})}
 
 

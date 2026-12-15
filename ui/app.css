@@ -406,6 +406,18 @@ body { overflow: hidden; }
 .act { font: 13px/1.5 var(--mono); word-break: break-word; margin: 8px 0; padding: 8px 10px; background: var(--sunk); border-radius: 8px; }
 .approval .why { color: var(--muted); font-size: 13.5px; }
 .approval .buttons { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.memory-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+.memory-card .head { font-weight: 600; }
+.memory-card .mem-line { margin: 6px 0; }
+.memory-card .why { color: var(--muted); font-size: 13.5px; }
+.memory-card .buttons { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.mem-line { overflow-wrap: anywhere; min-width: 0; }
+.mem-row { display: flex; align-items: center; gap: 8px; }
+.mem-row > :first-child { flex: 1; }
+.mem-row > input { min-width: 0; font: 14px var(--sans); color: var(--ink); background: var(--canvas); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+.c-note { display: flex; align-items: center; gap: 10px; padding: 6px 4px 0; font-size: 13px; color: var(--muted); }
+.c-note[hidden] { display: none; }
+.chip-x.retry { font-size: 12px; text-decoration: underline; color: inherit; white-space: nowrap; }
 .pass-line { font-size: 13px; color: var(--muted); }
 
 /* every row that opens has the same chevron */

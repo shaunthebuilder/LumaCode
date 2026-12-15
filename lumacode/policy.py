@@ -24,12 +24,17 @@ WRAPPERS = {"time", "nice", "nohup", "command", "builtin", "exec", "stdbuf", "ca
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
 SKILL_RUNNERS = {"python3", "bash", "sh", "node"}
 INTERPRETERS = {"python", "python3", "node", "ruby", "perl", "deno", "bun", "swift", "php"}
-VERDICT_RANK = {"allow": 0, "gray": 1, "deny": 2}
+VERDICT_RANK = {"allow": 0, "gray": 1, "ask": 2, "deny": 3}
+# Sends things off this Mac whatever its arguments are.
+OUTWARD = {"ssh", "nc", "ncat", "telnet", "socat", "mail", "mailx", "sendmail", "mutt", "msmtp", "twine", "vercel", "netlify",
+           "wrangler", "firebase", "heroku", "fly", "flyctl", "surge", "gh-pages"}
+PUBLISH = {"npm", "pnpm", "yarn", "bun", "uv", "poetry", "cargo", "gem", "docker", "podman"}  # these only with publish or push
+GH_READ = {"view", "list", "status", "diff", "checks", "watch", "download", "clone", "checkout"}
 
 
 @dataclass
 class Decision:
-    verdict: str                # allow | deny | gray
+    verdict: str                # allow | deny | gray | ask (only the user can say yes)
     reason: str
     action: str                 # canonical one-line description for judge and audit
     details: list = field(default_factory=list)
@@ -220,6 +225,26 @@ def _redirect_targets(argv: list[str]) -> list[str]:
 
 def _paths(args: list[str]) -> list[str]:
     return [a for a in args if not a.startswith("-") or a == "-"]
+
+
+def _gh(args: list[str]) -> Decision:
+    """GitHub's own tool: looking things up goes to the judge, anything that changes GitHub waits for the user."""
+    words, skip = [], False
+    for a in args:
+        if skip or a.startswith("-"):
+            skip = not skip and a in ("-R", "--repo")
+            continue
+        words.append(a)
+    if words[:2] == ["auth", "token"]:
+        return Decision("deny", "gh auth token prints a credential", "")
+    if words[:1] == ["api"]:
+        method = re.search(r"(?:^| )(?:-X|--method)[ =]?(\w+)", " ".join(args))
+        reads = (not method or method[1].upper() == "GET") and not any(re.match(r"-[fF]|--(field|raw-field|input)\b", a) for a in args)
+    else:
+        reads = not words or words[0] in ("search", "status", "help", "version") or (len(words) > 1 and words[1] in GH_READ)
+    if reads:
+        return Decision("gray", "gh reads from GitHub", "")
+    return Decision("ask", f"gh {' '.join(words[:2])} changes something on GitHub, so it always waits for you", "")
 
 
 def check_write(ctx: Ctx, p: str, cwd: str, verb: str = "write") -> Decision:
@@ -418,7 +443,9 @@ def analyse_simple(ctx: Ctx, argv: list[str], cwd: str, depth: int) -> list[Deci
             if any(a in ("-f", "--force", "--force-with-lease", "--mirror", "--delete", "-d") or a.startswith("--force")
                    or (a.startswith("+") and len(a) > 1) or a.startswith(":") for a in sargs):
                 return ds + [Decision("deny", "git push --force/delete rewrites remote history", "")]
-            return ds + [Decision("gray", "git push sends code to a remote", "")]
+            return ds + [Decision("ask", "git push sends code to a remote, so it always waits for you", "")]
+        if sub == "send-email" or (sub in ("subtree", "lfs") and "push" in sargs):
+            return ds + [Decision("ask", f"git {sub} sends to a remote, so it always waits for you", "")]
         if sub == "config":
             if any(a in ("--global", "--system") for a in sargs) or any("hookspath" in a.lower() for a in sargs):
                 return ds + [Decision("deny", "git config outside the repo or hooksPath", "")]
@@ -459,8 +486,20 @@ def analyse_simple(ctx: Ctx, argv: list[str], cwd: str, depth: int) -> list[Deci
         tgt = _paths(args)[-1] if _paths(args) else "."
         return ds + [check_write(ctx, tgt, cwd, prog)]
 
-    if prog in ("ssh", "nc", "ncat", "telnet", "socat"):
-        return ds + [Decision("gray", f"{prog} opens a network connection", "")]
+    if prog in OUTWARD:
+        return ds + [Decision("ask", f"{prog} sends things off this Mac, so it always waits for you", "")]
+
+    if prog in PUBLISH and {"publish", "push", "unpublish"} & set(args):
+        return ds + [Decision("ask", f"{prog} publishes, so it always waits for you", "")]
+
+    if prog in ("npx", "bunx", "uvx") or (prog in PUBLISH and args[:1] in (["exec"], ["dlx"], ["x"])):
+        words = _paths(args[1:] if args[:1] in (["exec"], ["dlx"], ["x"]) else args)
+        if words and words[0].split("/")[-1].split("@")[0] in OUTWARD:
+            return ds + [Decision("ask", f"{words[0]} sends things off this Mac, so it always waits for you", "")]
+        return ds + [Decision("gray", f"{prog} runs a package", "")]
+
+    if prog == "gh":
+        return ds + [_gh(args)]
 
     if prog == "dd":
         for a in args:

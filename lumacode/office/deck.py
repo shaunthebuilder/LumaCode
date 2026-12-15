@@ -19,7 +19,7 @@ from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.util import Emu, Inches, Pt
 
-from . import canvas, figures, slides, spec_json, theme
+from . import canvas, figures, keep, slides, spec_json, theme
 
 MIN_PT = 12
 W, H = 13.333, 7.5
@@ -239,6 +239,7 @@ def build(spec_path, out_path, root=None) -> dict:
     out = safe(out_path, root)
     if out.suffix.lower() != ".pptx":
         raise ValueError("out_path must end in .pptx")
+    keep.guard(out, root)
     c = Ctx(spec, root if root is not None else sp.parent)
     prs = Presentation()
     prs.slide_width, prs.slide_height = Inches(W), Inches(H)
@@ -250,9 +251,9 @@ def build(spec_path, out_path, root=None) -> dict:
     title_only = prs.slide_layouts[5]
     for c.n, s in enumerate(spec["slides"], 1):
         slides.draw(c, prs.slides.add_slide(title_only), s)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    prs.save(out)
-    return {"path": str(out), "slides": len(spec["slides"]), "warnings": mended + c.warnings}
+    with keep.building(out, root) as (tmp, kept):
+        prs.save(tmp)
+    return {"path": str(out), "slides": len(spec["slides"]), "warnings": mended + c.warnings, **kept}
 
 
 # ---------- effective font sizes (placeholder inheritance) ----------
@@ -866,7 +867,6 @@ def _pick_layout(prs, name, fallback):
 
 def deck_edit(path, ops, out_path=None, root=None, fit=True) -> dict:
     """Change an existing .pptx in place: its masters, layouts, fonts and untouched slides stay as they are."""
-    import datetime
     from pptx.oxml.ns import qn
     p = safe(path, root)
     if not p.is_file() or p.suffix.lower() != ".pptx":
@@ -968,13 +968,7 @@ def deck_edit(path, ops, out_path=None, root=None, fit=True) -> dict:
             if id(sl_) in order and (id(sl_), sh.shape_id) not in seen:
                 seen.add((id(sl_), sh.shape_id))
                 _fit_shape(sh, {}, fitted, order[id(sl_)])
-    backup = None
-    if out == p:
-        base = Path(root).resolve() if root is not None else p.parent
-        bdir = base / ".luma" / "backup"
-        bdir.mkdir(parents=True, exist_ok=True)
-        backup = bdir / f"{p.stem}-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.pptx"
-        shutil.copy2(p, backup)
+    backup = keep.backup(out, root)
     out.parent.mkdir(parents=True, exist_ok=True)
     prs.save(out)
     return {"path": str(out), "backup": str(backup) if backup else None, "applied": applied,

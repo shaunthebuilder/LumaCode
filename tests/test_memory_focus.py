@@ -45,7 +45,7 @@ def test_dedupe_and_approval(proj):
 def test_profile_needs_approval(proj):
     r = memory.propose(proj, "profile", "Prefers short answers.")
     assert r["status"] == "needs-approval"
-    memory.resolve(proj, r["id"], False)
+    memory.resolve(None, r["id"], False)
     assert "short answers" not in memory.PROFILE.read_text()
 
 
@@ -87,3 +87,36 @@ def test_gateway_parks_and_resumes(tmp_path, monkeypatch):
     assert res["outcome"]["optionId"] == "proceed_once"
     lines = [json.loads(l) for l in (tmp_path / "audit.log").read_text().splitlines()]
     assert [l["final"] for l in lines] == ["park", "allow"]
+
+
+# ---- what it says it saved is what it saved -----------------------------------------------
+def test_a_chat_without_a_folder_notes_facts_about_you(proj):
+    for section in ("Gotchas", "Decisions", "preferences"):
+        r = memory.propose(proj, section, f"Budget is 40k, {section}", chat=True)
+        assert (r["section"], r["status"], r["where"]) == ("profile", "needs-approval", "everywhere") and r["message"].startswith("not saved yet")
+    assert memory.read_proposals(proj) == [] and memory.promote_auto(proj) == 0
+    assert "hasn't answered" in memory.propose(proj, "Gotchas", "Budget is 40k, Gotchas", chat=True)["message"]
+    memory.resolve(None, r["id"], True)
+    assert "Budget is 40k, preferences" in memory.build_context(proj) and "Budget is 40k, Gotchas" not in memory.build_context(proj)
+    assert memory.propose(proj, "Next", "Finish it", chat=True)["where"] == "chat"
+    assert memory.propose(proj, "Gotchas", "Port 80 is taken")["message"] == "saved for later chats in this folder"
+
+
+def test_no_is_remembered_and_forgotten_lines_can_come_back(proj):
+    r = memory.propose(proj, "profile", "Has a cat.")
+    memory.resolve(None, r["id"], False)
+    assert "said no" in memory.propose(proj, "profile", "Has a cat.")["message"]
+    r = memory.propose(proj, "profile", "Has a dog.")
+    memory.resolve(None, r["id"], True)
+    assert memory.propose(proj, "profile", "has a dog")["message"] == "already saved"
+    memory.forget(None, "Remembered", "Has a dog.")
+    assert "dog" not in memory.PROFILE.read_text() and "Likes plain prose." in memory.PROFILE.read_text()
+    assert memory.propose(proj, "profile", "Has a dog.")["status"] == "needs-approval"
+    with pytest.raises(memory.MemoryError_):
+        memory.forget(None, "Remembered", "Has a dog.")
+
+
+def test_remembered_lines_keep_their_own_heading(proj):
+    memory.PROFILE.write_text("# Profile\n\n## Remembered\n- One\n\n## This Mac\n- M5\n")
+    memory.add_to_profile("Two")
+    assert memory.about() == [{"section": "Remembered", "line": "One"}, {"section": "Remembered", "line": "Two"}, {"section": "This Mac", "line": "M5"}]

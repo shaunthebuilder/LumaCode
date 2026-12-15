@@ -114,7 +114,9 @@ Ask for a PowerPoint deck, a Word document or an Excel workbook in plain words, 
 
 - **Decks** have native charts and 26 kinds of slide, including flows, system layers, swimlanes, roadmaps and priority grids. Every diagram is made of ordinary shapes you can edit in PowerPoint.
 - **Documents** have covers, numbered figures and tables, key numbers, callouts, a table of contents, charts and the same diagrams. Edits to someone else's document arrive as tracked changes.
-- **Workbooks** have live formulas, dashboards with Excel charts, trackers with dropdowns and overdue flags, and a Gantt view. In a workbook you already have, LumaCode changes only what you asked for and keeps its formatting, charts, pivots and macros. A backup comes first.
+- **Workbooks** have live formulas, dashboards with Excel charts, trackers with dropdowns and overdue flags, and a Gantt view. In a workbook you already have, LumaCode changes only what you asked for and keeps its formatting, charts, pivots and macros.
+
+If you change a file by hand after LumaCode made it, your changes stay: LumaCode won't rebuild over them and edits the file itself instead. Every overwrite leaves a copy in `.luma/backups`, the last 20 of each file.
 
 The look is blue by default. Ask for "the warm theme" to get terracotta, olive and cream. To use your own fonts, add them to `settings.json` in the data folder: `{"office_fonts": {"blue": {"head": "...", "body": "...", "num": "..."}}}`.
 
@@ -150,9 +152,9 @@ To start the daemon at login: `luma daemon install` (and `luma daemon uninstall`
 
 1. The API binds 127.0.0.1 only, checks Host and Origin, and needs the `X-Luma-Token` from the data home on every call except `GET /health`.
 2. Agent shell commands run inside a Seatbelt sandbox (`srt`) with a network allow-list.
-3. Every tool call passes `lumacode/policy.py` and `policy.toml`: allow, deny, or gray.
+3. Every tool call passes `lumacode/policy.py` and `policy.toml`: allow, deny, ask or gray. Anything that sends or publishes off this Mac (`git push`, changes on GitHub, package publishing, `ssh`, deploys) is ask: it always waits for you, and no model can approve it.
 4. Gray calls go to a model judge, which can only allow or park them for your approval.
-5. Every decision is written to an append-only audit log; durable memory changes need your approval.
+5. Every decision is written to an append-only audit log. What LumaCode wants to remember about you, or as a decision, waits for your yes on a card in the chat. See, add or remove it in Settings, under Memory.
 
 ## Folder layout
 

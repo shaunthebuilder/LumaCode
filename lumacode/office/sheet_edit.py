@@ -19,6 +19,7 @@ from pathlib import Path
 
 from lxml import etree
 
+from . import keep
 from .deck import _need, safe
 from .xlsx_calc import NS, cells, recalc, sheet_parts, xml
 
@@ -779,18 +780,6 @@ def _fill_results(book: _Book, made: Path, src: Path):
         book.warnings += [msg for k, msg in bad.items() if k not in before]
 
 
-def _backup(path: Path, root) -> Path:
-    folder = safe(".luma/backups", Path(root) if root else path.parent)
-    folder.mkdir(parents=True, exist_ok=True)
-    stem, n = f"{path.stem}-{time.strftime('%Y%m%d-%H%M%S')}", 1
-    dest = folder / (stem + path.suffix)
-    while dest.exists():
-        n += 1
-        dest = folder / f"{stem}-{n}{path.suffix}"
-    shutil.copy2(path, dest)
-    return dest
-
-
 # ---------- public ----------
 
 def read(path, root=None, sheet=None, max_rows=50) -> dict:
@@ -859,7 +848,7 @@ def edit(path, ops, out_path=None, root=None) -> dict:
         book.save(Path(tmp))
         shutil.copymode(src, tmp)
         if dest.exists():
-            out["backup"] = str(_backup(dest, root))
+            out["backup"] = str(keep.backup(dest, root))
         os.replace(tmp, dest)
     finally:
         Path(tmp).unlink(missing_ok=True)

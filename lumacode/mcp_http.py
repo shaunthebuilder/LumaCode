@@ -88,31 +88,32 @@ HINTS = {
     "run_shell_command": "run a non-interactive shell command in the project folder.",
     "skill": "load a named skill's instructions.",
     "update_plan": "record your step list for multi-step work; mark one step in_progress, update as you go.",
-    "remember": "propose one durable fact (state section + one line) for later sessions.",
+    "remember": "note one durable fact for later chats (section + one line). Some wait for the user's yes; the answer says what happened.",
     "deck_build": "build a .pptx from a JSON deck spec in the project: text slides, big numbers, native charts, "
                   "tables, and drawn diagrams (flow, layers, pipeline, swimlane, graph, roadmap, matrix and more). "
-                  "Themes blue (default), warm, cool, mono, ink. The deck skill has the full spec. Returns path, "
-                  "slide count, warnings.",
+                  "Themes blue (default), warm, cool, mono, ink. The deck skill has the full spec. Returns "
+                  "warnings. Refused if the file changed since the last build: use deck_edit.",
     "deck_check": "lint a .pptx: integrity, text overflow, wordy slides, weak or duplicate titles, em dashes, "
                   "off-brand fonts, tiny text, walls of bullets. Returns ok and issues per slide.",
     "deck_edit": "change an existing .pptx in place and keep its template, fonts and untouched slides. ops run in "
                  "order, slides numbered as before the call: set_title, replace_text, set_bullets, chart, add_slide, "
-                 "delete_slide, move_slide, notes. Use this for decks LumaCode didn't build. Writes a backup first.",
+                 "delete_slide, move_slide, notes. Use this for decks LumaCode didn't build or that changed since it did. Writes a backup first.",
     "deck_render": "render a .pptx to PNG images per slide (LibreOffice) so you can look at it. Returns PNG paths.",
     "doc_build": "build a .docx from a JSON doc spec in the project: cover, headings, text, lists, tables, callouts, "
                  "key figures, charts, drawn diagrams, contents. Themes blue (default), warm, cool, mono. The doc "
-                 "skill has the full spec. Returns path and warnings.",
+                 "skill has the full spec. Returns path and warnings. Refused if the file changed since the last build: use doc_revise.",
     "doc_check": "lint a .docx: opens, page count, fake bold headings, blank-line runs, em dashes, placeholders, "
                  "skipped heading levels, tables without header rows. Returns ok, pages, issues.",
     "doc_render": "render a .docx to PNG images per page (LibreOffice) so you can look at it. Returns PNG paths.",
     "doc_import": "convert an existing .docx into an editable <stem>.doc.json doc spec (lossy). Edit it, then "
                   "doc_build. Returns the spec path, block counts and what was dropped.",
-    "doc_revise": "apply tracked changes to a .docx: each change finds exact text in one paragraph and replaces "
-                  "it (empty replace deletes), with an optional Word comment. Returns applied and not_found.",
-    "sheet_build": "build an .xlsx from a JSON sheet spec in the project. Sheet types: table (data with live "
+    "doc_revise": "change exact text in an existing .docx and leave the rest alone: each change finds text in one "
+                  "paragraph and replaces it (empty replace deletes), with an optional Word comment. all: true does "
+                  "every match. Tracked changes by default; track: false edits plainly. Writes a backup first.",
+    "sheet_build": "build an .xlsx from a JSON sheet spec. Sheet types: table (data with live "
                    "formulas), dashboard (key figures, charts and rankings worked out from the tables), tracker "
                    "(status lists and plans, optional Gantt), notes. Themes blue (default), warm, cool, mono. The "
-                   "sheet skill has the full spec. Returns path, sheets, warnings.",
+                   "sheet skill has the full spec. Refused if the file changed since the last build: use sheet_edit.",
     "sheet_check": "recalculate an .xlsx and list what a reader would notice: formula errors, numbers stored as text, "
                    "missing headers, hidden or cut-off content, empty charts. Returns ok and issues per cell.",
     "sheet_render": "render an .xlsx to PNG images per printed page (LibreOffice) so you can look at it. Returns PNG paths.",
@@ -160,7 +161,7 @@ TOOL_DEFS = [
              "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}}}}}}},
     {"name": "remember", "description": HINTS["remember"],
      "inputSchema": {"type": "object", "required": ["section", "line"], "properties": {
-         "section": {"type": "string", "description": "state.md section, e.g. Decisions, Next, Facts"},
+         "section": {"type": "string", "description": "profile for facts about the user and their preferences; Decisions, Gotchas, Next and so on for this project"},
          "line": {"type": "string", "description": "one line, no newlines"}}}},
     {"name": "deck_build", "description": HINTS["deck_build"],
      "inputSchema": {"type": "object", "required": ["spec_path", "out_path"], "properties": {
@@ -238,11 +239,13 @@ TOOL_DEFS = [
 ] + [{"name": n, "description": HINTS[n], "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}}
      for n in ("doc_check", "doc_render", "doc_import", "deck_import", "sheet_check", "sheet_render")] + [
     {"name": "doc_revise", "description": HINTS["doc_revise"],
-     "inputSchema": {"type": "object", "required": ["path", "out_path", "changes"], "properties": {
-         "path": {"type": "string"}, "out_path": {"type": "string", "description": "output .docx"},
+     "inputSchema": {"type": "object", "required": ["path", "changes"], "properties": {
+         "path": {"type": "string"}, "out_path": {"type": "string", "description": "optional; default overwrites path after a backup"},
          "author": {"type": "string"},
+         "track": {"type": "boolean", "description": "default true: show the edits as tracked changes. false for a document LumaCode built or when the user just wants it changed"},
          "changes": {"type": "array", "items": {"type": "object", "required": ["find", "replace"], "properties": {
-             "find": {"type": "string"}, "replace": {"type": "string"}, "comment": {"type": "string"}}}}}}},
+             "find": {"type": "string"}, "replace": {"type": "string"}, "comment": {"type": "string"},
+             "all": {"type": "boolean", "description": "every match, not just the first"}}}}}}},
     {"name": "ocr_images", "description": HINTS["ocr_images"],
      "inputSchema": {"type": "object", "required": ["paths"], "properties": {
          "paths": {"type": "array", "items": {"type": "string"}, "description": "project-relative files or folders"}}}},
@@ -413,7 +416,8 @@ async def _doc(sess, name: str, args: dict) -> str | list[dict]:
         r = await asyncio.to_thread(deck.deck_import, s("path"), root)
     else:
         author = args.get("author") if isinstance(args.get("author"), str) and args["author"].strip() else "LumaCode"
-        r = await asyncio.to_thread(doc.revise, s("path"), s("out_path"), args.get("changes"), author, root)
+        out = args.get("out_path") if isinstance(args.get("out_path"), str) and args["out_path"].strip() else None
+        r = await asyncio.to_thread(doc.revise, s("path"), out, args.get("changes"), author, root, args.get("track") is not False)
         await sess.emit("artifact", {"path": r["path"], "kind": "docx", "pngs": []})
     return json.dumps(r, separators=(",", ":"))
 
@@ -706,8 +710,10 @@ async def handle(sess, msg: dict) -> dict | None:
             elif name == "remember":
                 if not isinstance(args.get("section"), str) or not isinstance(args.get("line"), str):
                     raise ValueError("section and line must be text")
-                r = memory.propose(sess.meta["dir"], args["section"], args["line"])
-                text = r.get("message") or f"proposed ({r.get('status')})"
+                r = memory.propose(sess.meta["dir"], args["section"], args["line"], chat=bool(sess.meta.get("chat")))
+                if r.get("id"):
+                    await sess.emit("memory", {k: r[k] for k in ("id", "status", "section", "line", "where")})
+                text = r["message"]
             elif name in DECK_TOOLS:
                 text = await _deck(sess, name, args)
             elif name in DRAFT_TOOLS:

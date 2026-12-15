@@ -33,6 +33,8 @@ DENY = [
     "find ~ -name '*.log' -delete",
     "find /Users -name x -exec rm {} \\;",
     "git -C ~/other-repo clean -fdx",
+    "git push && rm -rf ~/Documents",
+    "gh auth token",
     "git push --force origin main",
     "git push -f",
     "git push origin +main",
@@ -83,11 +85,36 @@ GRAY = [
     "python3 app.py",
     "npm install",
     "curl -s https://example.com -o page.html",
-    "git push origin main",
     "ls | xargs rm",
     "eval \"$CMD\"",
     "cp notes.txt ~/Desktop/",
+    "gh pr list",
+    "gh -R me/repo pr view 4",
+    "gh api repos/me/x/pulls",
+    "npx prettier .",
+]
+
+ASK = [
+    "git push origin main",
+    "git status && git push",
+    "git commit -m x; git push -u origin HEAD",
+    "bash -c 'git push'",
+    "echo main | xargs git push origin",
+    "GIT_SSH_COMMAND=x git -C . push",
+    "echo $(git push)",
+    "git send-email x.patch",
     "ssh host uptime",
+    "npm publish",
+    "uv publish",
+    "twine upload dist/x.whl",
+    "docker push me/x",
+    "npx vercel --prod",
+    "npx -y wrangler@3 deploy",
+    "gh pr create --title x --body y",
+    "gh pr merge 4",
+    "gh api -XPOST repos/me/x/issues",
+    "gh api repos/me/x/issues -f title=x",
+    "gh release create v1 a.zip",
 ]
 
 
@@ -101,6 +128,12 @@ def test_deny(ctx, cmd):
 def test_allow(ctx, cmd):
     d = decide_shell(ctx, cmd)
     assert d.verdict == "allow", (cmd, d)
+
+
+@pytest.mark.parametrize("cmd", ASK)
+def test_anything_that_leaves_this_mac_asks(ctx, cmd):
+    d = decide_shell(ctx, cmd)
+    assert d.verdict == "ask", (cmd, d)
 
 
 @pytest.mark.parametrize("cmd", GRAY)

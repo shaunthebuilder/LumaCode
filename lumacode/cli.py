@@ -297,14 +297,15 @@ def main() -> None:
     elif args.cmd == "memory":
         proj = args.project or (session_dir(args.session) if args.session else os.getcwd())
         if args.action == "proposals":
-            for p in memory.read_proposals(proj):
+            for p in memory.read_proposals(proj) + memory.read_proposals(None):
                 if p["status"] in ("pending", "needs-approval"):
                     print(f"{p['id']}  {p['status']:14}  ({p['section']}) {p['line']}")
         else:
             if not args.id:
                 sys.exit("give a proposal id")
             try:
-                print(memory.resolve(proj, args.id, args.action == "accept"))
+                where = None if any(p["id"] == args.id for p in memory.read_proposals(None)) else proj
+                print(memory.resolve(where, args.id, args.action == "accept"))
             except memory.MemoryError_ as e:
                 sys.exit(str(e))
 

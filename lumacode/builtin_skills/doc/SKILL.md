@@ -17,7 +17,7 @@ You write a JSON spec, `doc_build` turns it into a Word file, `doc_check` lints 
 6. **Run `doc_render`** so the owner can see the pages and the page count.
 7. **Reply** with the path, the bottom line, the page count and any assumptions.
 
-To edit a document you built, change `doc.json` and rebuild. To edit a `.docx` someone else wrote, run `doc_import` to read it, then use `doc_revise` with exact find and replace pairs, so every change shows as a tracked change. Keep each `find` short and unique.
+To edit a document you built, change `doc.json` and rebuild. If the build is refused, the file has been changed since (often by the user, by hand): make the change with `doc_revise` (`track: false`) on the file itself and leave the spec alone. To edit a `.docx` someone else wrote, run `doc_import` to read it, then use `doc_revise` with exact find and replace pairs, so every change shows as a tracked change. Keep each `find` short and unique.
 
 ## Shape by type
 

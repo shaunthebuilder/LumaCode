@@ -17,6 +17,7 @@ import signal
 import secrets
 import shutil
 import subprocess
+import threading
 import time
 import urllib.parse
 import uuid
@@ -72,7 +73,8 @@ def approvals_state() -> dict[str, dict]:
                 r = json.loads(l)
             except json.JSONDecodeError:
                 continue
-            out.setdefault(r["id"], {}).update(r)
+            if isinstance(r, dict) and r.get("id"):
+                out.setdefault(r["id"], {}).update(r)
     return out
 
 
@@ -108,6 +110,15 @@ def preview_key(s) -> str:
         except (OSError, AttributeError):
             pass
     return k
+
+
+def _event(line: str) -> dict | None:
+    """One saved event; None for a line a crash cut short."""
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        return None
+    return ev if isinstance(ev, dict) else None
 
 
 class Session:
@@ -149,7 +160,12 @@ class Session:
         return p if p.exists() else None
 
     def save(self) -> None:
-        (self.dir / "meta.json").write_text(json.dumps(self.meta, indent=1))
+        tmp = self.dir / f"meta.json.{threading.get_ident()}.tmp"  # swapped in whole, so a crash can't leave half a file
+        try:
+            tmp.write_text(json.dumps(self.meta, indent=1))
+            os.replace(tmp, self.dir / "meta.json")
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def nevents(self) -> int:
         return sum(1 for _ in open(self.events)) if self.events.exists() else 0
@@ -498,12 +514,13 @@ class Session:
         self.last_deny = None
         self.refused, self.follow_ups, self.sent_back = 0, 0, False
         asked = pursue.asks(self) if self._fresh() and self.meta.get("acp_sessions") else []
-        before = [a for a in asked if a != text]
+        said = (await asyncio.to_thread(pursue.history, self, self.last_request if text else "")
+                if self._fresh() and self.meta.get("acp_sessions") else "")
         if len(asked) > 1:  # chats from before "latest" was kept get it here
             self.meta.setdefault("latest", asked[-1])
         await self.ensure_acp()
         await self.wait_mcp()
-        prompt = pursue.recap(before) + (drafts.recap(self.meta) if asked else "") + prompt
+        prompt = pursue.recap(said) + (drafts.recap(self.meta) if said else "") + prompt
         memory.log(self.meta["dir"], f"[{self.id}] prompt: {(text or prompt)[:200]}")
         self.reply, self.turn_files, wall0 = "", [], time.time() - 1
         self.turn_since = wall0
@@ -915,6 +932,7 @@ class Daemon:
         self.token = token
         self.policy = load_policy()
         self.sessions: dict[str, Session] = {}
+        self.damaged: list[str] = []  # chats whose record couldn't be read, moved to sessions-damaged
         self.waiters: dict[str, asyncio.Future] = {}
         self.sandbox = os.environ.get("LUMA_SANDBOX", "1") != "0"  # srt on by default
         self.started = now()
@@ -927,23 +945,48 @@ class Daemon:
         SESSIONS.mkdir(parents=True, exist_ok=True)
         shutil.rmtree(going(), ignore_errors=True)  # a delete that a restart cut short
         for mp in sorted(SESSIONS.glob("*/meta.json")):
-            meta = json.loads(mp.read_text())
-            s = Session(self, meta)
-            self.sessions[s.id] = s
-            if meta.get("status") == "active" and meta.get("acp_sessions"):
-                old = meta["acp_sessions"][-1]
-                if not old.get("ended"):
-                    old["ended"] = now()
-                    old["end_reason"] = "daemon restart"
-                    meta["restarts"] = meta.get("restarts", 0) + 1
-                    s.save()
-                    with open(s.events, "a") as f:
-                        f.write(json.dumps({"ts": now(), "type": "acp_ended", "acp_session": old["id"],
-                                            "reason": "daemon restart; a fresh ACP session starts on next prompt"}) + "\n")
+            try:
+                self._load_one(mp)
+            except OSError as e:  # a full disk or a busy file isn't damage
+                log.warning("chat %s: %s", mp.parent.name, e)
+            except (ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+                self.sessions.pop(mp.parent.name, None)
+                self._set_aside(mp.parent, e)
         # parked approvals whose waiter died with the old daemon
         for aid, a in approvals_state().items():
             if a.get("status") == "pending":
                 approvals_append({"id": aid, "status": "expired", "resolved": now(), "by": "daemon restart"})
+
+    def _load_one(self, mp: Path) -> None:
+        meta = json.loads(mp.read_text())
+        if meta["id"] != mp.parent.name:
+            raise ValueError("its id isn't the name of its folder")
+        s = Session(self, meta)
+        self.sessions[s.id] = s
+        if meta.get("status") == "active" and meta.get("acp_sessions"):
+            old = meta["acp_sessions"][-1]
+            if not old.get("ended"):
+                old["ended"] = now()
+                old["end_reason"] = "daemon restart"
+                meta["restarts"] = meta.get("restarts", 0) + 1
+                s.save()
+                with open(s.events, "a") as f:
+                    f.write(json.dumps({"ts": now(), "type": "acp_ended", "acp_session": old["id"],
+                                        "reason": "daemon restart; a fresh ACP session starts on next prompt"}) + "\n")
+
+    def _set_aside(self, folder: Path, why: Exception) -> None:
+        """One damaged chat mustn't stop the rest. Its folder is moved out of the way, never deleted."""
+        home = SESSIONS.parent / "sessions-damaged"
+        dest, n = home / folder.name, 2
+        while dest.exists():
+            dest, n = home / f"{folder.name}-{n}", n + 1
+        self.damaged.append(folder.name)
+        try:
+            home.mkdir(exist_ok=True)
+            folder.rename(dest)
+            log.warning("chat %s can't be read (%s); moved to %s", folder.name, why, dest)
+        except OSError as e:
+            log.warning("chat %s can't be read (%s) or moved (%s); skipped", folder.name, why, e)
 
     def create(self, d: str, title: str = "") -> Session:
         """A chat in folder `d`; without one it works in a folder of its own, which goes when the chat is deleted."""
@@ -995,14 +1038,16 @@ class Daemon:
         rec = {"session": s.id, "tool": (tc.get("_meta") or {}).get("toolName"), "action": d.action,
                "policy": d.verdict, "reason": d.reason}
         final, judged = d.verdict, None
-        if d.verdict == "gray":
+        if d.verdict == "ask":
+            final = "park"  # it leaves this Mac, so only the user can say yes
+        elif d.verdict == "gray":
             judged = await judge(d.action, s.last_request, s.meta["dir"], await models.route(self.policy["judge"], s.meta.get("model")))
             rec["judge"] = judged
             final = "allow" if judged["verdict"] == "allow" else "park"
         reviewed = None
         rcfg = self.policy.get("reviewer") or {}
-        if tool:
-            rcfg = {}  # only the user can let the browser send, pay or publish
+        if tool or d.verdict == "ask":
+            rcfg = {}  # only the user can let anything be sent, paid or published
         if final == "park" and judged and judged.get("by"):
             rcfg = {}  # a cloud model has just said "ask"; asking the same one again isn't a second opinion
         if final == "park" and rcfg.get("enabled"):
@@ -1127,7 +1172,8 @@ class Daemon:
         @r.get("/status")
         async def status(req):
             return web.json_response({"ok": True, "pid": os.getpid(), "started": self.started,
-                                      "sessions": len(self.sessions), "sandbox": self.sandbox and SRT.exists(),
+                                      "sessions": len(self.sessions), "damaged": len(self.damaged), "damaged_dir": str(SESSIONS.parent / "sessions-damaged"),
+                                      "sandbox": self.sandbox and SRT.exists(),
                                       "home": str(Path.home()), "model": await self.model_status()})
 
         @r.post("/projects")
@@ -1168,6 +1214,57 @@ class Daemon:
             if err := apply_config(s, b):
                 return web.json_response({"error": err}, status=400)
             return web.json_response(summary(s))
+
+        def noted_in(d):
+            """The folder a memory request names: one that a chat works in, or None for the profile."""
+            if d is None:
+                return None, False
+            for s in self.sessions.values():
+                if s.meta["dir"] == d:
+                    return d, bool(s.meta.get("chat"))
+            raise memory.MemoryError_("no chat works in that folder")
+
+        @r.get("/memory")
+        async def get_memory(req):
+            def read():
+                waiting = [{**p, "dir": None} for p in memory.read_proposals(None) if p["status"] == "needs-approval"]
+                folders, seen = [], set()
+                for s in list(self.sessions.values()):
+                    d = s.meta["dir"]
+                    if d in seen or not (Path(d) / ".luma").is_dir():
+                        continue
+                    seen.add(d)
+                    waiting += [{**p, "dir": d, "chat": bool(s.meta.get("chat"))} for p in memory.read_proposals(d) if p["status"] == "needs-approval"]
+                    if not s.meta.get("chat") and (lines := memory.folder_notes(d)):
+                        folders.append({"dir": d, "lines": lines})
+                return {"about": memory.about(), "waiting": waiting, "folders": folders, "file": str(memory.PROFILE)}
+            return web.json_response(await asyncio.to_thread(read))
+
+        @r.get("/sessions/{sid}/memory")
+        async def session_memory(req):
+            """Where the facts noted in this chat stand, by id, so its cards show what was answered elsewhere."""
+            s = sess(req)
+            return web.json_response({p["id"]: p["status"] for d in (s.meta["dir"], None) for p in memory.read_proposals(d)})
+
+        @r.post("/memory")
+        async def change_memory(req):
+            """{add} a line about the user, {forget, section, dir} one, or answer {id, accept, dir} a proposal."""
+            try:
+                b = await req.json()
+                if not isinstance(b, dict):
+                    raise memory.MemoryError_("send an object")
+                d, chat = noted_in(b.get("dir"))
+                if "add" in b:
+                    memory.add_to_profile(memory.validate_line(b["add"]))
+                elif "forget" in b:
+                    memory.forget(d, str(b.get("section") or ""), str(b["forget"]))
+                elif not isinstance(b.get("accept"), bool):
+                    raise memory.MemoryError_("accept must be true or false")
+                else:
+                    memory.resolve(d, str(b.get("id")), b["accept"], chat)
+            except (ValueError, OSError) as e:
+                return web.json_response({"error": str(e)}, status=400)
+            return web.json_response({"ok": True})
 
         @r.delete("/sessions/{sid}")
         async def delete_s(req):
@@ -1353,7 +1450,7 @@ class Daemon:
             s = sess(req)
             since = int(req.query.get("since", 0))
             lines = s.events.read_text().splitlines() if s.events.exists() else []
-            return web.json_response({"next": len(lines), "events": [json.loads(l) for l in lines[since:]]})
+            return web.json_response({"next": len(lines), "events": [e for l in lines[since:] if (e := _event(l))]})
 
         @r.get("/sessions/{sid}/stream")
         async def stream(req):

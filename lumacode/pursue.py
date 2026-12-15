@@ -73,13 +73,89 @@ def asks_text(items: list[str], cap: int = 6000) -> str:
     return "\n".join(reversed(out))
 
 
-def recap(items: list[str]) -> str:
+def _turns(sess) -> list[dict]:
+    """The chat so far, one entry per message from the user: what they said, what the model said back, its files."""
+    turns: list[dict] = []
+    if not sess.events.exists():
+        return turns
+    with open(sess.events, errors="replace") as f:
+        for line in f:  # a long chat has tens of thousands of lines, so only the ones that matter are parsed
+            head = line[:200]
+            kind = next((k for k in ('"type": "user"', '"agent_message_chunk"', '"sessionUpdate": "tool_call"', '"type": "files"')
+                         if k in head), None)
+            if not kind:
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("type") == "user":
+                names = [os.path.basename(str(a)) for a in ev.get("attachments") or []]
+                turns.append({"asked": str(ev.get("text") or "").strip(), "with": names, "said": [""], "files": []})
+            elif not turns:
+                continue
+            elif ev.get("type") == "files":
+                turns[-1]["files"] += [str(x.get("path") or x.get("name") or "") if isinstance(x, dict) else str(x) for x in ev.get("files") or []]
+            elif (u := ev.get("update") or {}).get("sessionUpdate") == "agent_message_chunk":
+                turns[-1]["said"][-1] += str((u.get("content") or {}).get("text") or "")
+            elif turns[-1]["said"][-1].strip():  # a tool call: what follows is a new paragraph
+                turns[-1]["said"].append("")
+    for t in turns:
+        t["said"] = "\n\n".join(p.strip() for p in t["said"] if p.strip())
+    return turns
+
+
+def _middle_out(t: str, cap: int) -> str:
+    return t if len(t) <= cap else f"{t[:cap * 2 // 3].rstrip()}\n[... {len(t) - cap} characters left out ...]\n{t[-(cap // 3):].lstrip()}"
+
+
+def _start(t: str, cap: int) -> str:
+    return t if len(t) <= cap else t[:cap].rstrip() + " ..."
+
+
+def history(sess, current: str = "", cap: int = 40_000, brief_cap: int = 8_000) -> str:
+    """The conversation so far, both sides, without the message that is about to be sent. The newest turns are whole, older
+    ones are cut to how each side began, and the oldest are only counted."""
+    turns = _turns(sess)
+    if current.strip():  # it's already saved, perhaps with others queued behind it
+        for i in range(len(turns) - 1, -1, -1):
+            if turns[i]["said"]:
+                break
+            if turns[i]["asked"] == current.strip():
+                turns = turns[:i]
+                break
+    out, whole = [], True
+    for n, t in reversed(list(enumerate(turns, 1))):
+        for brief in (False, True):
+            asked, said = (_start(t["asked"], 300), _start(t["said"], 300)) if brief else (_middle_out(t["asked"], 8000), _middle_out(t["said"], 8000))
+            block = "User: " + (asked or "(no text)") + (f"\n(Attached: {', '.join(t['with'][:10])})" if t["with"] else "")
+            if said:
+                block += "\n\nYou: " + said
+            if t["files"]:
+                block += f"\n(Files: {', '.join(dict.fromkeys(t['files'][:20]))})"
+            if brief:
+                break
+            if whole and len(block) <= cap:
+                cap -= len(block)
+                break
+            whole = False
+        if not whole:
+            if len(block) > brief_cap:
+                out.append(f"({n} earlier message{'s' if n > 1 else ''} left out)")
+                break
+            brief_cap -= len(block)
+        out.append(block)
+    return "\n\n".join(reversed(out))
+
+
+def recap(said: str) -> str:
     """For a fresh Qwen Code process: it has none of the conversation."""
-    if not items:
+    if not said:
         return ""
-    return ("[Harness] This chat carries on after a restart, so you can't see the earlier turns. What the user asked for, "
-            "in order (a later message wins where two differ):\n" + asks_text(items, 3000)
-            + "\nThe work so far is in the project folder; read it before you change anything.\n\n")
+    return ("[Harness] This chat carries on after a restart. Here is the conversation so far; a later message wins where two "
+            "differ.\n\n" + said + "\n\n[Harness] That's the end of it. If you're asked about something from earlier that isn't "
+            "there, say you can't see it any more. Never make up an answer, or present a new one as the old one. The work so "
+            "far is in the project folder; read it before you change anything. The message to answer now:\n\n")
 
 
 # ---- prompts -----------------------------------------------------------------

@@ -415,7 +415,7 @@ def test_run_carries_on_after_a_short_restart_and_waits_after_a_long_one(kit, tm
         return s.acp
     agent = asyncio.run(resume())
     assert s.meta["run"]["status"] == "done"
-    assert "can't see the earlier turns" in agent.sent[0] and "1. Build it" in agent.sent[0] and "add part 1" in agent.sent[0]
+    assert "carries on after a restart" in agent.sent[0] and "User: Build it" in agent.sent[0] and "add part 1" in agent.sent[0]
 
 
 def test_plain_chat_after_a_restart_knows_what_was_asked(kit):
@@ -429,7 +429,7 @@ def test_plain_chat_after_a_restart_knows_what_was_asked(kit):
         s.acp, s.acp_sid = agent, "a2"
     s.ensure_acp = ensure
     asyncio.run(s._run_prompt("go ahead"))
-    assert "1. one file game\n2. any framework is fine" in agent.sent[0] and agent.sent[0].endswith("go ahead")
+    assert "User: one file game\n\nUser: any framework is fine" in agent.sent[0] and agent.sent[0].endswith("go ahead")
     assert s.meta["latest"] == "any framework is fine"
 
 

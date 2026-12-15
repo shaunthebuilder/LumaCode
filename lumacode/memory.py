@@ -1,19 +1,20 @@
 """Memory layers: global profile, project card, task state, episodic log, proposals.
 
 The harness writes memory; the model only proposes one-line entries through the
-luma `remember` MCP tool (gateway /s/{sid}/mcp). Proposals land in <project>/.luma/proposals.md. Lines for
-Decisions, Rejected and profile need the user's approval (luma memory accept);
-other sections are promoted into state.md when the next session starts.
+luma `remember` MCP tool (gateway /s/{sid}/mcp). Proposals land in <project>/.luma/proposals.md, and those about the
+user in profile-proposals.md beside the profile. Lines for Decisions, Rejected and profile need the user's yes (a card in
+the chat, Settings > Memory, or luma memory accept); other sections are promoted into state.md when the next session starts.
 """
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
-from .config import APPROVAL_SECTIONS, PROFILE, STATE_SECTIONS
+from .config import APPROVAL_SECTIONS, PROFILE, PROFILE_EXAMPLE, STATE_SECTIONS
 
 MAX_LINE = 300
 VALID_SECTIONS = set(STATE_SECTIONS) | {"profile"}
@@ -83,8 +84,13 @@ def _key(line: str) -> str:
 PROP_RE = re.compile(r"^- \[(?P<id>[0-9a-f]{6})\] \[(?P<status>[a-z-]+)\] \((?P<section>[A-Za-z]+)\) (?P<line>.*)$")
 
 
-def read_proposals(project: str | Path) -> list[dict]:
-    p = hdir(project) / "proposals.md"
+def _prop_file(project: str | Path | None) -> Path:
+    """None: facts about the user. They wait beside the profile, so they outlive the chat that noted them."""
+    return hdir(project) / "proposals.md" if project else PROFILE.with_name("profile-proposals.md")
+
+
+def read_proposals(project: str | Path | None) -> list[dict]:
+    p = _prop_file(project)
     out = []
     for l in p.read_text().splitlines() if p.exists() else []:
         m = PROP_RE.match(l)
@@ -93,36 +99,73 @@ def read_proposals(project: str | Path) -> list[dict]:
     return out
 
 
-def _write_proposals(project: str | Path, props: list[dict]) -> None:
-    p = hdir(project) / "proposals.md"
-    p.write_text("".join(f"- [{x['id']}] [{x['status']}] ({x['section']}) {x['line']}\n" for x in props))
+def _write(p: Path, text: str) -> None:
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, p)
+
+
+def _write_proposals(project: str | Path | None, props: list[dict]) -> None:
+    p = _prop_file(project)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    _write(p, "".join(f"- [{x['id']}] [{x['status']}] ({x['section']}) {x['line']}\n" for x in props))
 
 
 def existing_lines(project: str | Path, section: str) -> set[str]:
-    text = PROFILE.read_text() if section == "profile" and PROFILE.exists() else \
-        (hdir(project) / "state.md").read_text()
+    if section == "profile":
+        text = PROFILE.read_text() if PROFILE.exists() else ""
+    else:
+        text = (hdir(project) / "state.md").read_text()
     return {_key(l) for l in text.splitlines() if l.strip().startswith("-")}
 
 
-def propose(project: str | Path, section: str, line: str) -> dict:
+OPEN = ("pending", "needs-approval")
+CHAT_OWN = {"Goal", "Now", "Next", "Run"}  # about the work at hand, so no use to another chat
+
+
+def propose(project: str | Path, section: str, line: str, chat: bool = False) -> dict:
+    """Note one line for later. `chat`: the chat has no folder of the user's, so nothing in its own folder would ever
+    reach another chat; a lasting fact goes to the profile instead. "message" tells the model what really happened."""
     section = normalise_section(section)
     line = validate_line(line)
+    if chat and section not in CHAT_OWN:
+        section = "profile"
+    home = None if section == "profile" else project
     k = _key(line)
-    props = read_proposals(project)
-    if any(_key(x["line"]) == k and x["section"] == section and x["status"] != "rejected" for x in props) \
-            or k in existing_lines(project, section):
-        return {"ok": True, "duplicate": True, "message": "already recorded or proposed"}
+    if k in existing_lines(project, section):
+        return {"ok": True, "duplicate": True, "message": "already saved"}
+    props = read_proposals(home)
+    for x in props:
+        if _key(x["line"]) == k and x["section"] == section:
+            if x["status"] in OPEN:
+                return {"ok": True, "duplicate": True, "message": "already noted" if x["status"] == "pending" else
+                        "not saved yet: the user was already asked and hasn't answered. Don't say it's saved"}
+            if x["status"] == "rejected":
+                return {"ok": True, "duplicate": True, "message": "not saved: the user said no to remembering this before. Tell them so"}
     pid = hashlib.sha1(f"{section}:{line}".encode()).hexdigest()[:6]
     status = "needs-approval" if section in APPROVAL_SECTIONS else "pending"
-    props.append({"id": pid, "status": status, "section": section, "line": line})
-    _write_proposals(project, props)
-    return {"ok": True, "id": pid, "status": status}
+    props = [x for x in props if x["id"] != pid] + [{"id": pid, "status": status, "section": section, "line": line}]
+    _write_proposals(home, props)
+    where = "everywhere" if home is None else "chat" if chat else "folder"
+    message = ("not saved yet: a card in the chat now asks the user whether to remember it. Don't say it's saved; say they can press Remember"
+               if status == "needs-approval" else "kept for this chat only; other chats won't see it" if where == "chat"
+               else "saved for later chats in this folder")
+    return {"ok": True, "id": pid, "status": status, "section": section, "line": line, "where": where, "message": message}
+
+
+def add_to_profile(line: str) -> None:
+    text = PROFILE.read_text().rstrip() if PROFILE.exists() else "# Profile"
+    if "\n## Remembered\n" not in text + "\n":
+        text += "\n\n## Remembered"
+    head, tail = text.split("\n## Remembered", 1)
+    rest = tail.split("\n## ", 1)  # under its own heading, above any the user put after it
+    PROFILE.parent.mkdir(parents=True, exist_ok=True)
+    _write(PROFILE, head + "\n## Remembered" + rest[0].rstrip() + f"\n- {line}\n" + ("\n## " + rest[1] + "\n" if len(rest) > 1 else ""))
 
 
 def _append_to_state(project: str | Path, section: str, line: str) -> None:
     if section == "profile":
-        with open(PROFILE, "a") as f:
-            f.write(f"- {line}\n")
+        add_to_profile(line)
         return
     st = hdir(project) / "state.md"
     lines = st.read_text().splitlines()
@@ -138,16 +181,52 @@ def _append_to_state(project: str | Path, section: str, line: str) -> None:
     st.write_text("\n".join(lines) + "\n")
 
 
-def resolve(project: str | Path, pid: str, accept: bool) -> dict:
+def resolve(project: str | Path | None, pid: str, accept: bool, chat: bool = False) -> dict:
     props = read_proposals(project)
     for x in props:
-        if x["id"] == pid and x["status"] in ("pending", "needs-approval"):
-            if accept:
-                _append_to_state(project, x["section"], x["line"])
+        if x["id"] == pid and x["status"] in OPEN:
+            section = "profile" if project is None or (chat and x["section"] not in CHAT_OWN) else x["section"]
+            if accept and _key(x["line"]) not in existing_lines(project, section):
+                _append_to_state(project, section, x["line"])
             x["status"] = "accepted" if accept else "rejected"
             _write_proposals(project, props)
             return x
     raise MemoryError_(f"no open proposal {pid}")
+
+
+def _notes(text: str) -> list[dict]:
+    out, section = [], ""
+    for l in re.sub(r"<!--.*?-->", "", text, flags=re.S).splitlines():
+        if l.startswith("## "):
+            section = l[3:].strip()
+        elif l.startswith("- ") and l[2:].strip():
+            out.append({"section": section, "line": l[2:].strip()})
+    return out
+
+
+def about() -> list[dict]:
+    """What every chat knows about the user, without the example's placeholders."""
+    blank = {x["line"] for x in _notes(PROFILE_EXAMPLE.read_text())} if PROFILE_EXAMPLE.exists() else set()
+    return [x for x in _notes(PROFILE.read_text() if PROFILE.exists() else "") if x["line"] not in blank]
+
+
+def folder_notes(project: str | Path) -> list[dict]:
+    """The lasting lines of a folder; Goal, Now and Next are the harness's own and change every turn."""
+    st = Path(project) / ".luma" / "state.md"
+    return [x for x in _notes(st.read_text()) if x["section"] not in ("Goal", "Now", "Next")] if st.is_file() else []
+
+
+def forget(project: str | Path | None, section: str, line: str) -> None:
+    p = Path(project) / ".luma" / "state.md" if project else PROFILE
+    lines, here = p.read_text().splitlines() if p.is_file() else [], ""
+    for i, l in enumerate(lines):
+        if l.startswith("## "):
+            here = l[3:].strip()
+        elif here == section and l.startswith("- ") and l[2:].strip() == line:
+            del lines[i]
+            _write(p, "\n".join(lines) + "\n")
+            return
+    raise MemoryError_("that line isn't there any more")
 
 
 def promote_auto(project: str | Path) -> int:
@@ -175,7 +254,8 @@ def build_context(project: str | Path, startup: str = "") -> str:
     d = hdir(project)
     parts = ["# Harness memory (frozen for this session; changes apply next session)\n",
              "To record a fact for later sessions, call the `remember` tool with a state "
-             "section and one line. Never edit .luma/ files directly.\n",
+             "section (profile for facts about the user) and one line, and tell the user only what its answer says: "
+             "some facts wait for their yes. Never edit .luma/ files directly.\n",
              "When you need the user's input, stop and ask one short question in your reply.\n"]
     if PROFILE.exists():
         parts.append("## User profile\n" + PROFILE.read_text().strip() + "\n")
@@ -239,7 +319,6 @@ SKIP_DIRS = {"node_modules", ".build", "build", "dist", "venv", ".venv", "__pyca
 
 def changed_since(project: str | Path, since: float, limit: int = 5000) -> list[str]:
     """Files in the project modified since the turn began, newest first (scripts make files the tools never see)."""
-    import os
     hits, seen = [], 0
     for root, dirs, names in os.walk(project):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS]

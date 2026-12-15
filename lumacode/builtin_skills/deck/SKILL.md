@@ -23,7 +23,7 @@ You write a JSON spec, `deck_build` turns it into a PowerPoint file, `deck_check
 6. **Run `deck_render`** so the owner can see the pages.
 7. **Reply** with the file path, the governing thought, and the titles as a numbered list. Say what you assumed.
 
-To change a deck you built, edit `deck.json` and rebuild.
+To change a deck you built, edit `deck.json` and rebuild. If the build is refused, the file has been changed since (often by the user, by hand): make the change with `deck_edit` on the file itself and leave the spec alone.
 
 ## The story
 

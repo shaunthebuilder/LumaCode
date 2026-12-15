@@ -370,13 +370,13 @@ async function startFromHome() {
     await refresh();
     await openSession(s.id);
     const queued = att.pending.splice(0); renderHomeChips();
-    if (queued.length) await addFiles(queued);
-    $("input").value = ask; await send(opts);
+    await firstMessage(s.id, ask, queued, opts);
   } catch (e) {
     err.textContent = `Could not start: ${e.message || e}`; err.hidden = false; toast("Could not start the task", "error");
   } finally { $("h-start").disabled = false; }
 }
 function goHome(dir) {
+  keepBox(); state.opening = null;
   if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
   state.current = null; state.running = false;
   pvReset(); setPreviewOpen(false, false); setPlan(null); setGauge(0);
@@ -665,6 +665,14 @@ function clearRun(p) {
   for (const k of ["goal", "loop"]) setRun(p, k, false, "");
   runBy[p] = {}; $(p + "-check").value = "";
 }
+function putRun(p, run) {  // the buttons as they were left
+  clearRun(p);
+  if (!run) return;
+  if (run.goal) setRun(p, "goal", true);
+  if (run.loop) { setRun(p, "loop", true); setLoopMin(p, run.minutes); }
+  if (run.check) { $(p + "-check").value = run.check; $(p + "-check").hidden = false; }
+  if (run.by) runBy[p] = { ...run.by };
+}
 
 // The bar above the composer while a goal or loop works, and when one was cut off.
 const RUN_PHASE = { planning: "Writing the checklist", checking: "Checking the result", choosing: "Choosing what to improve" };
@@ -914,6 +922,10 @@ async function refresh() {
     state.pending = new Map(approvals.map((a) => [a.id, a]));
     state.home = status.home || "";
     state.status = status;
+    if (status.damaged && !state.toldDamaged) {
+      state.toldDamaged = true;
+      toast(`${status.damaged === 1 ? "One chat" : status.damaged + " chats"} couldn't be read and ${status.damaged === 1 ? "was" : "were"} set aside, not deleted. Look in ${status.damaged_dir}`, "error", null, 15000);
+    }
     const n = state.pending.size;
     $("inbox-count").textContent = String(n);
     $("inbox-count").hidden = !n;
@@ -990,7 +1002,7 @@ function setPlan(entries) {
 // ---- transcript -------------------------------------------------------------
 function newView() {
   return { msg: null, msgText: "", thinking: null, thinkText: "", tools: new Map(), dirty: new Set(), raf: 0,
-           turnTokensIn: 0, turnTokensOut: 0, turnCached: 0, lastPrompt: 0, approvals: new Map(), run: null, sinceRun: false, queued: [] };
+           turnTokensIn: 0, turnTokensOut: 0, turnCached: 0, lastPrompt: 0, approvals: new Map(), notes: new Map(), run: null, sinceRun: false, queued: [] };
 }
 
 const transcript = () => $("transcript");
@@ -1263,51 +1275,89 @@ function diffView(oldText, newText) {
 }
 
 // ---- attachments ------------------------------------------------------------
-const att = { items: [], pending: [] };
+// What's typed and attached but not sent belongs to its chat: it stays there when another one opens.
+const att = {
+  pending: [], boxes: new Map(),  // pending: files picked on the home page, before there is a chat
+  box(id) { if (!this.boxes.has(id)) this.boxes.set(id, { text: "", items: [], run: null, held: null, note: "" }); return this.boxes.get(id); },
+  get here() { return state.current ? this.box(state.current.id) : null; },
+  get items() { return this.here?.items || []; },
+};
+const isOpen = (id) => state.current?.id === id;
+function keepBox() {
+  const b = att.here; if (!b) return;
+  b.text = $("input").value; b.run = { ...runOpts("c"), by: { ...runBy.c } };
+}
+function showBox() {
+  const b = att.here; if (!b) return;
+  $("input").value = b.text; putRun("c", b.run); autosize(); renderChips();
+}
 function fmtSize(n) { return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1) + " MB"; }
 const FILE_TYPES = [["image", /^(png|jpe?g|gif|webp|svg|heic|bmp)$/], ["pdf", /^pdf$/], ["sheet", /^(xls[xm]?|csv)$/], ["deck", /^(pptx?|key)$/]];
 function fileIcon(name) {
   const ext = (name.split(".").pop() || "").toLowerCase(), s = el("span", "chip-ic " + (FILE_TYPES.find(([, re]) => re.test(ext))?.[0] || ""));
   s.append(svgIcon("M4 2h5l3 3v9H4zM9 2v3h3")); return s;
 }
-function uploading() { return att.items.some((i) => i.state === "up"); }
 function renderChips() {
-  const box = $("chips"); box.replaceChildren(); box.hidden = !att.items.length;
+  const box = $("chips"), b = att.here; box.replaceChildren(); box.hidden = !att.items.length;
   for (const it of att.items) {
     const c = el("span", "chip " + it.state);
     c.title = it.error ? `${it.name}: ${it.error}` : it.name;
     c.append(fileIcon(it.name), el("span", "chip-name", midTrunc(it.name, 28)),
       el("span", "chip-meta muted", it.state === "up" ? Math.round(it.pct) + "%" : it.state === "err" ? it.error : fmtSize(it.size)));
+    if (it.state === "err") {
+      const r = el("button", "chip-x retry", "Try again"), id = state.current.id; r.type = "button"; r.setAttribute("aria-label", "Try again: " + it.name);
+      r.addEventListener("click", () => { b.note = ""; uploadFile(it, id); });
+      c.append(r);
+    }
     const x = el("button", "chip-x", "\u00D7"); x.type = "button"; x.setAttribute("aria-label", "Remove " + it.name);
-    x.addEventListener("click", () => { it.xhr?.abort(); att.items = att.items.filter((y) => y !== it); renderChips(); });
+    const id = state.current.id;
+    x.addEventListener("click", () => {
+      b.items = b.items.filter((y) => y !== it); it.xhr?.abort();
+      if (!b.items.some((y) => y.state === "err")) b.note = "";
+      renderChips(); uploaded(id);
+    });
     c.append(x); box.append(c);
   }
+  const n = $("c-note"), said = b?.held ? "Sends as soon as the files have uploaded." : b?.note || "";
+  if (n.firstChild?.textContent !== said) {
+    n.replaceChildren(el("span", "", said));
+    if (b?.held) n.append(setBtn("Don't send yet", "lf-link", () => { b.held = null; renderChips(); $("input").focus(); }));
+  }
+  n.hidden = !said;
   syncSend();
 }
-function uploadFile(file) {
-  const it = { name: file.name || "pasted.png", size: file.size, state: "up", pct: 0 };
-  att.items.push(it); renderChips();
-  const fd = new FormData(); fd.append("file", file, it.name);
+function uploadFile(it, id) {
+  Object.assign(it, { state: "up", pct: 0, error: "" });
+  const b = att.box(id), draw = () => { if (isOpen(id)) renderChips(); };
+  if (!b.items.includes(it)) b.items.push(it);
+  draw();
+  const fd = new FormData(); fd.append("file", it.file, it.name);
   const x = new XMLHttpRequest(); it.xhr = x;
-  x.open("POST", `/sessions/${state.current.id}/attachments`);
+  x.open("POST", `/sessions/${id}/attachments`);
   x.setRequestHeader("X-Luma-Token", TOKEN);
-  x.upload.onprogress = (e) => { if (e.lengthComputable) { it.pct = 100 * e.loaded / e.total; renderChips(); } };
+  x.upload.onprogress = (e) => { if (e.lengthComputable) { it.pct = 100 * e.loaded / e.total; draw(); } };
   return new Promise((res) => {
+    const end = () => { it.xhr = null; draw(); uploaded(id); res(); };
     x.onload = () => {
       let d = null; try { d = JSON.parse(x.responseText); } catch { /* not json */ }
       if (x.status === 200 && Array.isArray(d) && d[0]) { Object.assign(it, d[0], { state: "ok" }); }
       else { it.state = "err"; it.error = (d && d.error) || x.statusText || "upload failed"; }
-      renderChips(); res();
+      end();
     };
-    x.onerror = () => { it.state = "err"; it.error = "network error"; renderChips(); res(); };
+    x.onerror = () => { it.state = "err"; it.error = "didn't upload"; end(); };
     x.onabort = () => res();
     x.send(fd);
   });
 }
-function addFiles(files) {
+// A message sent while its files were still uploading goes out once they're in.
+function uploaded(id) {
+  const b = att.box(id);
+  if (b.held && !b.items.some((i) => i.state === "up")) { const { opts } = b.held; b.held = null; sendFrom(id, opts); }
+}
+function addFiles(files, id = state.current?.id) {
   files = [...files]; if (!files.length) return;
-  if (!state.current) { att.pending.push(...files); renderHomeChips(); toast(`${files.length} file${files.length === 1 ? "" : "s"} will attach when you start`); return; }
-  return Promise.all(files.map(uploadFile));
+  if (!id) { att.pending.push(...files); renderHomeChips(); toast(`${files.length} file${files.length === 1 ? "" : "s"} will attach when you start`); return; }
+  return Promise.all(files.map((file) => uploadFile({ file, name: file.name || "pasted.png", size: file.size }, id)));
 }
 function sentChip(rel) {
   const name = rel.split("/").pop();
@@ -1366,6 +1416,38 @@ function approvalCard(ev) {
   append(card);
 }
 
+// A fact the model noted for later chats. What's about the user, or a decision, is only saved on their yes.
+const NOTED = { accepted: "Remembered", rejected: "Not remembered" };
+function memoryCard(ev) {
+  if (ev.status !== "needs-approval") {
+    if (ev.where === "folder") addStep(el("div", "msg notice", `Noted for later chats in this folder: ${ev.line}`));
+    return;
+  }
+  closeBlocks();
+  const id = state.current.id, card = el("div", "msg memory-card"), row = el("div", "buttons"), st = el("span", "error-text");
+  card.setAttribute("role", "group"); card.setAttribute("aria-label", "Remember this?"); st.setAttribute("role", "alert");
+  card.append(el("div", "head", "Remember this?"), el("div", "mem-line", ev.line),
+    el("div", "why", ev.where === "everywhere" ? "Every new chat will know it. You can change this in Settings, under Memory." : "New chats in this folder will know it."), row);
+  const settle = (s) => { if (NOTED[s]) row.replaceChildren(el("span", "muted", NOTED[s])); };
+  const answer = (accept) => async () => {
+    st.textContent = ""; yes.disabled = no.disabled = true;
+    try { await api("POST", "/memory", { id: ev.id, accept, dir: ev.where === "everywhere" ? null : state.current.dir }); settle(accept ? "accepted" : "rejected"); }
+    catch (e) {
+      const now = await api("GET", `/sessions/${id}/memory`).catch(() => ({}));  // perhaps answered in Settings
+      if (NOTED[now[ev.id]]) settle(now[ev.id]); else { st.textContent = String(e.message || e); yes.disabled = no.disabled = false; }
+    }
+  };
+  const yes = setBtn("Remember", "btn primary", answer(true)), no = setBtn("Don't", "btn", answer(false));
+  row.append(yes, no, st);
+  state.view.notes.set(ev.id, settle);
+  append(card);
+}
+async function settleNotes() {
+  const v = state.view; if (!v.notes.size) return;
+  const now = await api("GET", `/sessions/${state.current.id}/memory`).catch(() => ({}));
+  for (const [id, settle] of v.notes) settle(now[id]);
+}
+
 function onEvent(ev) {
   const v = state.view;
   switch (ev.type) {
@@ -1410,6 +1492,7 @@ function onEvent(ev) {
     }
     case "plan": setPlan(ev.entries); break;
     case "parked": approvalCard(ev); break;
+    case "memory": memoryCard(ev); break;
     case "auto_approved": notice(`Auto-approved: ${ev.reason || short(ev.action)}`, "muted"); break;
     case "sent_back": notice(`Refused, and the model was told why: ${ev.reason || short(ev.action)}`, "muted"); break;
     case "permission":
@@ -1772,10 +1855,14 @@ function bootPreview() {
 
 // ---- session open / stream --------------------------------------------------
 async function openSession(id) {
-  if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
+  const mine = state.opening = {}, late = () => state.opening !== mine;  // another chat was picked while this one loaded
   showPanel(null);
+  const s = await api("GET", `/sessions/${id}`);
+  if (late()) return;
+  if (state.ws) { state.ws.onclose = null; state.ws.close(); state.ws = null; }
   state.retry = 0; $("reconnect").hidden = true;
-  state.current = await api("GET", `/sessions/${id}`);
+  keepBox();
+  state.current = s;
   syncHome();
   state.view = newView();
   state.live = false;
@@ -1785,8 +1872,9 @@ async function openSession(id) {
   pvReset();
   $("empty").hidden = true;
   setPlan(null); setGauge(0); renderHeader(); renderSidebar();
-  $("input").disabled = false; clearRun("c"); syncSend();
+  $("input").disabled = false; showBox();
   const hist = await api("GET", `/sessions/${id}/events?since=0`);
+  if (late()) return;
   for (const ev of hist.events) onEvent(ev);
   state.next = hist.next;
   if (state.view.run && state.current.run) state.view.run = state.current.run;
@@ -1797,6 +1885,7 @@ async function openSession(id) {
   transcript().scrollTop = transcript().scrollHeight;
   connect(id);
   syncComposer();
+  settleNotes();
   $("input").focus();
 }
 
@@ -1806,7 +1895,7 @@ function connect(id) {
   state.ws = ws;
   ws.onopen = () => { state.retry = 0; $("reconnect").hidden = true; };
   ws.onmessage = (m) => {
-    if (!state.current || state.current.id !== id) return;
+    if (state.ws !== ws || !isOpen(id)) return;
     state.next++;
     try { onEvent(JSON.parse(m.data)); } catch (e) { console.error(e); }
     if (/"type": ?"(parked|permission|turn_end)"/.test(m.data)) refresh();
@@ -1843,28 +1932,48 @@ function autosize() {
   t.style.height = Math.min(t.scrollHeight, Math.round(window.innerHeight * 0.4)) + "px";
 }
 
-async function send(opts = null) {
+async function send() {
   if (!state.current) return;
   if (state.running && !typed()) { await stop(); return; }
-  if (uploading()) return;
-  if (!opts && !loopTimeOk("c")) { $("c-mm").focus(); return; }
-  const run = opts || runOpts("c");
-  let text = $("input").value.trim();
-  const attachments = att.items.filter((i) => i.state === "ok").map((i) => i.path);
-  if (!text && !attachments.length) return;
-  if (run.goal || run.loop) text = stripRun(text) || "Keep going";  // "/loop 30m" on its own: more of the same
-  const midway = state.running;
-  if (midway && text) { state.view.queued.push(text); renderQueued(); }
-  $("input").value = "";
-  att.items = []; renderChips(); clearRun("c");
-  autosize();
-  setRunning(true);
-  try { await api("POST", `/sessions/${state.current.id}/prompt`, { text, ...(attachments.length && { attachments }), ...run }); }
-  catch (e) {
-    if (midway && text) { state.view.queued.splice(state.view.queued.lastIndexOf(text), 1); renderQueued(); }
-    notice(`Could not send: ${e.message}`, "error"); toast("Could not send", "error"); setRunning(midway);
-    if (!$("input").value) { $("input").value = text; autosize(); syncSend(); }
+  if (!loopTimeOk("c")) { $("c-mm").focus(); return; }
+  await sendFrom(state.current.id);
+}
+// Sends what one chat's box holds, whichever chat is open by then.
+async function sendFrom(id, opts = null) {
+  const b = att.box(id);
+  if (isOpen(id)) keepBox();
+  b.note = ""; b.held = null;
+  const bad = b.items.filter((i) => i.state === "err"), draw = () => { if (isOpen(id)) renderChips(); };
+  if (bad.length) {
+    b.note = `Not sent: ${bad.length > 1 ? bad.length + " files" : bad[0].name} didn't upload. Try again or remove ${bad.length > 1 ? "them" : "it"}, then send.`;
+    if (!isOpen(id)) toast("A message wasn't sent, because a file didn't upload", "error");
+    draw(); return;
   }
+  if (b.items.some((i) => i.state === "up")) { b.held = { opts }; draw(); return; }
+  const { by, ...run } = opts || b.run || {}, said = b.text, items = b.items, attachments = items.map((i) => i.path);
+  let text = said.trim();
+  if (!text && !attachments.length) { draw(); return; }
+  if (run.goal || run.loop) text = stripRun(text) || "Keep going";  // "/loop 30m" on its own: more of the same
+  const v = state.view, midway = isOpen(id) && state.running;
+  if (midway && text) { v.queued.push(text); renderQueued(); }
+  Object.assign(b, { text: "", items: [], run: null });
+  if (isOpen(id)) { showBox(); setRunning(true); }
+  try { await api("POST", `/sessions/${id}/prompt`, { text, ...(attachments.length && { attachments }), ...run }); }
+  catch (e) {
+    if (isOpen(id)) keepBox();
+    b.text = [said, b.text].filter(Boolean).join("\n"); b.items = [...items, ...b.items]; b.run = { ...run, by };
+    toast("Could not send", "error");
+    if (midway && text) v.queued.splice(v.queued.lastIndexOf(text), 1);
+    if (isOpen(id)) { renderQueued(); notice(`Could not send: ${e.message}`, "error"); setRunning(midway); showBox(); }
+    else b.note = `Not sent: ${e.message}`;
+  }
+}
+// The first message of a new chat, with the files picked before it existed.
+async function firstMessage(id, text, files, opts = {}) {
+  Object.assign(att.box(id), { text, run: { ...opts } });
+  if (isOpen(id)) showBox();
+  files.forEach((f) => addFiles([f], id));
+  await sendFrom(id, opts);
 }
 
 async function stop() {
@@ -1893,8 +2002,7 @@ async function createSession(e) {
     await refresh();
     await openSession(s.id);
     const queued = att.pending.splice(0);
-    if (queued.length) await addFiles(queued);
-    if (prompt || queued.length) { $("input").value = prompt; await send(); }
+    if (prompt || queued.length) await firstMessage(s.id, prompt, queued);
   } catch (err) {
     $("n-error").textContent = String(err.message || err);
     $("n-error").hidden = false;
@@ -1982,7 +2090,7 @@ async function renderSettings() {
   }
   p.append(th, el("h3", "", "Model"));
   const mb = el("div", "item"); mb.id = "model-box"; p.append(mb); renderModel();
-  p.append(cloudSettings(), searchSettings(), browserSettings());
+  p.append(cloudSettings(), searchSettings(), browserSettings(), memorySettings());
   p.append(el("h3", "", "Skills"), el("p", "muted", "Skills that are on are used automatically when a task fits them. Type / in a prompt to pick one yourself. Changes apply to new tasks."));
   const holder = el("div"); p.append(holder);
   let list;
@@ -2181,6 +2289,41 @@ function browserSettings() {
     c.append(head, el("div", "muted", "When this is on, LumaCode can use the websites you signed in to here. When it's off, it browses as a visitor."),
       row, el("div", "muted", "Sign in opens a separate Chrome window. Press Done when you have finished signing in."), wait, msg);
     return [c];
+  });
+}
+
+function memorySettings() {
+  return setSection("Memory", "What new chats already know. Nothing about you is saved until you say yes.", "/memory", (d, show) => {
+    const out = [];
+    const group = (title, note) => { const c = el("div", "item"), m = el("div", "error-text"); m.setAttribute("role", "alert"); c.append(el("div", "name", title)); if (note) c.append(el("div", "muted", note)); out.push(c); return [c, m]; };
+    const change = (c, body, said) => saving(c, async () => { await api("POST", "/memory", body); show(await api("GET", "/memory")); toast(said); });
+    const line = (c, x, dir) => {
+      const r = el("div", "mem-row"), b = sureBtn("Forget", "Forget this", () => change(c, { forget: x.line, section: x.section, dir }, "Forgotten"));
+      b.setAttribute("aria-label", "Forget: " + x.line); r.append(el("span", "mem-line", x.line), b); return r;
+    };
+    if (d.waiting.length) {
+      const [c, m] = group("Waiting for your yes");
+      for (const x of d.waiting) {
+        const r = el("div", "mem-row"), dir = x.dir, t = el("span", "mem-line", x.line);
+        if (dir && !x.chat) t.append(el("span", "muted", ` (for ${basename(dir)})`));
+        r.append(t, setBtn("Remember", "btn", () => change(c, { id: x.id, accept: true, dir }, "Remembered")), setBtn("Don't", "btn quiet", () => change(c, { id: x.id, accept: false, dir }, "Not remembered")));
+        c.append(r);
+      }
+      c.append(m);
+    }
+    const [me, msg] = group("About you", d.about.length ? "Every new chat knows this." : "Nothing yet. Add something, or tell LumaCode to remember it in a chat.");
+    for (const x of d.about) me.append(line(me, x, null));
+    const f = el("form", "mem-row"), add = el("input"), ok = el("button", "btn", "Add"); ok.type = "submit";
+    add.type = "text"; add.maxLength = 299; add.placeholder = "For example: I prefer short answers"; add.setAttribute("aria-label", "Something every new chat should know");
+    f.addEventListener("submit", (e) => { e.preventDefault(); if (add.value.trim()) change(me, { add: add.value }, "Remembered"); });
+    f.append(add, ok); me.append(f, msg);
+    for (const x of d.folders) {
+      const [c, m] = group(basename(x.dir), "New chats in this folder know this.");
+      c.title = x.dir;
+      for (const y of x.lines) c.append(line(c, y, x.dir));
+      c.append(m);
+    }
+    return out;
   });
 }
 
