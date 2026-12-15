@@ -34,7 +34,7 @@ from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, LOG_FILE, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
-from . import drafts, mcp_http, pursue, webproxy
+from . import drafts, mcp_http, outside, pursue, webproxy
 CONTEXT_WINDOW = 131072  # the model's real limit
 VISION_MODELS = {"qwen4-35b-a3b"}  # Splash /v1/models: vision true, input text+image+pdf
 # A ceiling, not the trigger: Qwen Code keeps 33K free for its summary, so it compacts at about 98K. Tests lower it.
@@ -56,6 +56,14 @@ log = logging.getLogger("lumad")
 RUN_WAIT = 180  # seconds a goal or loop waits for an approval before it carries on without; the user may well be looking
 MAX_FOLLOW_UPS = 3  # notes the harness may send to keep one turn going
 EFFORTS = ("low", "medium", "high", "xhigh")  # Splash maps medium to high
+
+
+CACHE, CACHE_MAX = DATA / "cache", 500_000_000  # what pip, npm and uv keep for all chats; emptied at a start when it's over this
+# Closed to scripts besides the policy's list of logins: browsers' sign-ins and what you typed in a terminal.
+PRIVATE = ["~/Library/Application Support/Google/Chrome", "~/Library/Application Support/Microsoft Edge", "~/Library/Application Support/Firefox",
+           "~/Library/Application Support/BraveSoftware", "~/Library/Application Support/Arc", "~/Library/Safari", "~/Library/Cookies",
+           "~/Library/Containers/com.apple.Safari", "~/Library/Messages", "~/Library/Mail", "~/.zsh_history", "~/.bash_history", "~/.zsh_sessions",
+           "~/.claude.json", "~/.python_history", "~/.node_repl_history"]
 
 
 def now() -> str:
@@ -324,6 +332,20 @@ class Session:
             self.subscribers.discard(ws)
 
     # -- ACP lifecycle
+    def address(self) -> str:
+        """Where this chat's agent finds its model and tools. The key keeps a script in one chat out of another's tools, and
+        out of this one's: forget_key() takes it off the disk once the agent has read it."""
+        self.tool_key = getattr(self, "tool_key", None) or secrets.token_hex(16)
+        return f"http://{GW_HOST}:{GW_PORT}/s/{self.id}.{self.tool_key}"
+
+    def forget_key(self) -> None:
+        p, key = self.dir / "qwen-home" / "settings.json", getattr(self, "tool_key", None)
+        try:
+            if key and key in (text := p.read_text()):
+                p.write_text(text.replace(key, "-"))
+        except OSError as e:
+            log.info("settings of %s: %s", self.id, e)
+
     def _qwen_home(self) -> Path:
         qh = self.dir / "qwen-home"
         qh.mkdir(exist_ok=True)
@@ -337,7 +359,7 @@ class Session:
             ex.append("ask_user_question")
         s.setdefault("context", {})["fileName"] = CONTEXT_FILE
         for mp in s.get("modelProviders", {}).get("openai", []):
-            mp["baseUrl"] = f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/v1"
+            mp["baseUrl"] = f"{self.address()}/v1"
         # allow-list: only these built-ins exist (no tool_search/tool_call, so nothing is deferred)
         s["tools"]["core"] = mcp_http.core()
         s["tools"]["exclude"] = mcp_http.excluded()
@@ -348,9 +370,9 @@ class Session:
                 mp["generationConfig"]["modalities"] = {"image": True}
         s["model"]["chatCompression"] = {"contextPercentageThreshold": COMPACT_AT}
         s.setdefault("context", {})["autoCompactThreshold"] = COMPACT_AT
-        s["mcpServers"] = {mcp_http.MCP_NAME: {"httpUrl": f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/mcp",
+        s["mcpServers"] = {mcp_http.MCP_NAME: {"httpUrl": f"{self.address()}/mcp",
                                                "trust": True, "alwaysLoadTools": True, "timeout": 30000},
-                           mcp_http.WEB_NAME: {"httpUrl": f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/mcp-web",
+                           mcp_http.WEB_NAME: {"httpUrl": f"{self.address()}/mcp-web",
                                                "trust": False, "alwaysLoadTools": True, "timeout": 120000}}
         (qh / "system.md").write_text(mcp_http.render_prompt())
         skills.place(qh, project=self.meta["dir"], named=self.meta.get("named", []))
@@ -386,11 +408,14 @@ class Session:
                         "deniedDomains": ["169.254.169.254", "127.0.0.1:7788", "localhost:7788"],
                         "allowLocalBinding": False},
             "filesystem": {
-                "denyRead": [os.path.expanduser(x) for x in ("~/.ssh", "~/.aws", "~/.gnupg", "~/Library/Keychains")]
-                            + [str(TOKEN_FILE)],
-                "allowWrite": [self.meta["dir"], str(self.dir), "/tmp", "/private/tmp",
+                # The same list the permission check uses, so a script can't open what a tool call may not. The other
+                # chats are closed too. What's in allowRead stays open inside a closed folder.
+                "denyRead": [os.path.expanduser(x) for x in [*pol["paths"]["credential"], *PRIVATE]] + [str(SESSIONS), str(TOKEN_FILE)],
+                "allowRead": [os.path.expanduser(x) for x in ("~/.claude/skills", "~/.claude/plugins")] + [str(self.dir), self.meta["dir"]],
+                "allowWrite": [self.meta["dir"], str(self.dir / "qwen-home"), str(CACHE), "/tmp", "/private/tmp",
                                os.path.realpath(os.environ.get("TMPDIR", "/tmp"))],
-                "denyWrite": [os.path.join(self.meta["dir"], ".git/hooks"),
+                "denyWrite": [*(str(self.dir / x) for x in ("meta.json", "events.jsonl", "undo")),
+                              os.path.join(self.meta["dir"], ".git/hooks"),
                               os.path.join(self.meta["dir"], ".luma/state.md"),
                               os.path.join(self.meta["dir"], ".luma/project.md"),
                               os.path.expanduser("~/Library/LaunchAgents")],
@@ -409,17 +434,22 @@ class Session:
         if self.acp and self.acp.alive and self.acp_sid:
             return
         promoted = memory.promote_auto(self.meta["dir"])
+        self.tool_key = None
         qh = self._qwen_home()
         env = dict(os.environ, QWEN_HOME=str(qh), LUMA_PROJECT=self.meta["dir"], QWEN_SYSTEM_MD=str(qh / "system.md"),
                    # Wait for our MCP tools at start-up; otherwise the first model call goes out without them.
                    QWEN_CODE_LEGACY_MCP_BLOCKING="1",
+                   # Installers keep their files where the sandbox lets them write. pip brings its own certificates, because
+                   # macOS's certificate service is closed to the sandbox; npm's own settings file can hold a login.
+                   npm_config_cache=str(CACHE / "npm"), npm_config_userconfig=str(CACHE / "npmrc"), UV_CACHE_DIR=str(CACHE / "uv"),
+                   PIP_CACHE_DIR=str(CACHE / "pip"), PIP_USE_DEPRECATED="legacy-certs",
                    **skills.project_env(self.meta["dir"], named=self.meta.get("named", [])))
         self.acp = AcpClient(self.on_request, self.on_notify)
         await self.acp.start(self._argv(), self.meta["dir"], env, str(self.dir / "qwen.stderr.log"))
         init = await self.acp.request("initialize", {"protocolVersion": 1, "clientCapabilities": {
             "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}, timeout=120)
         res = await self.acp.request("session/new", {"cwd": self.meta["dir"], "mcpServers": [
-            {"type": "http", "name": mcp_http.MCP_NAME, "url": f"http://{GW_HOST}:{GW_PORT}/s/{self.id}/mcp", "headers": []}]}, timeout=180)
+            {"type": "http", "name": mcp_http.MCP_NAME, "url": f"{self.address()}/mcp", "headers": []}]}, timeout=180)
         self.acp_sid = res["sessionId"]
         self.pictures_seen = {}  # mcp_http._seen: what this process has been shown
         self.meta.setdefault("acp_sessions", []).append({"id": self.acp_sid, "started": now()})
@@ -666,6 +696,7 @@ class Session:
             self.meta.setdefault("latest", asked[-1])
         await self.ensure_acp()
         await self.wait_mcp()
+        await asyncio.to_thread(self.forget_key)
         prompt = pursue.recap(said) + (drafts.recap(self.meta) if said else "") + prompt
         memory.log(self.meta["dir"], f"[{self.id}] prompt: {(text or prompt)[:200]}")
         self.reply, self.turn_files, wall0 = "", [], time.time() - 1
@@ -704,7 +735,11 @@ class Session:
             if stop != "end_turn":
                 return stop
             deny, self.last_deny = getattr(self, "last_deny", None), None
-            if deny:
+            ran, self.ran = getattr(self, "ran", None), None
+            if ran:
+                note = ran
+                self.follow_ups -= 1  # you asked for it, so it doesn't count as keeping the turn going
+            elif deny:
                 note = outputs.blocked_note(*deny)
                 if not getattr(self, "sent_back", False):  # a reviewer refusal already has its own line
                     await self.emit("notice", {"text": "Told the model why a step was blocked so it can carry on"})
@@ -1176,6 +1211,7 @@ class Daemon:
             return {"outcome": {"outcome": "selected", "optionId": o["optionId"]}} if o else \
                 {"outcome": {"outcome": "cancelled"}}
 
+        job = None
         tool, passkey = mcp_http.browser_tool((tc.get("_meta") or {}).get("toolName") or tc.get("title") or ""), None
         try:
             if tool:
@@ -1184,15 +1220,20 @@ class Daemon:
                      else Decision("allow", "browsing", what))
             else:
                 d = decide_tool(s.ctx, tc)
+                if d.verdict in ("ask", "gray") and (job := outside.plan(s.ctx, tc)):
+                    d = Decision("ask", job.reason, job.action)
         except ValueError as e:  # the browser can't do it at all; the tool call itself then says why
             d = Decision("allow", str(e)[:200], f"{tool}")
         except Exception as e:
             d = Decision("gray", f"policy error: {e}", json.dumps(tc.get("rawInput"))[:300])
-        if d.verdict in ("ask", "gray", "park") and not tool and _what(tc) in getattr(s, "granted", ()):
+        granted = d.verdict in ("ask", "gray") and not tool and _what(tc) in getattr(s, "granted", ())
+        if granted:
             s.granted.remove(_what(tc))
             d = Decision("allow", "you approved it", d.action)
         rec = {"session": s.id, "tool": (tc.get("_meta") or {}).get("toolName"), "action": d.action,
                "policy": d.verdict, "reason": d.reason}
+        if granted:
+            rec["by"] = "user"
         final, judged = d.verdict, None
         if d.verdict == "ask":
             final = "park"  # it leaves this Mac, so only the user can say yes
@@ -1257,6 +1298,13 @@ class Daemon:
                                     "judge": judged, "final": final,
                                     **({"by": rec["by"]} if rec.get("by") else {})})
         memory.log(s.meta["dir"], f"[{s.id}] permission {final}: {d.action[:160]} ({d.reason[:80]})")
+        if final == "allow" and job and rec.get("by") == "user":
+            # The sandbox would stop it, so LumaCode does it, and tells the agent instead of letting it try.
+            worked, said = await job.run()
+            audit({**rec, "final": "ran outside", "worked": worked})
+            await s.emit("ran_for_you", {"call": tc.get("toolCallId"), "action": job.action, "ok": worked, "said": said[-600:]})
+            s.ran, s.last_deny, s.refused = outside.note(job, worked, said), None, 0
+            return pick("reject_once")
         if final == "allow" and passkey and rec.get("by") == "user":
             self.browser.grant(s, passkey)
         if final == "allow":
@@ -2010,6 +2058,13 @@ class Daemon:
             await asyncio.gather(*closes, return_exceptions=True)  # keep status active so the next start re-injects and resumes
 
 
+def trim_cache() -> None:
+    size = sum(f.stat().st_blocks * 512 for f in CACHE.rglob("*") if f.is_file() and not f.is_symlink()) if CACHE.is_dir() else 0
+    if size > CACHE_MAX:
+        shutil.rmtree(CACHE, ignore_errors=True)
+    CACHE.mkdir(parents=True, exist_ok=True)
+
+
 def log_to_file() -> None:
     """At most 4 MB of log. It used to be one file that nobody trimmed, 80 MB in a week, nearly all of it requests."""
     if LOG_FILE.exists() and LOG_FILE.stat().st_size > 5_000_000:
@@ -2032,6 +2087,7 @@ def main() -> None:
     try:
         skills.ensure_builtins(available=d.tools)
         skills.ensure_adapted()
+        threading.Thread(target=trim_cache, daemon=True).start()
         threading.Thread(target=clones.share_skills, args=(DATA, Path.home() / ".claude"), daemon=True).start()
     except Exception:
         logging.exception("builtin skill install failed")

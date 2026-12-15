@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import logging
 import re
+import secrets
 import time
 import zlib
 from collections import OrderedDict
@@ -451,9 +452,12 @@ class Gateway:
         return web.Response(status=405, headers={"Allow": "POST"})
 
     def _sess(self, req):
-        s = self.d.sessions.get(req.match_info["sid"])
+        sid, _, key = req.match_info["sid"].partition(".")
+        s = self.d.sessions.get(sid)
         if not s:
             raise web.HTTPNotFound(text="no such session")
+        if (want := getattr(s, "tool_key", None)) and not secrets.compare_digest(key, want):
+            raise web.HTTPForbidden(text="this address belongs to the chat's agent")
         return s
 
     PREVIEW_CSP = ("default-src 'self' 'unsafe-inline' data: blob:; connect-src 'none'; "

@@ -95,9 +95,16 @@ def test_no_model_can_approve_a_push(monkeypatch):
         return {"verdict": "allow", "p_allow": 0.99}
     monkeypatch.setattr(daemon, "judge", judge)
     monkeypatch.setattr(daemon, "decide_tool", lambda ctx, tc: Decision("ask", "git push", "shell in /p: git push"))
-    for answer, option in (("deny", "n"), ("approve", "y")):
+    ran = []
+
+    async def run():
+        ran.append(1)
+        return True, "pushed"
+    monkeypatch.setattr(daemon.outside, "plan", lambda ctx, tc: daemon.outside.Job("git push", "it leaves this Mac", run))
+    for answer, option in (("deny", "n"), ("approve", "n")):  # approved: LumaCode pushes, so the agent's own call is turned down
         s = FakeS()
         s.last_request = "push it to the remote for me please"
         assert _gateway(me, s, params, answer) == (option, True)
-        assert s.events[-1][1]["by"] == "user"
+        assert next(e for e in reversed(s.events) if e[0] == "permission")[1]["by"] == "user"
+        assert len(ran) == (answer == "approve") and ("It worked" in getattr(s, "ran", "")) == (answer == "approve")
     assert not judged and not reviews
