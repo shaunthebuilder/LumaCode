@@ -4,7 +4,7 @@ LumaCode is a local-first agent harness for Qwen4 on Apple Silicon. It runs codi
 
 ## Download
 
-[LumaCode-0.7.zip](LumaCode-0.7.zip) is the native Mac app: a window onto the LumaCode UI with a menu-bar item, approval notifications you can answer in place, a Dock badge for pending approvals, and Option+Cmd+L to bring it forward. It isn't notarized by Apple, so macOS blocks the first launch: try to open it once, then go to System Settings > Privacy & Security and click Open Anyway ([why](https://developer.apple.com/news/?id=saqachfa)).
+[LumaCode-0.8.zip](LumaCode-0.8.zip) is the native Mac app: a window onto the LumaCode UI with a menu-bar item, approval notifications you can answer in place, a Dock badge for pending approvals, and Option+Cmd+L to bring it forward. It isn't notarized by Apple, so macOS blocks the first launch: try to open it once, then go to System Settings > Privacy & Security and click Open Anyway ([why](https://developer.apple.com/news/?id=saqachfa)).
 
 It has seven parts:
 
