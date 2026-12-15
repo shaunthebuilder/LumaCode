@@ -34,7 +34,7 @@ from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, LOG_FILE, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
-from . import drafts, mcp_http, outside, pursue, webproxy
+from . import drafts, mcp_http, outside, pursue, undo, webproxy
 CONTEXT_WINDOW = 131072  # the model's real limit
 VISION_MODELS = {"qwen4-35b-a3b"}  # Splash /v1/models: vision true, input text+image+pdf
 # A ceiling, not the trigger: Qwen Code keeps 33K free for its summary, so it compacts at about 98K. Tests lower it.
@@ -218,6 +218,7 @@ class Session:
         self.acp: AcpClient | None = None
         self.acp_sid: str | None = None
         self.queue: asyncio.Queue = asyncio.Queue()
+        self.files_lock = asyncio.Lock()
         self.worker: asyncio.Task | None = None
         self.subscribers: set[web.WebSocketResponse] = set()
         self.tools: dict[str, dict] = {}
@@ -550,6 +551,7 @@ class Session:
             self.stop_asked = self.stuck = False
             self.turn_t0 = time.monotonic()
             self.d.keep_awake()
+            before = self.before = asyncio.create_task(self._before())
             try:
                 if text is not None:  # None: a run carries on where it was
                     await (self._run_prompt(text, atts, run) if run else self._run_prompt(text, atts) if atts else self._run_prompt(text))
@@ -566,6 +568,7 @@ class Session:
                 if pursue.live(self):
                     await pursue.finish(self, "failed", f"It ran into an error: {str(e)[:200]}")
             finally:
+                await self._after(before)
                 self.busy = False
                 self.d.keep_awake()
             try:
@@ -574,6 +577,41 @@ class Session:
                 log.exception("telling that a task ended failed")
         self.quiet_since = time.monotonic()
         self.d.schedule_standby()
+
+    # -- what a task changed, and taking it back (undo.py)
+    def _others(self) -> bool:
+        """Whether another chat is working in this folder now; then what changed isn't all this one's doing."""
+        return any(s is not self and s.busy and s.meta.get("dir") == self.meta["dir"] for s in list(getattr(self.d, "sessions", {}).values()))
+
+    async def _before(self) -> int | None:
+        self.shared = self._others()
+        try:
+            async with self.files_lock:
+                return await asyncio.to_thread(undo.begin, self)
+        except undo.TooBig:
+            if not self.meta.get("undo_told"):
+                self.meta["undo_told"] = True
+                await self.emit("notice", {"text": "This folder is too big for LumaCode to keep earlier versions, so there's no Undo here"})
+        except Exception as e:
+            log.warning("undo of %s: %s", self.id, e)
+        return None
+
+    async def copied(self) -> None:
+        """Nothing in the folder changes before the copies are there."""
+        if t := getattr(self, "before", None):
+            await asyncio.wait([t])
+
+    async def _after(self, before) -> None:
+        try:
+            if (n := await before) is None:
+                return
+            async with self.files_lock:
+                files = await asyncio.to_thread(undo.finish, self, n)
+            if files:
+                await self.emit("changes", {"turn": n, "count": len(files), "files": files[:100], "shared": self.shared or self._others()})
+                await asyncio.to_thread(undo.trim, SESSIONS)
+        except Exception as e:
+            log.warning("undo of %s: %s", self.id, e)
 
     async def _pursue(self) -> None:
         """A goal or loop is on: check the work after each turn and send back what's missing, until it's done."""
@@ -697,6 +735,8 @@ class Session:
         await self.ensure_acp()
         await self.wait_mcp()
         await asyncio.to_thread(self.forget_key)
+        if undone := self.meta.pop("undone", None):
+            prompt = undone + prompt
         prompt = pursue.recap(said) + (drafts.recap(self.meta) if said else "") + prompt
         memory.log(self.meta["dir"], f"[{self.id}] prompt: {(text or prompt)[:200]}")
         self.reply, self.turn_files, wall0 = "", [], time.time() - 1
@@ -1202,6 +1242,7 @@ class Daemon:
             raw = tc.get("rawInput") if isinstance(tc.get("rawInput"), dict) else {}
             return raw["command"] if isinstance(raw.get("command"), str) else json.dumps(raw, sort_keys=True)
 
+        await s.copied()
         tc = params.get("toolCall") or {}
         opts = params.get("options") or []
 
@@ -1555,6 +1596,32 @@ class Daemon:
             with open(p, "rb") as f:
                 raw = f.read(cap + 1)
             return web.json_response({"text": raw[:cap].decode("utf-8", "replace"), "truncated": len(raw) > cap})
+
+        @r.get("/sessions/{sid}/changes/{turn:\\d+}")
+        async def changes(req):
+            s = sess(req)
+            try:
+                return web.json_response(await asyncio.to_thread(undo.review, s, int(req.match_info["turn"])))
+            except LookupError as e:
+                return web.json_response({"error": e.args[0]}, status=404)
+
+        @r.post("/sessions/{sid}/changes/{turn:\\d+}/undo")
+        async def undo_turn(req):
+            s, n = sess(req), int(req.match_info["turn"])
+            if s.busy:
+                return web.json_response({"error": "Wait until this task is finished, or stop it first."}, status=409)
+            try:
+                async with s.files_lock:
+                    out = await asyncio.to_thread(undo.swap, s, n)
+            except LookupError as e:
+                return web.json_response({"error": e.args[0]}, status=404)
+            if out["done"]:
+                # The model remembers the files as it left them.
+                s.meta["undone"] = (f"[LumaCode] The user pressed {'Undo' if out['undone'] else 'Redo'} on the files of an earlier task, "
+                                    "so they may not be as you left them. Read a file again before you change it.\n\n")
+                s.save()
+                await s.emit("undo", {"turn": n, **out})
+            return web.json_response(out)
 
         @r.post("/sessions/{sid}/render")
         async def render_file(req):
@@ -2088,6 +2155,7 @@ def main() -> None:
         skills.ensure_builtins(available=d.tools)
         skills.ensure_adapted()
         threading.Thread(target=trim_cache, daemon=True).start()
+        undo.clean(SESSIONS)
         threading.Thread(target=clones.share_skills, args=(DATA, Path.home() / ".claude"), daemon=True).start()
     except Exception:
         logging.exception("builtin skill install failed")

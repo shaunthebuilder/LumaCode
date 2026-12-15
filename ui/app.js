@@ -1591,6 +1591,8 @@ function onEvent(ev) {
     }
     case "artifact": onArtifact(ev); break;
     case "files": closeBlocks(); settleSteps(); append(filesCard(ev)); break;
+    case "changes": append(changesRow(ev)); break;
+    case "undo": showUndone(ev); break;
     case "browser": browserStep(ev); break;
     case "draft": draftCard(ev); break;
     case "email": draftCard(draftFromEmail(ev)); break;  // chats from before drafts
@@ -1654,6 +1656,56 @@ function onArtifact(ev) {
 }
 // What the turn made, as links: a click previews, a right-click has the rest.
 const FILE_WORD = { html: "Web page", htm: "Web page", pdf: "PDF", pptx: "PowerPoint", docx: "Word", xlsx: "Excel", csv: "Table", md: "Notes", txt: "Text", app: "Mac app", zip: "Zip file", dmg: "Disk image", png: "Picture", jpg: "Picture", jpeg: "Picture", gif: "Picture", webp: "Picture", svg: "Picture" };
+// What a task changed, with a way back: "Changed 3 files, made 1 · Review · Undo".
+function changesRow(ev) {
+  const n = (how) => (ev.files || []).filter((f) => f.how === how).length, total = ev.count || (ev.files || []).length;
+  const c = { changed: n("changed"), made: n("made"), deleted: n("deleted") };
+  const words = Object.entries(c).filter(([, k]) => k).map(([w, k], i) => `${w} ${k}${i ? "" : k === 1 ? " file" : " files"}`).join(", ");
+  const d = el("div", "msg changes"), row = el("div", "ch-row"), text = el("span", "ch-text", total > 100 ? `Changed ${total} files` : words.charAt(0).toUpperCase() + words.slice(1));
+  const look = el("button", "btn quiet", "Review"), undo = el("button", "btn quiet", "Undo"), list = el("div", "ch-list");
+  look.type = undo.type = "button"; look.setAttribute("aria-expanded", "false"); list.hidden = true;
+  const path = `/sessions/${state.current?.id}/changes/${ev.turn}`;
+  const fill = async () => {
+    try { const r = await api("GET", path); list.replaceChildren(...r.files.map(changedFile)); }
+    catch (e) { list.replaceChildren(el("div", "muted", e.message)); }
+  };
+  look.addEventListener("click", async () => {
+    if (list.hidden) await fill();
+    list.hidden = !list.hidden; look.textContent = list.hidden ? "Review" : "Hide"; look.setAttribute("aria-expanded", String(!list.hidden));
+  });
+  undo.addEventListener("click", async () => {
+    undo.disabled = true;
+    try {
+      const r = await api("POST", path + "/undo", {});
+      if (!r.done) toast("Nothing was changed back: the files have changed since", "error");
+      else if (r.left.length) toast(`Left alone, because ${r.left.length === 1 ? "it has" : "they have"} changed since: ${r.left.slice(0, 3).join(", ")}${r.left.length > 3 ? ` and ${r.left.length - 3} more` : ""}`, "", null, 9000);
+    } catch (e) { toast(e.message, "error", null, 6000); }
+    undo.disabled = false;
+  });
+  row.append(text, look, undo); d.append(row);
+  if (ev.shared) d.append(el("div", "muted ch-note", "Another task was working in this folder too, so some of these may be its changes."));
+  d.append(list);
+  state.view.changes = state.view.changes || new Map();
+  state.view.changes.set(ev.turn, { text, undo, words: text.textContent, fill: () => list.hidden || fill() });
+  return d;
+}
+function changedFile(f) {
+  const b = el("div", "ch-file"), name = el("span", "fc-name", f.path), head = el("div");
+  head.append(name, el("span", "muted", f.how + (f.since && !f.kept ? "" : f.since ? ", and again since" : "")));
+  b.append(head);
+  if (!f.kept) b.append(el("div", "muted", "Too big to keep the earlier version, so Undo leaves it."));
+  else if (f.old === undefined) b.append(el("div", "muted", "Not a text file, so there's nothing to show here. Undo still brings it back."));
+  else if (f.old === f.new) b.append(el("div", "muted", "The words are the same; its look or layout changed."));
+  else { const v = diffView(f.old, f.new); v.open = true; b.append(v); }
+  return b;
+}
+function showUndone(ev) {
+  const c = state.view.changes?.get(ev.turn);
+  if (!c) return;
+  c.text.textContent = ev.undone ? `Undone: ${c.words.charAt(0).toLowerCase()}${c.words.slice(1)}` : c.words;
+  c.undo.textContent = ev.undone ? "Redo" : "Undo";
+  c.fill();
+}
 function filesCard(ev) {
   const c = el("div", "msg files-card"); c.setAttribute("role", "group"); c.setAttribute("aria-label", "Files");
   for (const path of ev.files || []) {

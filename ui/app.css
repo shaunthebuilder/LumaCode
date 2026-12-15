@@ -574,6 +574,15 @@ button.chip:hover { border-color: var(--muted); }
 .fc-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .fc-row > .muted { flex: none; font-size: 13px; }
 .fc-row > .btn { flex: none; }
+.ch-row { display: flex; align-items: center; gap: 4px; min-height: 30px; margin-top: -8px; font-size: 13px; color: var(--muted); }
+.ch-text { margin-right: 6px; }
+.ch-note { font-size: 12px; }
+.ch-list { display: grid; gap: 10px; margin-top: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); max-height: 60vh; overflow: auto; }
+.ch-list[hidden] { display: none; }
+.ch-file { min-width: 0; font-size: 13px; }
+.ch-file .diff > summary { display: none; }
+.ch-file + .ch-file { border-top: 1px solid var(--line); padding-top: 10px; }
+.ch-file > div:first-child { display: flex; gap: 8px; align-items: baseline; }
 
 /* ---- drafts: finished text as a card, and copying ---- */
 .draft-card { padding: 0; overflow: hidden; }

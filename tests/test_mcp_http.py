@@ -9,6 +9,8 @@ from lumacode.gateway import Gateway
 
 
 class FakeSess:
+    async def copied(self): pass
+
     def __init__(self, d):
         self.meta = {"dir": str(d)}
         self.plan = []

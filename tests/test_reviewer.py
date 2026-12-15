@@ -66,6 +66,8 @@ def test_review_junk_and_exception_escalate(monkeypatch):
 
 # ---- daemon park path --------------------------------------------------------
 class FakeS:
+    async def copied(self): pass
+
     def __init__(self):
         self.id, self.ctx, self.last_request, self.meta, self.events = "s1", None, "req", {"dir": "/p"}, []
         self.last_deny = None

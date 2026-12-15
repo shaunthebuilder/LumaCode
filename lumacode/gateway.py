@@ -432,6 +432,7 @@ class Gateway:
     async def mcp(self, req, web_tools: bool = False):
         from . import mcp_http
         s = self._sess(req)
+        await s.copied()
         handle = mcp_http.handle_web if web_tools else mcp_http.handle
         try:
             msg = await req.json()
