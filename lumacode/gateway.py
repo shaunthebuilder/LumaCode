@@ -46,6 +46,10 @@ GATE_SLOTS = 1
 # A chat that called its model this recently still counts as using it, so two chats on different models take turns
 # by task, not by call (each change of model costs a load).
 MODEL_HOLD = 60
+# A goal or loop waits while another chat called the model, or got a message, this recently. Otherwise it would slip in
+# each time that chat's agent runs a tool, and you'd wait between every step. A chat left on an approval stops counting.
+YIELD_FOR = 20
+MAX_CUTS = 2  # how often one call of a goal or loop may be put off for you
 BACKOFF = [2, 4, 8, 16]
 BACKOFF_CAP, BACKOFF_TOTAL = 30, 600
 CLOUD_TOTAL = 120  # a cloud service that still refuses after 2 minutes won't change its mind soon
@@ -99,11 +103,14 @@ class Gate:
         self.slots, self.busy = slots, 0
         self.q: list = []
         self.seq = itertools.count()
+        self.cut: asyncio.Event | None = None  # set it to ask the background call that's running to step aside
 
     async def acquire(self, prio: int = 0) -> None:
         if self.busy < self.slots and not self.q:
             self.busy += 1
             return
+        if prio == 0 and self.cut:
+            self.cut.set()
         fut = asyncio.get_running_loop().create_future()
         heapq.heappush(self.q, (prio, next(self.seq), fut))
         try:
@@ -123,6 +130,60 @@ class Gate:
                 fut.set_result(None)  # slot handed over; busy unchanged
                 return
         self.busy -= 1
+
+
+class Cut(Exception):
+    """The user needs the model now, so this background call starts again later."""
+
+
+class Seat:
+    """One call's place at the model. A goal or loop waits for the chats you're using, and gives its place up for them
+    as long as it has only been thinking: nothing it wrote is lost, and the call runs again from the same prompt."""
+
+    def __init__(self, gw: "Gateway", s, m: dict):
+        self.gw, self.s, self.m = gw, s, m
+        self.held, self.cuts, self.cut = False, 0, asyncio.Event()
+        from . import pursue
+        self.prio = 1 if pursue.live(s) else 0
+
+    async def take(self) -> None:
+        if self.prio:
+            await self.gw.let_others(self.s)
+        await self.gw._take_slot(self.s, self.m, self.prio)
+        self.held = True
+        self.cut.clear()
+        self.gw.gate.cut = self.cut if self.prio and self.cuts < MAX_CUTS else None
+        if self.gw.gate.cut and any(e[0] == 0 and not e[2].done() for e in self.gw.gate.q):
+            self.cut.set()  # it was already waiting while the model loaded
+
+    def give(self) -> None:
+        if self.held:
+            self.held = False
+            if self.gw.gate.cut is self.cut:
+                self.gw.gate.cut = None
+            self.gw.gate.release()
+
+    async def again(self) -> None:
+        self.cuts += 1
+        self.give()
+        await self.take()
+
+    async def unless_cut(self, work):
+        """Wait for work, or drop it and raise Cut when the user needs the model."""
+        if self.gw.gate.cut is not self.cut:
+            return await work
+        t, c = asyncio.ensure_future(work), asyncio.ensure_future(self.cut.wait())
+        try:
+            await asyncio.wait({t, c}, return_when=asyncio.FIRST_COMPLETED)
+            if t.done():
+                return t.result()
+            raise Cut
+        finally:
+            c.cancel()
+            if not t.done():
+                t.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await t
 
 
 def build_card(goal: str, now: str = "", latest: str = "", rules: list[str] | None = None) -> str:
@@ -439,6 +500,17 @@ class Gateway:
                     return models.name(o)
         return next((models.name(models.find(i)) for i, n in models.IN_USE.items() if n and i != m["id"]), None)
 
+    async def let_others(self, s) -> None:
+        """Hold a goal or loop back while you're using another chat on this Mac's model."""
+        from . import pursue
+
+        def at_work(x) -> bool:
+            last = max(getattr(x, "model_used", None) or -1e9, getattr(x, "turn_t0", None) or -1e9)
+            return (x is not s and getattr(x, "busy", False) and not pursue.live(x)
+                    and time.monotonic() - last < YIELD_FOR and not self._model(x).get("cloud"))
+        while getattr(s, "busy", True) and any(at_work(x) for x in list(self.d.sessions.values())):
+            await asyncio.sleep(0.25)
+
     async def _take_slot(self, s, m: dict, prio: int) -> None:
         """Hold the gate with this chat's model loaded. Changing models waits for other chats to finish with theirs,
         outside the gate, because they need it to finish."""
@@ -585,17 +657,26 @@ class Gateway:
         if s.meta.get("model") or models.listed():  # Qwen Code always names its own template's model
             out["model"] = m["id"]
         out = {**(m.get("sampling") or {}), **out}
-        await self._take_slot(s, m, int(s.meta.get("priority", 0) or 0))
+        seat = Seat(self, s, m)
+        await seat.take()
         s.model_used = time.monotonic()
         try:
-            return await self._chat(req, s, out, card)
+            return await self._chat(req, s, out, card, seat)
         finally:
             s.model_used = time.monotonic()
-            self.gate.release()
+            seat.give()
 
-    async def _chat(self, req, s, out: dict, card):
+    async def _open_seated(self, s, out: dict, seat: Seat | None):
+        while seat:
+            try:
+                return await seat.unless_cut(self._open(s, out))
+            except Cut:
+                await seat.again()
+        return await self._open(s, out)
+
+    async def _chat(self, req, s, out: dict, card, seat: Seat | None = None):
         st = CallStats()
-        up = await self._open(s, out)
+        up = await self._open_seated(s, out, seat)
         if up is None:
             await self._record(s, st, card)
             return web.json_response({"error": {"message": "model server unavailable"}}, status=503)
@@ -619,11 +700,19 @@ class Gateway:
         while True:
             state: dict = {"req": rq}
             held: list[bytes] = []
-            aborted = False
+            aborted = cut = False
             async with up:
-                buf = b""
-                async for chunk in up.content.iter_any():
-                    buf += chunk
+                buf, chunks = b"", up.content.iter_any()
+                while True:
+                    try:
+                        writing = state.get("content") or state.get("tool")
+                        buf += await (seat.unless_cut(chunks.__anext__()) if seat and not writing else chunks.__anext__())
+                    except StopAsyncIteration:
+                        break
+                    except Cut:
+                        cut = True
+                        up.close()
+                        break
                     while b"\n" in buf:
                         line, buf = buf.split(b"\n", 1)
                         txt = line.decode("utf-8", "replace").strip()
@@ -648,21 +737,25 @@ class Gateway:
                         await resp.write(line + b"\n")
                     if aborted:
                         break
-                if not aborted:
+                if not aborted and not cut:
                     for h in held:
                         await resp.write(h)
                     if buf:
                         await resp.write(buf)
-            if not aborted:
+            if not aborted and not cut:
                 break
-            why = state.get("why")
-            await s.emit("stream_guard" if why.startswith("stream_guard") else "model_retry",
-                         {"reason": why, "retry": bool(state.get("retry"))})
             nxt = None
-            if state.get("retry"):
-                out = dict(out, messages=list(out.get("messages") or []) +
-                           [{"role": "user", "content": state["retry"]}])
-                nxt = await self._open(s, out)
+            if cut:
+                await seat.again()
+            else:
+                why = state.get("why")
+                await s.emit("stream_guard" if why.startswith("stream_guard") else "model_retry",
+                             {"reason": why, "retry": bool(state.get("retry"))})
+            if cut or state.get("retry"):
+                if not cut:
+                    out = dict(out, messages=list(out.get("messages") or []) +
+                               [{"role": "user", "content": state["retry"]}])
+                nxt = await self._open_seated(s, out, seat)
                 if isinstance(nxt, cloud.CloudError):
                     nxt = None
                 elif nxt is not None and nxt.status != 200:
@@ -672,7 +765,7 @@ class Gateway:
                 stop = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
                 await resp.write(b"data: " + json.dumps(stop).encode() + b"\n\ndata: [DONE]\n\n")
                 break
-            retries += 1
+            retries += not cut
             up = nxt
         await resp.write_eof()
         await self._record(s, st, card, retries)
