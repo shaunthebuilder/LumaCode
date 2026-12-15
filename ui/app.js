@@ -996,10 +996,10 @@ function show(p) {
 }
 
 function modelState(m) {
-  if (!m) return ["error", "Daemon unreachable"];
+  if (!m) return ["error", "LumaCode isn't answering"];
   if (m.waiting) return ["approval", "Waiting for the model"];
-  if (m.reachable === false) return ["error", "Model unreachable"];
-  if (m.reachable) return ["idle", "Model reachable"];
+  if (m.reachable === false) return ["error", "The model isn't answering"];
+  if (m.reachable) return ["idle", "The model is ready"];
   return ["ended", "Model status unknown"];
 }
 
@@ -1027,7 +1027,7 @@ function setGauge(tokens) {
   const f = $("gauge-fill");
   f.style.width = pct + "%";
   f.className = "gauge-fill" + (pct > 85 ? " full" : pct > 60 ? " warn" : "");
-  $("gauge-text").textContent = `${pct.toFixed(0)}% of context used`;
+  $("gauge-text").textContent = `${pct.toFixed(0)}% of chat memory used`;
   $("gauge").title = `${fmtNum(tokens)} of ${fmtNum(CONTEXT_MAX)} tokens`;
 }
 
@@ -1046,6 +1046,9 @@ function setPlan(entries) {
     ul.append(li);
   }
   $("plan-count").textContent = `${done} of ${entries.length} done`;
+  const all = done === entries.length;
+  if (all !== state.view.planDone) $("plan").open = !all;  // finished: one line. Opening it yourself sticks until it changes.
+  state.view.planDone = all;
 }
 
 // ---- transcript -------------------------------------------------------------
@@ -1183,9 +1186,24 @@ function addStep(node) {
   g.body.append(node);
   return g;
 }
+// How a turn ended, in words. The numbers behind it are one click away.
+function turnLine(ev, v) {
+  const n = Math.round(Number(ev.seconds)), time = ev.seconds == null ? "" : n < 1 ? "under a second" : n < 60 ? `${n} s` : `${Math.floor(n / 60)} min ${n % 60} s`;
+  const how = { end_turn: "Done", cancelled: "Stopped", max_tokens: "Ran out of room", refusal: "Declined" }[ev.stopReason || "end_turn"] || "Ended early";
+  const d = el("details", "msg turn-line"), s = el("summary", "", time ? `${how} ${how === "Done" ? "in" : "after"} ${time}` : how);
+  s.title = "Show the numbers";
+  const cached = v.turnTokensIn && v.turnCached ? `, ${Math.floor(100 * v.turnCached / v.turnTokensIn)}% of it remembered from before` : "";
+  d.append(s, el("div", "", `The model read ${fmtNum(v.turnTokensIn)} tokens${cached}, and wrote ${fmtNum(v.turnTokensOut)}.`));
+  return d;
+}
 function stepsSummary(g) {
-  const c = {};
+  const c = {}, files = new Set();
   for (const t of g.tools) {
+    // A file edited nine times is one edited file.
+    if (/^(Read|Wrote|Edited) ./.test(t.name.textContent)) {
+      if (files.has(t.name.textContent)) continue;
+      files.add(t.name.textContent);
+    }
     const k = (t.name.textContent.match(/^(Ran|Read|Wrote|Edited|Searched|Fetched|Updated plan|Used skill)/) || [, "Used"])[1];
     c[k] = (c[k] || 0) + 1;
   }
@@ -1263,6 +1281,7 @@ function onToolCall(u) {
   const data = Object.assign(t.data, Object.fromEntries(Object.entries(u).filter(([, x]) => x !== undefined && x !== null)));
   t.name.textContent = toolLabel(data);
   t.name.title = data.title || "";
+  if (t.ran) data.status = t.ran;  // LumaCode did it, so Qwen Code's "cancelled" isn't how it went
   const st = data.status || "pending";
   t.st.textContent = st.replace("_", " ");
   t.st.className = "st " + st;
@@ -1507,7 +1526,7 @@ function onEvent(ev) {
         if (ev.run) { const row = el("div", "run-tags"); if (ev.run.goal) row.append(el("span", "", "Goal")); if (ev.run.minutes) row.append(el("span", "loop", `Loop, ${fmtMin(ev.run.minutes)}`)); m.append(row); }
         append(m); }
       { const i = v.queued.indexOf(ev.text); if (i >= 0) { v.queued.splice(i, 1); renderQueued(); } }
-      v.sinceRun = true; v.drafts = []; v.lastMsg = null;
+      v.sinceRun = true; v.drafts = []; v.lastMsg = null; v.working = true;
       setRunning(true);
       v.turnTokensIn = 0; v.turnTokensOut = 0; v.turnCached = 0;
       break;
@@ -1557,19 +1576,16 @@ function onEvent(ev) {
     case "stream_guard": addStep(el("div", "msg notice", `Stream guard: ${short(ev.reason || ev.detail || ev.action || "intervened")}`)); break;
     case "notice": if (ev.text) addStep(el("div", "msg notice", ev.text)); break;
     case "mcp_timeout": addStep(el("div", "msg notice", "Tool server was slow to start")); break;
-    case "error": closeBlocks(); settleSteps(); notice(`Error: ${short(ev.error || ev.message || ev.text || "unknown", 300)}`, "error"); setRunning(false); break;
+    case "error": closeBlocks(); settleSteps(); v.working = false; notice(`Error: ${short(ev.error || ev.message || ev.text || "unknown", 300)}`, "error"); setRunning(false); break;
     case "run": v.run = ev.run; if (runLive()) v.sinceRun = false; setRunning(runLive()); renderRun(); break;
     case "pass": append(passLine(ev)); break;
     case "next": append(passLine({ text: `Improving next: ${(ev.areas || []).join(", ") || "what's weakest"}`, items: ev.items })); break;
-    case "run_end": append(runEndCard(ev)); v.sinceRun = false; break;
+    case "run_end": v.working = false; append(runEndCard(ev)); v.sinceRun = false; break;
     case "turn_end": {
-      closeBlocks(); settleSteps();
+      closeBlocks(); settleSteps(); v.working = false;
       replyActions(v.lastMsg); v.lastMsg = null;
       if (runLive() && ev.stopReason === "end_turn") break;  // the check comes next, and its line says how it went
-      const n = Number(ev.seconds), secs = ev.seconds == null ? "" : n < 60 ? `${n.toFixed(1)} s` : `${Math.floor(n / 60)} min ${Math.round(n % 60)} s`;
-      const bits = [secs, `${fmtNum(v.turnTokensIn)} tokens in${v.turnTokensIn && v.turnCached ? `, ${Math.floor(100 * v.turnCached / v.turnTokensIn)}% from cache` : ""}`, `${fmtNum(v.turnTokensOut)} out`];
-      if (ev.stopReason && ev.stopReason !== "end_turn") bits.push(ev.stopReason);
-      append(el("div", "msg turn-line", bits.filter(Boolean).join(", ")));
+      append(turnLine(ev, v));
       setRunning(false);
       break;
     }
@@ -1578,7 +1594,16 @@ function onEvent(ev) {
     case "browser": browserStep(ev); break;
     case "draft": draftCard(ev); break;
     case "email": draftCard(draftFromEmail(ev)); break;  // chats from before drafts
-    case "acp_ended": if (ev.reason) notice(`Agent stopped: ${short(ev.reason)}`); break;
+    case "ran_for_you": {
+      const t = v.tools.get(ev.call);
+      if (t) { t.ran = ev.ok ? "completed" : "failed"; onToolCall({ toolCallId: ev.call }); t.output.textContent = ev.said || ""; }
+      const a = String(ev.action || "");
+      notice(ev.ok ? `Done, as you approved: ${short(a)}` : `You approved this, but it didn't work: ${short(a)}. ${short(ev.said || "", 300)}`, ev.ok ? "muted" : "error");
+      break;
+    }
+    case "acp_ended":  // routine, unless it cut a task short
+      if (v.working) { notice("LumaCode was restarted before this was finished. Send a message to carry on."); v.working = false; }
+      break;
     default: break;
   }
 }

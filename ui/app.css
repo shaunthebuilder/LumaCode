@@ -378,6 +378,10 @@ body { overflow: hidden; }
 :is(.msg.assistant, .pv-md) :not(pre) > code { background: light-dark(#E9E4D9, #33312D); border: 0; border-radius: 5px; padding: 1px 5px; }
 :is(.msg.assistant, .pv-md, .dr-body) a { color: var(--accent-text); text-underline-offset: 2px; }
 .turn-line { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.turn-line summary { width: fit-content; cursor: pointer; list-style: none; }
+.turn-line summary::-webkit-details-marker { display: none; }
+.turn-line summary:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong, currentColor); }
+.turn-line > div { margin-top: 4px; }
 .notice.error { font-size: 13.5px; color: var(--err); background: var(--tint-err); border-radius: var(--r); padding: 9px 14px; }
 
 /* steps: rows, not boxes inside boxes */

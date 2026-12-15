@@ -1,0 +1,46 @@
+"""A finished task reads as a result: how long it took, the numbers a click away, the plan on one line."""
+import pytest
+
+from tests.test_composer import page, serve  # noqa: F401
+from tests.test_pursue import Judge, kit  # noqa: F401
+
+TURN = [
+    {"type": "user", "text": "Make the memo"},
+    {"type": "plan", "entries": [{"content": "Write", "status": "completed"}, {"content": "Check", "status": "completed"}]},
+    *[{"type": "update", "update": {"sessionUpdate": "tool_call", "toolCallId": f"e{i}", "title": "edit", "kind": "edit", "status": "completed",
+                                    "rawInput": {"file_path": "/p/memo.md" if i < 4 else "/p/notes.md"}}} for i in range(5)],
+    {"type": "update", "update": {"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "status": "pending", "rawInput": {"command": "cp memo.md ~/Documents"}}},
+    {"type": "ran_for_you", "call": "c1", "action": "save memo.md to ~/Documents", "ok": True, "said": "Saved to ~/Documents/memo.md."},
+    {"type": "update", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "failed"}},
+    {"type": "model_call", "prompt_tokens": 20000, "cached_tokens": 19000, "completion_tokens": 900},
+    {"type": "turn_end", "stopReason": "end_turn", "seconds": 223.4},
+    {"type": "acp_ended", "reason": "idle"},
+]
+
+
+@pytest.fixture
+def chat(kit, serve, page):  # noqa: F811
+    s, _ = kit([], Judge({}))
+    page.goto(serve(s.d))
+    page.wait_for_function("state.sessions")
+    page.evaluate("state.view = newView(); state.current = { id: 'x', dir: '/p', status: 'active' }; renderHeader(); document.querySelector('.main').classList.remove('at-home')")
+    yield page
+    assert page.errors == []
+
+
+def test_a_finished_task(chat):
+    for e in TURN:
+        chat.evaluate("e => onEvent(e)", e)
+    text = chat.locator("#transcript").evaluate("n => n.innerText")
+    assert "Done in 3 min 43 s" in text and "Done, as you approved: save memo.md to ~/Documents" in text
+    assert "edited 2 files" in text and "failed" not in text
+    assert not any(w in text.lower() for w in ("token", "cache", "daemon", "acp", "agent stopped"))
+    assert not chat.evaluate("document.getElementById('plan').open") and "2 of 2 done" in chat.evaluate("document.getElementById('plan-count').textContent")
+    chat.locator(".turn-line summary").click()
+    assert "20" in chat.locator(".turn-line > div").inner_text()
+
+
+def test_a_restart_says_so_only_when_it_cut_something_short(chat):
+    chat.evaluate("e => onEvent(e)", TURN[0])
+    chat.evaluate("e => onEvent(e)", {"type": "acp_ended", "reason": "daemon restart"})
+    assert "before this was finished" in chat.locator("#transcript").evaluate("n => n.innerText")
