@@ -507,7 +507,22 @@ def test_a_loop_does_not_wait_forever_for_an_approval(kit, tmp_path, monkeypatch
               "options": [{"optionId": "proceed_once", "kind": "allow_once"}, {"optionId": "cancel", "kind": "reject_once"}]}
     res = asyncio.run(asyncio.wait_for(s.d.gateway(s, params), 20))
     assert res["outcome"].get("optionId") != "proceed_once"
-    assert [a["status"] for a in daemon.approvals_state().values()] == ["expired"]
+    # it carries on without an answer, but the question stays open: a late yes reaches the chat and covers that one action
+    (aid, a), = daemon.approvals_state().items()
+    assert a["status"] == "pending"
+    said = []
+
+    async def submit(text):
+        said.append(text)
+    monkeypatch.setattr(s, "submit", submit)
+
+    async def late():
+        s.d.resolve_approval(aid, "approve")
+        await asyncio.sleep(0)
+        first = await s.d.gateway(s, params)
+        return first, await s.d.gateway(s, params)
+    first, again = asyncio.run(asyncio.wait_for(late(), 20))
+    assert "npm install left-pad" in said[0] and first["outcome"]["optionId"] == "proceed_once" and again["outcome"]["optionId"] != "proceed_once"
 
 
 def test_cli_loop_commands(tmp_path, monkeypatch, capsys):

@@ -189,7 +189,8 @@ def test_settings_screen_and_picker(kit, page, serve):  # noqa: F811
     cid = "anthropic:big/one"
     model = {"reachable": True, "models": ["qwen", "org/qwen", cid, "anthropic:small"], "names": {cid: "Big One", "anthropic:small": "Small"},
              "efforts": {cid: {"efforts": ["low", "medium"], "default": "low"}}, "loaded": ["qwen"], "cloud": {cid: "Anthropic", "anthropic:small": "Anthropic"}}
-    page.route("**/status", lambda r: r.fulfill(json={"model": model, "home": "/tmp", "sandbox": True}))
+    page.route("**/pulse*", lambda r: r.fulfill(json={"v": 1, "boot": "x", "all": True, "sessions": [], "gone": [], "news": [], "approvals": [],
+                                                      "status": {"model": model, "home": "/tmp", "sandbox": True}}) if "since=0" in r.request.url else None)
     page.goto(serve(d))
     page.evaluate("refresh()")
     assert page.evaluate("servedModels()") == ["qwen", cid, "anthropic:small"]

@@ -7,6 +7,29 @@ struct Approval: Decodable, Identifiable, Equatable {
     let reason: String?
     let status: String?
     let created: String?
+    let title: String?
+}
+
+/// A task that ended, told once.
+struct News: Decodable {
+    let kind: String?
+    let session: String?
+    let title: String?
+    let how: String?
+    let line: String?
+    let seconds: Int?
+}
+
+/// What changed since the last answer. GET /pulse waits until something does.
+struct Pulse: Decodable {
+    let v: Int
+    let boot: String
+    let all: Bool
+    let sessions: [SessionInfo]
+    let gone: [String]
+    let news: [News]
+    let approvals: [Approval]?
+    let loops: [LoopInfo]?
 }
 
 struct SessionInfo: Decodable {
@@ -55,7 +78,7 @@ enum Daemon {
     }()
 
     static func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) -> URLRequest {
-        var r = URLRequest(url: URL(string: "http://127.0.0.1:7788/" + path)!)
+        var r = URLRequest(url: URL(string: base.absoluteString + "/" + path)!)
         r.httpMethod = method
         if let t = token() { r.setValue(t, forHTTPHeaderField: "X-Luma-Token") }
         if let body {
@@ -63,6 +86,19 @@ enum Daemon {
             r.httpBody = try? JSONSerialization.data(withJSONObject: body)
         }
         return r
+    }
+
+    private static let patient: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 120  // the service answers within 100 s, news or not
+        c.timeoutIntervalForResource = 120
+        return URLSession(configuration: c)
+    }()
+
+    static func pulse(since v: Int, boot: String) async -> Pulse? {
+        guard let (data, resp) = try? await patient.data(for: request("pulse?since=\(v)&boot=\(boot)")),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return try? JSONDecoder().decode(Pulse.self, from: data)
     }
 
     static func healthy() async -> Bool {

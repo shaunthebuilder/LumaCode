@@ -81,7 +81,7 @@ def _setup(monkeypatch, verdict, decision):
         return {"decision": decision, "reason": f"reviewer says {decision}", "seconds": 0.5}
     monkeypatch.setattr(daemon, "judge", fake_judge)
     monkeypatch.setattr(daemon, "review", fake_review)
-    for n in ("audit", "approvals_append", "notify"):
+    for n in ("audit", "approvals_append"):
         monkeypatch.setattr(daemon, n, lambda *a, **k: None)
     monkeypatch.setattr(daemon.memory, "log", lambda *a, **k: None)
     me = SimpleNamespace(policy={"judge": {}, "reviewer": CFG}, waiters={})

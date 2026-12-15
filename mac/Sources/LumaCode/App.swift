@@ -60,7 +60,7 @@ struct MenuContent: View {
         ForEach(model.loops) { l in
             Menu("Loop: \(l.name)") {
                 Button("Show") { MainWindow.shared.openLoop(l.id) }
-                Button("Stop") { Task { await Daemon.stopLoop(l.id); await model.poll() } }
+                Button("Stop") { Task { await Daemon.stopLoop(l.id) } }
             }
         }
         if !model.loops.isEmpty { Divider() }
@@ -77,38 +77,46 @@ final class Model: ObservableObject {
     @Published var pending: [Approval] = []
     @Published var loops: [LoopInfo] = []
     private var seen = Set<String>()
-    private var first = true
-    private var timer: Timer?
+    private var status: [String: String] = [:]
+    private var v = 0
+    private var boot = ""
 
-    func startPolling() {
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
-            Task { @MainActor in await Model.shared.poll() }
+    /// Wait for news, take it in, wait again. The service answers when something changes.
+    func listen() {
+        Task {
+            while true {
+                if let p = await Daemon.pulse(since: v, boot: boot) {
+                    take(p)
+                } else {
+                    v = 0
+                    up = await Daemon.healthy()
+                    if !up { pending = []; busy = 0; loops = []; updateBadge() }
+                    try? await Task.sleep(for: .seconds(3))
+                }
+            }
         }
-        Task { await poll() }
     }
 
-    func poll() async {
-        up = await Daemon.healthy()
-        guard up else { pending = []; busy = 0; loops = []; updateBadge(); return }
+    private func take(_ p: Pulse) {
+        let first = boot.isEmpty
+        up = true
         MainWindow.shared.checkToken()
-        if let s = await Daemon.get("sessions", as: [SessionInfo].self) {
-            busy = s.filter { ["busy", "running", "working"].contains($0.status ?? "") }.count
+        if p.all { status = [:] }
+        for s in p.sessions { status[s.id] = s.status ?? "" }
+        for id in p.gone { status[id] = nil }
+        busy = status.values.filter { ["busy", "running", "working"].contains($0) }.count
+        if let l = p.loops { loops = l.filter(\.live) }
+        if let list = p.approvals {
+            pending = list.sorted { ($0.created ?? "") > ($1.created ?? "") }
+            for a in pending where seen.insert(a.id).inserted && !first { Notifier.post(a) }
         }
-        loops = await Daemon.liveLoops()
-        let list = await Daemon.get("approvals?status=pending", as: [Approval].self) ?? []
-        pending = list.filter { ($0.status ?? "pending") == "pending" }
-            .sorted { ($0.created ?? "") > ($1.created ?? "") }
-        for a in pending where !seen.contains(a.id) {
-            seen.insert(a.id)
-            if !first { Notifier.post(a) }
-        }
-        first = false
+        for n in p.news where n.kind == "finished" { Notifier.post(n) }
+        (v, boot) = (p.v, p.boot)
         updateBadge()
     }
 
     func decide(_ id: String, approve: Bool) async {
-        await Daemon.decide(id, approve: approve)
-        await poll()
+        await Daemon.decide(id, approve: approve)  // the list follows with the next news
     }
 
     func updateBadge() {
@@ -133,10 +141,24 @@ enum Notifier {
     static func post(_ a: Approval) {
         let content = UNMutableNotificationContent()
         content.title = "Approval needed"
-        content.body = "\(a.session ?? ""): \(String((a.action ?? a.reason ?? "").prefix(160)))"
+        content.subtitle = a.title ?? ""
+        content.body = String((a.action ?? a.reason ?? "").prefix(160))
         content.categoryIdentifier = "APPROVAL"
-        content.userInfo = ["id": a.id]
+        content.userInfo = ["id": a.id, "session": a.session ?? ""]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: a.id, content: content, trigger: nil))
+    }
+
+    /// A task that took a while has ended, and you're in another app.
+    static func post(_ n: News) {
+        let failed = n.how == "failed"
+        guard !NSApp.isActive, failed || (n.seconds ?? 0) >= 60 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = n.title ?? "LumaCode"
+        let line = n.line ?? ""
+        content.body = failed ? "It stopped with an error. \(line)" : line.isEmpty ? "It's finished." : line
+        content.sound = .default
+        content.userInfo = ["session": n.session ?? ""]
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "done-\(n.session ?? "")", content: content, trigger: nil))
     }
 }
 
@@ -150,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         MainWindow.shared.show()
         Task { @MainActor in
             await MainWindow.shared.boot()
-            Model.shared.startPolling()
+            Model.shared.listen()
         }
     }
 
@@ -185,13 +207,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler done: @escaping () -> Void) {
-        let id = response.notification.request.content.userInfo["id"] as? String
+        let info = response.notification.request.content.userInfo
+        let id = info["id"] as? String, chat = info["session"] as? String ?? ""
         let act = response.actionIdentifier
         Task { @MainActor in
             if let id, act == "APPROVE" || act == "DENY" {
                 await Model.shared.decide(id, approve: act == "APPROVE")
-            } else {
+            } else if chat.isEmpty {
                 MainWindow.shared.show()
+            } else {
+                MainWindow.shared.openLoop("run-" + chat)
             }
             done()
         }

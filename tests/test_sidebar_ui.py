@@ -3,6 +3,7 @@ import re
 
 import pytest
 
+from lumacode import daemon
 from tests.test_composer import page, serve  # noqa: F401  (fixtures)
 from tests.test_pursue import Judge, kit  # noqa: F401  (kit is a fixture)
 
@@ -14,8 +15,10 @@ STUB = """(hidden) => {
   window.calls = [];
   const real = window.api;
   window.api = async (method, path, body) => {
-    if (method === "GET" && path === "/sessions") return structuredClone(rows);
+    if (path === "/pulse?since=0") return { v: 1, boot: "x", all: true, sessions: structuredClone(rows), gone: [], news: [] };
+    if (path.startsWith("/pulse")) return new Promise(() => {});
     if (method === "GET" && !path.startsWith("/sessions/")) return real(method, path, body);
+    if (path === "/wake") return { ok: true };
     calls.push([method, path, JSON.parse(JSON.stringify(body ?? null))]);
     if (method === "DELETE") { rows = rows.filter((r) => !path.endsWith("/" + r.id)); return { ok: true }; }
     if (path.endsWith("/open")) return { ok: true };
@@ -129,3 +132,16 @@ def test_chats_are_listed_under_chats_only(side):
     side.evaluate("() => { state.current = state.sessions.find((s) => s.chat); renderHeader(); renderSidebar(); }")
     assert side.locator("#s-dir").text_content() == "No folder"
     assert ".hidden" not in side.content()
+
+
+def test_a_change_elsewhere_keeps_the_keyboard_where_it_was(kit, serve, page):  # noqa: F811
+    s, _ = kit([], Judge({}))
+    s.meta["title"], s.meta["created"] = "First chat", daemon.now()
+    page.goto(serve(s.d))
+    page.evaluate("isTestDir = () => false; refresh()")
+    row = page.locator("button.session-row", has_text="First chat")
+    row.wait_for()
+    row.focus()
+    s.meta["title"] = "Renamed chat"
+    page.locator("button.session-row", has_text="Renamed chat").wait_for(timeout=3000)
+    assert page.evaluate("document.activeElement.textContent").startswith("Renamed chat") and not page.errors

@@ -124,7 +124,7 @@ function sessionRow(s) {
   if (st === "ended") b.classList.add("ended");
   b.addEventListener("click", () => { openSession(s.id); $("sidebar").classList.remove("open"); });
   // The delete button sits in the row's left indent, so showing it never shifts the title.
-  const wrap = el("div", "session-item");
+  const wrap = el("div", "session-item"); wrap.dataset.sid = s.id;
   const del = el("button", "row-del"); del.type = "button";
   del.setAttribute("aria-label", `Delete ${displayTitle(s)}`); del.title = "Delete";
   del.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -187,7 +187,18 @@ const saveSide = () => localStorage.setItem("luma-side", JSON.stringify(sideStat
 const isOldStep = (s) => s.title === "loop";
 
 function renderSidebar() {
-  const list = $("session-list");
+  const list = $("session-list"), at = list.scrollTop, was = list.contains(document.activeElement) ? document.activeElement : null;
+  const keep = was && { id: was.closest("[data-sid]")?.dataset.sid, dir: was.dataset.dir, cls: was.className, text: was.textContent };
+  drawSidebar(list);
+  pulse.drawn = performance.now();
+  list.scrollTop = at;
+  if (!keep) return;
+  const same = [...list.querySelectorAll("button, summary")].filter((b) => b.className === keep.cls);
+  (keep.id ? same.find((b) => b.closest("[data-sid]")?.dataset.sid === keep.id)
+    : keep.dir ? same.find((b) => b.dataset.dir === keep.dir) : same.find((b) => b.textContent === keep.text))?.focus({ preventScroll: true });
+}
+
+function drawSidebar(list) {
   list.replaceChildren();
   const projects = new Map();
   const touch = (dir, t) => {
@@ -923,34 +934,64 @@ function wakeModel() {
   api("POST", "/wake", { session: state.current?.id }).catch(() => {});
 }
 
+// The server answers when something changes, so nothing here asks on a timer. rows holds every chat by id.
+const pulse = { v: 0, boot: "", rows: new Map(), drawn: 0 };
+
 async function refresh() {
-  try {
-    const [sessions, approvals, status] = await Promise.all([api("GET", "/sessions"), api("GET", "/approvals?status=pending"), api("GET", "/status")]);
-    state.sessions = sessions.filter((s) => !pendingDel.has(s.id));
-    state.pending = new Map(approvals.map((a) => [a.id, a]));
+  try { show(await api("GET", "/pulse?since=0")); } catch (e) { setModelDot(null); }
+}
+
+async function listen() {
+  for (let wait = 1; ;) {
+    try {
+      const p = await api("GET", `/pulse?since=${pulse.v}&boot=${pulse.boot}`);
+      pulse.v = p.v; pulse.boot = p.boot; wait = 1;
+      show(p);
+    } catch (e) {
+      setModelDot(null);
+      pulse.v = 0;
+      await new Promise((r) => setTimeout(r, wait * 1000));
+      wait = Math.min(10, wait * 2);
+    }
+  }
+}
+
+function show(p) {
+  if (p.all) pulse.rows = new Map();
+  for (const s of p.sessions) pulse.rows.set(s.id, s);
+  for (const id of p.gone) pulse.rows.delete(id);
+  const sessions = [...pulse.rows.values()];
+  state.sessions = sessions.filter((s) => !pendingDel.has(s.id));
+  if (p.approvals) state.pending = new Map(p.approvals.map((a) => [a.id, a]));
+  const status = p.status;
+  if (status) {
     state.home = status.home || "";
     state.status = status;
     if (status.damaged && !state.toldDamaged) {
       state.toldDamaged = true;
       toast(`${status.damaged === 1 ? "One chat" : status.damaged + " chats"} couldn't be read and ${status.damaged === 1 ? "was" : "were"} set aside, not deleted. Look in ${status.damaged_dir}`, "error", null, 15000);
     }
+    setModelDot(status.model);
+    syncModelLabel("h"); if (state.current) syncModelLabel("c");
+  }
+  const rows = p.all || p.sessions.length > 0 || p.gone.length > 0;
+  if (p.approvals) {
     const n = state.pending.size;
     $("inbox-count").textContent = String(n);
     $("inbox-count").hidden = !n;
     $("inbox-btn").hidden = !n && state.panel !== "inbox";
     $("inbox-btn").setAttribute("aria-label", `Approvals, ${n} pending`);
     if (state.panel === "inbox") renderInbox();
-    else if (state.panel === "settings") renderModel();
-    if (state.current) {
-      const cur = sessions.find((s) => s.id === state.current.id);
-      if (cur) { state.current = { ...cur, preview_base: state.current.preview_base }; renderHeader(); }
-    }
+  }
+  if (status && state.panel === "settings") renderModel();
+  if (rows && state.current) {
+    const cur = sessions.find((s) => s.id === state.current.id);
+    if (cur) { state.current = { ...cur, preview_base: state.current.preview_base }; renderHeader(); }
+  }
+  // Once a minute it's redrawn anyway, for "3m" and the time a loop has left.
+  if (rows || p.approvals || performance.now() - pulse.drawn > 60000) {
     renderSidebar();
     if (!state.current && !state.panel) renderHome();
-    setModelDot(status.model);
-    syncModelLabel("h"); if (state.current) syncModelLabel("c");
-  } catch (e) {
-    setModelDot(null);
   }
 }
 
@@ -2431,8 +2472,8 @@ function boot() {
     $("toggle-sidebar").setAttribute("aria-expanded", String(open));
   });
   bootLoops();
-  refresh();
-  setInterval(refresh, 4000);
+  listen();
+  setInterval(() => { if (performance.now() - pulse.drawn > 60000) renderSidebar(); }, 20000);
 }
 
 boot();

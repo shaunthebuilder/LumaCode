@@ -44,6 +44,7 @@ COMPACTED = re.compile(r"IMPORTANT: This conversation .{0,200}?A compressed cont
                        r"(?: \(compressed from: (?P<sizes>[^)]*)\))?", re.S)
 from .gateway import GW_HOST, GW_PORT, Gateway, build_card, go_ahead
 from .judge import judge
+from .pulse import Pulse
 from .reviewer import review
 from .policy import Ctx, Decision, decide_tool, load_policy
 
@@ -84,14 +85,17 @@ def approvals_state() -> dict[str, dict]:
     return out
 
 
+def plain_line(text: str, cap: int = 140) -> str:
+    """The first line of a reply without its formatting, for a notification."""
+    line = next((x.strip() for x in (text or "").splitlines() if x.strip() and not x.lstrip().startswith(("```", "|", "---"))), "")
+    line = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line)
+    line = re.sub(r"^[#>*+\-\s]+|[*_`]", "", line)
+    return line if len(line) <= cap else line[:cap].rsplit(" ", 1)[0] + "..."
+
+
 def approvals_append(rec: dict) -> None:
     with open(APPROVALS, "a") as f:
         f.write(json.dumps(rec) + "\n")
-
-
-def notify(title: str, body: str) -> None:
-    """Phase 4 will send ntfy with signed Approve/Deny; for now it only logs."""
-    log.warning("NOTIFY %s: %s", title, body)
 
 
 def memory_short() -> bool:
@@ -196,11 +200,13 @@ class _Hold:
 
 
 class Session:
+    waiting: dict | None = None  # streamed text not saved yet
+
     def __init__(self, daemon: "Daemon", meta: dict):
         self.d = daemon
         self.meta = meta
         self.dir = SESSIONS / meta["id"]
-        self._events, self.waiting = self.dir / "events.jsonl", None
+        self._events = self.dir / "events.jsonl"
         self.acp: AcpClient | None = None
         self.acp_sid: str | None = None
         self.queue: asyncio.Queue = asyncio.Queue()
@@ -240,6 +246,24 @@ class Session:
             os.replace(tmp, self.dir / "meta.json")
         finally:
             tmp.unlink(missing_ok=True)
+
+    def label(self) -> str:
+        """What to call this chat in a notification."""
+        return " ".join((self.meta.get("title") or self.meta.get("goal") or "LumaCode").split())[:60]
+
+    def _tell_done(self) -> None:
+        """Let the window and the Mac app know how a task ended; they decide whether it's worth a notification."""
+        run, pulse = self.meta.get("run"), getattr(self.d, "pulse", None)
+        if not pulse or (self.last_stop == "cancelled" and not self.meta.get("error")) or not self.queue.empty():
+            return
+        if self.meta.get("error"):
+            how, line = "failed", self.meta["error"]
+        elif run and run.get("ended") and run["ended"] >= time.time() - 30:
+            how, line = run["status"], run.get("why") or ""
+        else:
+            how, line = "done", getattr(self, "reply", "")
+        pulse.tell({"kind": "finished", "session": self.id, "title": self.label(), "how": how, "line": plain_line(line),
+                    "seconds": round(time.monotonic() - self.turn_t0)})
 
     def nevents(self) -> int:
         return sum(1 for _ in open(self.events)) if self.events.exists() else 0
@@ -495,6 +519,7 @@ class Session:
             self.last_stop = None
             self.stop_asked = self.stuck = False
             self.turn_t0 = time.monotonic()
+            self.d.keep_awake()
             try:
                 if text is not None:  # None: a run carries on where it was
                     await (self._run_prompt(text, atts, run) if run else self._run_prompt(text, atts) if atts else self._run_prompt(text))
@@ -512,6 +537,11 @@ class Session:
                     await pursue.finish(self, "failed", f"It ran into an error: {str(e)[:200]}")
             finally:
                 self.busy = False
+                self.d.keep_awake()
+            try:
+                self._tell_done()
+            except Exception:
+                log.exception("telling that a task ended failed")
         self.quiet_since = time.monotonic()
         self.d.schedule_standby()
 
@@ -1050,6 +1080,8 @@ class Daemon:
         self.sessions: dict[str, Session] = {}
         self.damaged: list[str] = []  # chats whose record couldn't be read, moved to sessions-damaged
         self.waiters: dict[str, asyncio.Future] = {}
+        self.pulse: Pulse | None = None
+        self.late: dict[str, tuple] = {}  # questions a goal or loop stopped waiting for: approval id -> (chat, what it wants to do)
         self.sandbox = os.environ.get("LUMA_SANDBOX", "1") != "0"  # srt on by default
         self.started = now()
         self.tools = skills.available_tools()  # verdicts are recomputed against these at start
@@ -1131,6 +1163,10 @@ class Daemon:
                 and len((s.last_request or "").split()) > 5)
 
     async def gateway(self, s: Session, params: dict) -> dict:
+        def _what(tc: dict) -> str:
+            raw = tc.get("rawInput") if isinstance(tc.get("rawInput"), dict) else {}
+            return raw["command"] if isinstance(raw.get("command"), str) else json.dumps(raw, sort_keys=True)
+
         tc = params.get("toolCall") or {}
         opts = params.get("options") or []
 
@@ -1152,6 +1188,9 @@ class Daemon:
             d = Decision("allow", str(e)[:200], f"{tool}")
         except Exception as e:
             d = Decision("gray", f"policy error: {e}", json.dumps(tc.get("rawInput"))[:300])
+        if d.verdict in ("ask", "gray", "park") and not tool and _what(tc) in getattr(s, "granted", ()):
+            s.granted.remove(_what(tc))
+            d = Decision("allow", "you approved it", d.action)
         rec = {"session": s.id, "tool": (tc.get("_meta") or {}).get("toolName"), "action": d.action,
                "policy": d.verdict, "reason": d.reason}
         final, judged = d.verdict, None
@@ -1191,7 +1230,6 @@ class Daemon:
             approvals_append({"id": aid, "status": "pending", "session": s.id, "created": now(),
                               "action": d.action, "reason": d.reason, "judge": judged,
                               "reviewer": reviewed, **shot})
-            notify("Approval needed", f"{s.id}: {d.action[:120]}")
             await s.emit("parked", {"approval": aid, "action": d.action, "reason": d.reason, "judge": judged,
                                     "reviewer": reviewed, **shot})
             fut = asyncio.get_running_loop().create_future()
@@ -1204,10 +1242,11 @@ class Daemon:
                     decision = await asyncio.wait_for(fut, wait)
                     rec["by"] = "user"
                 except asyncio.TimeoutError:
+                    # The question stays open: a late yes is passed on to the chat, and counts for this one action.
                     self.waiters.pop(aid, None)
-                    approvals_append({"id": aid, "status": "expired", "resolved": now(), "by": "loop carried on"})
+                    self.late[aid] = (s, _what(tc))
                     decision = "deny"
-                    d.reason = "nobody approved it in time"
+                    d.reason = "nobody has answered yet. Leave it, do what doesn't depend on it, and you'll be told when the user approves it"
             else:
                 decision = await fut
                 rec["by"] = "user"
@@ -1241,6 +1280,10 @@ class Daemon:
         fut = self.waiters.pop(aid, None)
         if fut and not fut.done():
             fut.set_result(decision)
+        elif (asked := self.late.pop(aid, None)) and decision == "approve":
+            s, what = asked
+            s.granted = [*getattr(s, "granted", []), what]
+            asyncio.get_running_loop().create_task(s.submit(f"I've now approved this, so go ahead with it: {st.get('action', '')}"))
         return {"id": aid, "status": status}
 
     # ---- HTTP ----------------------------------------------------------------
@@ -1286,12 +1329,26 @@ class Daemon:
             s.save()
             return None
 
+        async def status_now() -> dict:
+            return {"ok": True, "pid": os.getpid(), "started": self.started,
+                    "sessions": len(self.sessions), "damaged": len(self.damaged), "damaged_dir": str(SESSIONS.parent / "sessions-damaged"),
+                    "sandbox": self.sandbox and SRT.exists(),
+                    "home": str(Path.home()), "model": await self.model_status()}
+
         @r.get("/status")
         async def status(req):
-            return web.json_response({"ok": True, "pid": os.getpid(), "started": self.started,
-                                      "sessions": len(self.sessions), "damaged": len(self.damaged), "damaged_dir": str(SESSIONS.parent / "sessions-damaged"),
-                                      "sandbox": self.sandbox and SRT.exists(),
-                                      "home": str(Path.home()), "model": await self.model_status()})
+            return web.json_response(await status_now())
+
+        def parts() -> dict:
+            name = lambda a: self.sessions[a["session"]].label() if a.get("session") in self.sessions else ""
+            return {"approvals": [{**a, "title": name(a)} for a in self.pending()], "loops": loops_now()}
+
+        self.pulse = Pulse(lambda: {s.id: summary(s) for s in self.sessions.values()}, parts, status_now)
+
+        @r.get("/pulse")
+        async def pulse(req):
+            """Everything (since=0), or what changed since that answer, as soon as something does."""
+            return web.json_response(await self.pulse.wait(int(req.query.get("since", 0)), req.query.get("boot", "")))
 
         @r.post("/projects")
         async def new_project(req):
@@ -1728,11 +1785,13 @@ class Daemon:
 
         @r.get("/loops")
         async def loop_list(req):
+            return web.json_response(loops_now())
+
+        def loops_now() -> list[dict]:
             """The goals and loops at work, for the Mac app's menu and its question when you quit."""
-            chats = [{"id": f"run-{s.id}", "session": s.id, "dir": s.meta["dir"], "goal": s.meta.get("goal", ""), "title": " ".join((s.meta.get("title") or s.meta.get("goal") or "").split())[:80],
+            return [{"id": f"run-{s.id}", "session": s.id, "dir": s.meta["dir"], "goal": s.meta.get("goal", ""), "title": " ".join((s.meta.get("title") or s.meta.get("goal") or "").split())[:80],
                       "status": "running", "phase": run["phase"], "started": run["started"], "deadline": run["deadline"], "minutes": run["minutes"]}
-                     for s in self.sessions.values() if (run := pursue.live(s))]
-            return web.json_response(chats)
+                    for s in self.sessions.values() if (run := pursue.live(s))]
 
         @r.post("/loops/{lid}/stop")
         async def loop_stop(req):
@@ -1844,6 +1903,29 @@ class Daemon:
             gw.gate.release()
             self.schedule_standby()
 
+    def pending(self) -> list[dict]:
+        """Approvals waiting for an answer; the file is read again only when it changed."""
+        try:
+            at = APPROVALS.stat().st_mtime_ns
+        except OSError:
+            at = 0
+        if getattr(self, "_pending", (None,))[0] != at:
+            self._pending = (at, [a for a in approvals_state().values() if a.get("status") == "pending"])
+        return self._pending[1]
+
+    def keep_awake(self) -> None:
+        """The Mac doesn't idle to sleep in the middle of a task. (A goal or loop has done this itself all along.)"""
+        on, p = not self._all_idle(), getattr(self, "caff", None)
+        if on and not p:
+            try:
+                self.caff = subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+        elif p and not on:
+            p.terminate()
+            p.wait()
+            self.caff = None
+
     async def close_idle(self) -> None:
         """Close the helper processes of chats nobody has used for a while. The next message starts them again."""
         after = IDLE_CLOSE_SHORT if await asyncio.to_thread(memory_short) else IDLE_CLOSE
@@ -1901,6 +1983,8 @@ class Daemon:
                                  return_exceptions=True)
 
     async def _on_shutdown(self, app) -> None:
+        if self.pulse:
+            self.pulse.close()
         try:
             await asyncio.wait_for(self.browser.close(), 10)
         except Exception:

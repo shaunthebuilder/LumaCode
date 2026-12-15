@@ -49,7 +49,8 @@ def test_a_turn_holds_the_model_and_notes_when_it_went_quiet():
         async def run_prompt(text):
             s.last_stop = "cancelled"
         s = SimpleNamespace(queue=asyncio.Queue(), busy=False, meta={}, _run_prompt=run_prompt,
-                            d=SimpleNamespace(schedule_standby=lambda after=None: calls.append(after)))
+                            _tell_done=lambda: None,
+                            d=SimpleNamespace(keep_awake=lambda: None, schedule_standby=lambda after=None: calls.append(after)))
         await s.queue.put("stop me")
         await Session._work(s)
         assert s.quiet_since > 0
