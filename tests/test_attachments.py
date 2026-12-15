@@ -136,7 +136,7 @@ def test_model_text_gets_block_user_event_does_not(tmp_path):
 
     async def noop():
         pass
-    s = SimpleNamespace(id="s1", meta={"dir": str(root)}, emit=emit, ensure_acp=noop, wait_mcp=noop,
+    s = SimpleNamespace(id="s1", meta={"dir": str(root)}, emit=emit, ensure_acp=noop, wait_mcp=noop, forget_key=lambda: None,
                         save=lambda: None, acp=Acp(), acp_sid="a1")
     for m in ("_follow_up", "_heard", "_fresh", "_turn", "show_files"):
         setattr(s, m, getattr(Session, m).__get__(s))

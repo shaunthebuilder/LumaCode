@@ -27,7 +27,7 @@ def test_heic_converts_non_black_under_srt(tmp_path, monkeypatch):
     subprocess.run(["sips", "-s", "format", "heic", str(png), "--out", str(heic)], capture_output=True)
     if not heic.exists():
         pytest.skip("sips can't write HEIC here")
-    fake = SimpleNamespace(dir=tmp_path, d=SimpleNamespace(policy={"network": {"allowed_domains": []}}, webproxy=None),
+    fake = SimpleNamespace(dir=tmp_path, d=SimpleNamespace(policy={"network": {"allowed_domains": []}, "paths": {"credential": []}}, webproxy=None),
                            meta={"dir": str(tmp_path), "kind": "build"})
     settings = daemon.Session._srt_settings(fake)
     assert json.loads(settings.read_text())["network"]["allowMachLookup"] == ["com.apple.coremedia.videodecoder"]
