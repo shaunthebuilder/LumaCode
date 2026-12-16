@@ -427,8 +427,11 @@ class Improver:
         git(w, "reset", "-q", "--soft", a["base"])
         git(w, "add", "-A")
         if git(w, "status", "--porcelain").strip():
-            git(w, "commit", "-q", "--no-verify", "-m",
-                f"self: {idea['title'][0].lower() + idea['title'][1:]}\n\n{idea['why']}\n\nMade and tested by LumaCode itself.\nSelf-Improvement: {idea['id']}")
+            title, why = idea["title"][0].lower() + idea["title"][1:], idea["why"]
+            if idea["source"] == "you" or any(p.lower() in f"{title} {why}".lower() for p in guard.personal()):
+                # the repository may be public, and what the owner typed is theirs
+                title, why = f"something the owner asked for ({areas()[idea['area']]['name'].lower()})", "The idea itself is only in the project on this Mac."
+            git(w, "commit", "-q", "--no-verify", "-m", f"self: {title}\n\n{why}\n\nMade and tested by LumaCode itself.\nSelf-Improvement: {idea['id']}")
 
     async def failing_before(self) -> set[str]:
         """Tests that fail in an untouched copy too: some can't run in one."""

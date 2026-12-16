@@ -141,6 +141,14 @@ def test_a_proven_change_goes_live_as_one_commit_and_can_be_undone(me):
         asyncio.run(me.undo(c))
 
 
+def test_what_the_owner_typed_stays_out_of_the_commit(me):
+    me.idea.update(source="you", title="Count Maya's invoices without empty rows")
+    me.d.scripts = [[plan(), change]]
+    one(me)
+    said = git(me.repo, "log", "-1", "--format=%s%b")
+    assert "Maya" not in said and "owner asked for" in said and me.book.d["changes"][0]["title"].startswith("Count Maya")
+
+
 def test_a_controversial_plan_becomes_a_question_and_the_yes_is_built(me):
     me.d.scripts = [[plan(ask_owner="Should blank rows be dropped for good?")], [plan(ask_owner="Should blank rows be dropped for good?"), change]]
     one(me)
