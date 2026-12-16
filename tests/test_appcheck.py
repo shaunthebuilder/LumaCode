@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,51 @@ def test_action_flow(tmp_path):
     r = appcheck.check(_page(tmp_path, "d.html", body), tmp_path, acts)
     assert [s["ok"] for s in r["steps"]] == [True, True, True, True, True, False]
     assert r["steps"][4]["result"] == "''"
+
+
+def test_settle_waits_for_animations():
+    """_settle waits on running animations for at most 3 s, and never fails the check."""
+    calls = []
+
+    class Page:
+        def wait_for_function(self, script, timeout=None):
+            calls.append((script, timeout))
+
+    appcheck._settle(Page())
+    script, timeout = calls[0]
+    assert timeout == 3000 and "getAnimations" in script and "running" in script, calls
+
+    class Endless:
+        def wait_for_function(self, script, timeout=None):
+            raise TimeoutError  # what Playwright raises when an animation never ends
+
+    appcheck._settle(Endless())
+
+    class Broken:
+        def wait_for_function(self, script, timeout=None):
+            raise Exception("boom")
+
+    appcheck._settle(Broken())
+
+
+def test_settle_waits_on_a_real_page(tmp_path):
+    from playwright.sync_api import sync_playwright
+    fade = "<style>@keyframes a{from{opacity:0}to{opacity:1}}div{animation:a 2s}</style><div>x</div>"
+    endless = "<style>@keyframes s{to{transform:rotate(1turn)}}div{animation:s 1s infinite}</style><div>x</div>"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chrome", headless=True)
+        page = browser.new_page()
+        page.set_content(fade)
+        t0 = time.monotonic()
+        appcheck._settle(page)
+        waited = time.monotonic() - t0
+        running = page.evaluate("() => document.getAnimations().filter(a => a.playState === 'running').length")
+        assert waited >= 1.5 and running == 0, (waited, running)
+        page.set_content(endless)
+        t0 = time.monotonic()
+        appcheck._settle(page)  # an endless animation must not hang the check
+        assert time.monotonic() - t0 < 3.5
+        browser.close()
 
 
 def test_mac_app_is_not_a_page(tmp_path):

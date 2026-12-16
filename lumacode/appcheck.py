@@ -145,12 +145,22 @@ _SCROLLER = """() => {
 }"""
 
 
+def _settle(page) -> None:
+    """Let opening animations and transitions finish before a picture, up to 3 s. An endless one must not hang
+    the check, so a timeout or any error passes through."""
+    try:
+        page.wait_for_function("() => !document.getAnimations().some(a => a.playState === 'running')", timeout=3000)
+    except Exception:
+        pass
+
+
 def _screens(page, cap: int = SCREENS) -> tuple[list[tuple[str, bytes]], int]:
     """What a person sees scrolling from top to bottom, one labelled picture per screen, and how many screens there
     are. Scrolling, rather than one tall screenshot, also brings in what appears or loads only when it's reached."""
     s = page.evaluate(_SCROLLER)
     n = max(1, math.ceil((s["length"] - 40) / max(1, s["view"])))
     shots = []
+    _settle(page)
     if s["at"] > 40:  # the actions left it here, so this is what they led to
         shots.append(("after the actions", page.screenshot()))
     for i in range(min(n, cap)):
@@ -231,6 +241,7 @@ def drawing(p: Path, root) -> Path:
     out = base_dir / ".luma" / "render" / p.name / "drawing.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     with _open(p, base_dir, (1200, 900)) as (page, _):
+        _settle(page)
         page.screenshot(path=str(out))
     return out
 
