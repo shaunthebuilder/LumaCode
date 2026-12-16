@@ -651,6 +651,7 @@ class Session:
         """Take in a message from the user. Returns it as the model should see it."""
         self.last_request = text
         self.meta["last_request"] = text
+        self.meta["last"] = now()  # when the chat was last used; the sidebar sorts by it
         self.meta.pop("error", None)
         # The first message is the goal; a later request is what counts now.
         if self.meta.setdefault("goal", text) != text and not go_ahead(text):
@@ -1400,6 +1401,7 @@ class Daemon:
         def summary(s: Session) -> dict:
             m = s.meta
             return {"id": s.id, "dir": m["dir"], "title": m.get("title", ""), "created": m["created"],
+                    "last": m.get("last") or m["created"],
                     "status": ("busy" if s.busy else ("active" if s.acp and s.acp.alive else
                                                        ("ended" if m.get("status") == "ended" else
                                                         # acp set but dead = exited without end_acp; or the last turn failed

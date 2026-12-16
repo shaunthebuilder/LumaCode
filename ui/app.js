@@ -106,7 +106,8 @@ const rel = (iso) => {
   const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
   return isNaN(s) ? "" : s < 60 ? "now" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
 };
-const byNewest = (a, b) => (b.created || "").localeCompare(a.created || "");
+const touched = (s) => s.last || s.created || "";  // chats sort by their last message, not when they were made
+const byNewest = (a, b) => touched(b).localeCompare(touched(a));
 
 function sessionRow(s) {
   const b = el("button", "session-row");
@@ -120,7 +121,7 @@ function sessionRow(s) {
     const dot = el("span", "dot " + st);
     dot.setAttribute("role", "img"); dot.setAttribute("aria-label", STATUS_LABEL[st]); dot.title = STATUS_LABEL[st];
     b.append(dot);
-  } else b.append(el("span", "when", rel(s.created)));
+  } else b.append(el("span", "when", rel(touched(s))));
   if (st === "ended") b.classList.add("ended");
   b.addEventListener("click", () => { openSession(s.id); $("sidebar").classList.remove("open"); });
   // The delete button sits in the row's left indent, so showing it never shifts the title.
@@ -206,7 +207,7 @@ function drawSidebar(list) {
     const p = projects.get(dir); if ((t || "") > p.last) p.last = t || "";
     return p;
   };
-  for (const s of state.sessions) { if (!s.self && !s.chat && !isOldStep(s)) touch(s.dir, s.created).sessions.push(s); }
+  for (const s of state.sessions) { if (!s.self && !s.chat && !isOldStep(s)) touch(s.dir, touched(s)).sessions.push(s); }
   const all = [...projects.values()].sort((a, b) => b.last.localeCompare(a.last));
   const names = projectNames(all.map((p) => p.dir));
   const monthAgo = new Date(Date.now() - 30 * 86400e3).toISOString();
@@ -244,7 +245,7 @@ function drawSidebar(list) {
     }
     if (closed) return g;
     const live = (x) => sessionStatus(x) === "running" ? 1 : 0;
-    const rows = [...p.sessions].sort((a, b) => (p.chat ? 0 : live(b) - live(a)) || (b.created || "").localeCompare(a.created || ""));
+    const rows = [...p.sessions].sort((a, b) => (p.chat ? 0 : live(b) - live(a)) || touched(b).localeCompare(touched(a)));
     const showAll = !!sideState.more[p.dir];
     const shown = showAll ? rows : rows.slice(0, PROJECT_SHOW);
     for (const r of shown) g.append(sessionRow(r));
@@ -798,13 +799,13 @@ function palActions() {
 function renderPalette() {
   const q = $("pal-input").value.trim().toLowerCase();
   const all = [...palActions(), ...state.sessions.filter((s) => !s.self && !(s.chat ? isTestDir("", [s]) : isTestDir(s.dir))).sort(byNewest).map((s) => ({
-    label: displayTitle(s), hint: (s.chat ? "Chat" : basename(s.dir)) + " · " + rel(s.created), session: true, run: () => openSession(s.id) }))];
+    label: displayTitle(s), hint: (s.chat ? "Chat" : basename(s.dir)) + " · " + rel(touched(s)), session: true, run: () => openSession(s.id) }))];
   // A title with the very words in it comes first, then what was said inside chats, then titles that only nearly match.
   const words = q.split(/\s+/), plain = (it) => words.every((w) => it.label.toLowerCase().includes(w));
   const near = all.map((it) => [fuzzy(q, it.label + " " + it.hint), it]).filter(([sc]) => sc > 0).sort((a, b) => (q ? b[0] - a[0] : 0)).map(([, it]) => it);
   const named = q ? near.filter(plain) : near;
   const inside = q !== pal.asked ? [] : pal.hits.map((h) => [h, state.sessions.find((s) => s.id === h.id)]).filter(([, s]) => s && !s.self)
-    .map(([h, s]) => ({ label: displayTitle(s), hint: `${s.chat ? "Chat" : basename(s.dir)} · ${rel(s.created)}`, line: h, session: true,
+    .map(([h, s]) => ({ label: displayTitle(s), hint: `${s.chat ? "Chat" : basename(s.dir)} · ${rel(touched(s))}`, line: h, session: true,
       run: async () => { await openSession(s.id); openFind(h.find, true); } }));
   pal.items = [...named, ...inside, ...(q && !named.length && !inside.length ? near : [])].slice(0, 40);
   pal.sel = Math.min(pal.sel, Math.max(0, pal.items.length - 1));
