@@ -938,10 +938,8 @@ async def picture(r: dict) -> str | None:
         return None
     shot = folder / "page.png"
     if not shot.exists():
-        from .. import appcheck
         try:
-            got = await asyncio.to_thread(appcheck.check, page.name, str(page.parent))
-            shutil.copy(got["screenshot"], shot)
+            await asyncio.to_thread(trial.used, page, shot)
         except Exception as e:
             log.info("no picture of %s: %s", page, e)
             return None

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import os
 import re
@@ -313,3 +314,43 @@ async def pictures(code, out, tag) -> list[dict]:
     if rc:
         raise RuntimeError(f"the interface couldn't be photographed: {text[-600:]}")
     return [json.loads(x) for x in text.splitlines() if x.startswith('{"name"')]
+
+
+def used(page_file: Path, out: Path) -> None:
+    """Photograph a page the way it looks after a minute of use, on a desktop and on a phone: an empty list says nothing
+    about its design. Fills the first text field a few times and ticks a few things; a page without either stays as it is."""
+    from PIL import Image
+
+    from .. import appcheck
+    shots, tall = [], 1800
+    with appcheck._open(page_file, page_file.parent, (1280, 900)) as (page, _):
+        page.wait_for_timeout(600)
+        box = page.locator("input[type=text]:visible, input:not([type]):visible").first
+        for words in ("Read 10 pages", "Walk after lunch", "Call a friend", "Ten minutes of piano") if box.count() else ():
+            with contextlib.suppress(Exception):
+                box.fill(words, timeout=2000)
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(250)
+                if words not in page.inner_text("body"):
+                    page.get_by_role("button", name=re.compile(r"\b(add|create|save)\b|^\+$", re.I)).first.click(timeout=2000)
+                    page.wait_for_timeout(250)
+        if box.count():
+            ticks = page.locator("input[type=checkbox]:visible, [role=checkbox]:visible, button[aria-pressed]:visible").or_(
+                page.get_by_role("button", name=re.compile(r"\b(tick|today|done|mark|check)", re.I)))
+            for i in (0, 2):
+                with contextlib.suppress(Exception):
+                    ticks.nth(i).click(timeout=1500)
+                    page.wait_for_timeout(200)
+        page.mouse.move(2, 2)
+        for width in (1280, 390):
+            page.set_viewport_size({"width": width, "height": 900})
+            page.evaluate("() => { document.activeElement?.blur(); scrollTo(0, 0) }")
+            page.wait_for_timeout(500)
+            high = min(tall, max(900, page.evaluate("document.documentElement.scrollHeight")))
+            shots.append(Image.open(io.BytesIO(page.screenshot(full_page=True, clip={"x": 0, "y": 0, "width": width, "height": high}))).convert("RGB"))
+    sheet = Image.new("RGB", (sum(s.width for s in shots) + 24, max(s.height for s in shots)), "#888")
+    at = 0
+    for s in shots:
+        sheet.paste(s, (at, 0))
+        at += s.width + 24
+    sheet.save(out)

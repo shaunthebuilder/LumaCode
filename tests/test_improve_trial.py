@@ -95,3 +95,15 @@ def test_trial_home_leaves_out_what_is_private(tmp_path, monkeypatch):
     s = json.loads((tmp_path / "t" / "settings.json").read_text())
     assert s == {"models": [{"id": "m", "effort": "high", "sampling": {"top_p": 1, "temperature": 0.5}}]}
     assert sorted(os.listdir(tmp_path / "t")) == ["profile.md", "settings.json"]
+
+
+def test_a_page_is_photographed_in_use(tmp_path):
+    """An empty list says nothing about a page's design, so the picture shows it filled, wide and narrow."""
+    from PIL import Image
+    (tmp_path / "p.html").write_text("""<body style="margin:0;background:#fff"><form onsubmit="const d=document.createElement('div');d.style='height:60px;background:#f00';
+d.textContent=this.t.value;document.body.append(d);this.reset();return false"><input type=text name=t><button>Add</button></form></body>""")
+    trial.used(tmp_path / "p.html", tmp_path / "out.png")
+    im = Image.open(tmp_path / "out.png").convert("RGB")
+    assert im.width == 1280 + 24 + 390
+    red = sum(n for n, c in im.getcolors(1 << 24) if c == (255, 0, 0))
+    assert red > 4 * 60 * 1280 * 0.8  # all four entries are on it
