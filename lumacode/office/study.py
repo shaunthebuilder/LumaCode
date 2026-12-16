@@ -33,20 +33,21 @@ def _str(v, where: str, required: bool = True) -> str:
     return v
 
 
-def validate(spec) -> dict:
-    if not isinstance(spec, dict):
-        raise ValueError("spec must be a JSON object")
+def _top_fields(spec) -> None:
+    """Check the spec's own fields: title, subject/grade/intro, minutes, quiz_minutes, summary."""
     _str(spec.get("title"), "title")
     for k in ("subject", "grade", "intro"):
         if spec.get(k) is not None and not isinstance(spec[k], (str, int)):
             raise ValueError(f"{k} must be text")
-    if spec.get("minutes") is not None and not isinstance(spec["minutes"], (int, float)):
-        raise ValueError("minutes must be a number")
-    if spec.get("quiz_minutes") is not None and not isinstance(spec["quiz_minutes"], (int, float)):
-        raise ValueError("quiz_minutes must be a number")
-    secs = spec.get("sections")
-    if not isinstance(secs, list) or not secs:
-        raise ValueError("sections must be a non-empty list")
+    for k in ("minutes", "quiz_minutes"):
+        if spec.get(k) is not None and not isinstance(spec[k], (int, float)):
+            raise ValueError(f"{k} must be a number")
+    sm = spec.get("summary")
+    if sm is not None and (not isinstance(sm, list) or not all(isinstance(x, str) for x in sm)):
+        raise ValueError("summary must be a list of texts")
+
+
+def _check_sections(secs) -> None:
     for i, s in enumerate(secs, 1):
         if not isinstance(s, dict):
             raise ValueError(f"section {i} must be an object")
@@ -60,6 +61,9 @@ def validate(spec) -> dict:
         for j, kt in enumerate(s.get("key_terms") or [], 1):
             if not isinstance(kt, dict) or not isinstance(kt.get("term"), str) or not isinstance(kt.get("meaning"), str):
                 raise ValueError(f"section {i}: key term {j} needs term and meaning")
+
+
+def _check_examples(spec) -> None:
     for i, e in enumerate(spec.get("examples") or [], 1):
         if not isinstance(e, dict):
             raise ValueError(f"example {i} must be an object")
@@ -67,6 +71,9 @@ def validate(spec) -> dict:
         if not isinstance(e.get("steps"), list) or not e["steps"] or not all(isinstance(x, str) for x in e["steps"]):
             raise ValueError(f"example {i}: steps must be a non-empty list of text")
         _str(e.get("answer"), f"example {i}: answer")
+
+
+def _check_quiz(spec) -> None:
     for i, q in enumerate(spec.get("quiz") or [], 1):
         if not isinstance(q, dict):
             raise ValueError(f"quiz {i} must be an object")
@@ -93,9 +100,19 @@ def validate(spec) -> dict:
                 raise ValueError(f"quiz {i} (short): accept must be a list of texts")
             if not acc and not (isinstance(a, str) and a.strip()):
                 raise ValueError(f"quiz {i} (short): give answer or accept")
-    if spec.get("summary") is not None and (not isinstance(spec["summary"], list)
-                                            or not all(isinstance(x, str) for x in spec["summary"])):
-        raise ValueError("summary must be a list of texts")
+
+
+def validate(spec) -> dict:
+    """Reject a malformed study spec with one clear ValueError; a good spec passes through unchanged."""
+    if not isinstance(spec, dict):
+        raise ValueError("spec must be a JSON object")
+    _top_fields(spec)
+    secs = spec.get("sections")
+    if not isinstance(secs, list) or not secs:
+        raise ValueError("sections must be a non-empty list")
+    _check_sections(secs)
+    _check_examples(spec)
+    _check_quiz(spec)
     return spec
 
 

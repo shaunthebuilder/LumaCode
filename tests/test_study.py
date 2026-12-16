@@ -39,6 +39,11 @@ def test_named_errors():
         study.validate(_spec(sections=[]))
 
 
+def test_validate_passes_good_spec_unchanged():
+    spec = _spec()
+    assert study.validate(spec) is spec
+
+
 def test_image_diagram_embedded_and_path_guard(tmp_path):
     (tmp_path / "d.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
     spec = _spec(sections=[{"heading": "H", "body": "b", "diagram": {"path": "d.png"}}])
