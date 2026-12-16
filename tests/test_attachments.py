@@ -238,6 +238,17 @@ def test_zip_caps(tmp_path, monkeypatch):
     assert (big, plain) == (413, 413) and "200 MB for a zip" in err
 
 
+def test_safe_name_alphabets():
+    import unicodedata
+    assert dm.safe_name("हिंदी.pdf") == "हिंदी.pdf"
+    assert dm.safe_name("café.docx") == "café.docx"
+    assert dm.safe_name("cafe\u0301.pdf") == unicodedata.normalize("NFC", "caf\u00e9.pdf")
+    assert dm.safe_name("४२.xlsx") == "४२.xlsx"  # Devanagari digits
+    assert dm.safe_name("..\\x00/.hidden name.txt") == "hidden name.txt"  # no traversal, dots, control chars
+    assert dm.safe_name("ab\x01cd.txt") == "ab_cd.txt"
+    assert dm.safe_name("report v2.pdf") == "report v2.pdf"
+
+
 def test_bad_zip_is_kept_with_note(tmp_path):
     s, _, root = fake(tmp_path)
 

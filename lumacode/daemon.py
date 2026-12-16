@@ -850,13 +850,17 @@ IMAGE_MAX_PX = 2048  # long edge after HEIC conversion; phone photos are 4032 px
 
 def safe_name(name: str) -> str:
     import re
+    import unicodedata
     from urllib.parse import unquote
-    base = re.split(r"[\\/]", unquote(str(name or "")))[-1]
+    base = unicodedata.normalize("NFC", unquote(str(name or "")))
+    base = re.split(r"[\\/]", base)[-1]
     stem, dot, ext = base.rpartition(".")
     if not dot:
         stem, ext = base, ""
-    stem = re.sub(r"[^A-Za-z0-9._ -]+", "_", stem).strip(" ._-")[:120] or "file"
-    ext = re.sub(r"[^A-Za-z0-9]+", "", ext)[:10]
+    # keep letters and digits of every alphabet, plus combining marks that carry them
+    keep = lambda c: c.isalnum() or c in "._- " or unicodedata.category(c).startswith("M")
+    stem = "".join(c if keep(c) else "_" for c in stem).strip(" ._-")[:120] or "file"
+    ext = "".join(c for c in ext if c.isalnum())[:10]
     return f"{stem}.{ext}" if ext else stem
 
 
