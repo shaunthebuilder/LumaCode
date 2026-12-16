@@ -36,6 +36,7 @@ FENCE = """(version 1)
   (subpath "{home}/Library/Saved Application State") (subpath "{home}/Library/Developer") (subpath "{home}/.cache"))
 (deny file-read* {closed})
 (deny file-write* {closed})
+(allow file-read* (subpath "{home}/.claude/skills"))
 """
 
 
@@ -63,7 +64,8 @@ def environment(code, **more) -> dict:
     keep = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|PASSWORD|^LUMA|^QWEN|^GIT_", k)}
     return {**keep, "PYTHONPATH": str(code), "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_TERMINAL_PROMPT": "0", "GIT_AUTHOR_NAME": "Trial", "GIT_AUTHOR_EMAIL": "trial@example.com", "GIT_COMMITTER_NAME": "Trial",
-            "GIT_COMMITTER_EMAIL": "trial@example.com", **{k: str(v) for k, v in more.items()}}
+            "GIT_COMMITTER_EMAIL": "trial@example.com", "LUMA_FENCED": "1",  # its own tests skip what needs a second fence
+            **{k: str(v) for k, v in more.items()}}
 
 
 def _end(pgid: int, sig: int = signal.SIGTERM) -> None:

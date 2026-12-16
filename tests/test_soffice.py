@@ -16,5 +16,4 @@ def test_a_conversion_that_takes_too_long_leaves_nothing_open(tmp_path):
     with pytest.raises(ValueError, match="timed out"):
         deck.render("a.docx", str(tmp_path), timeout=0.3)
     time.sleep(1)
-    running = subprocess.run(["/bin/ps", "-axo", "command"], capture_output=True, text=True).stdout
-    assert not [x for x in running.splitlines() if "soffice" in x and str(tmp_path) in x]
+    assert not subprocess.run(["/usr/bin/pgrep", "-fl", f"soffice.*{tmp_path.name}"], capture_output=True, text=True).stdout

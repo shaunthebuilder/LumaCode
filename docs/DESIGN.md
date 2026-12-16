@@ -135,6 +135,8 @@ Two switches on a message, not a separate workflow. **Goal** is a finish line: w
 
 **What came before** (until 2026-12-12). The first engine split the goal into 15 small items and judged each against an empty folder through `git diff --stat`, which leaves out new files, so it threw away seven complete games in 13 minutes. The second planned, built and improved in separate sessions, with its own board. On the same prompt and the same 30 minutes it spent all its time on a first version, while the chat's loop had one in under 7 minutes and improved it in four passes; the comparison is in [PLAN-loop-in-chat.md](PLAN-loop-in-chat.md), step 9. Its handoffs cost more than the clean context was worth.
 
+**LumaCode's work on itself** is a separate engine, `lumacode/improve/`, described in [PLAN-self-improvement.md](PLAN-self-improvement.md). Its chats are ordinary ones marked `self`: no browser, no waiting for approval, no profile, and their model calls give way to yours.
+
 ## 6. The app (native shell around a web UI)
 
 **The web UI** is served by the daemon: plain HTML and JavaScript with three vendored libraries (marked, highlight.js, DOMPurify) and no build step.

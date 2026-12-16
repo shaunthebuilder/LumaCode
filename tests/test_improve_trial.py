@@ -8,6 +8,8 @@ import pytest
 
 from lumacode.improve import trial
 
+alone = pytest.mark.skipif(bool(os.environ.get("LUMA_FENCED")), reason="a fence can't start inside another")
+
 
 def go(coro):
     return asyncio.run(coro)
@@ -26,6 +28,7 @@ def copy(tmp_path):
     return make
 
 
+@alone
 def test_fence_keeps_writes_and_logins_in(tmp_path):
     inside, outside = tmp_path / "ok.txt", Path.home() / ".luma-fence-test"
     rc, _ = go(trial.run(["/usr/bin/touch", inside], tmp_path, [tmp_path]))
@@ -46,6 +49,7 @@ def test_secrets_stay_out_of_the_environment(tmp_path, monkeypatch):
     assert "SOME_API_KEY" not in env and "LUMACODE_HOME" not in env and env["PYTHONPATH"] == str(tmp_path)
 
 
+@alone
 def test_stop_ends_what_runs(tmp_path):
     async def both():
         job = asyncio.ensure_future(trial.run(["/bin/sleep", "30"], tmp_path, [tmp_path]))
@@ -58,11 +62,13 @@ def test_stop_ends_what_runs(tmp_path):
     assert rc == -15 and time.monotonic() - t0 < 4 and not trial.RUNNING
 
 
+@alone
 def test_too_long_is_cut(tmp_path):
     rc, text = go(trial.run(["/bin/sleep", "30"], tmp_path, [tmp_path], timeout=0.5))
     assert rc == -9 and "timed out" in text
 
 
+@alone
 def test_results_flips_and_what_a_change_touches(copy):
     old, new = copy("old", 3), copy("new", 9)
     r = go(trial.tests(old))
