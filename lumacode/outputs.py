@@ -82,9 +82,10 @@ RESULTS = {".html", ".htm", ".pdf", ".pptx", ".docx", ".xlsx", ".zip", ".dmg", "
 READABLE = {".md", ".txt", ".csv", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}  # often a means to one of those
 
 
-def to_open(project: str | Path, since: float, reply: str = "", limit: int = 6) -> list[str]:
+def to_open(project: str | Path, since: float, reply: str = "", limit: int = 6, drop=()) -> list[str]:
     """The files a turn made or changed that the user would open, for the links under its reply. Finished things when
-    there are any, else text and pictures, else whatever changed; a file the reply names is always in."""
+    there are any, else text and pictures, else whatever changed; a file the reply names is always in, unless it is
+    in drop: a working file a tool used for itself (a build spec), never a result beside what the tool made."""
     from . import memory
     root = Path(os.path.realpath(project))
     apps = [a for pat in ("*.app", "build/*.app", "dist/*.app") for a in root.glob(pat)
@@ -94,7 +95,9 @@ def to_open(project: str | Path, since: float, reply: str = "", limit: int = 6) 
     every = apps + files
     tiers = [[p for p in every if p.suffix.lower() in RESULTS], [p for p in files if p.suffix.lower() in READABLE], files]
     best = next((t for t in tiers if t), [])
-    named = [p for p in every if re.search(rf"(?<![\w.-]){re.escape(p.name)}(?![\w-])", reply)]
+    drop = {os.path.realpath(d) for d in drop}
+    named = [p for p in every if os.path.realpath(p) not in drop
+             and re.search(rf"(?<![\w.-]){re.escape(p.name)}(?![\w-])", reply)]
     return [str(p) for p in dict.fromkeys([p for p in best if p in named] + named + best)][:limit]
 
 

@@ -500,6 +500,9 @@ class Session:
                 what = raw.get("command") or ", ".join(l.get("path", "") for l in t.get("locations") or []) \
                     or t.get("title", "")
                 memory.log(self.meta["dir"], f"[{self.id}] {t.get('kind', 'tool')} {u['status']}: {what[:200]}")
+                # a build tool's spec is the tool's own working file, not a result to link beside what it made
+                if raw.get("spec_path") and ((u.get("_meta") or {}).get("toolName") or "").endswith("_build"):
+                    self.spec_files.append(os.path.realpath(os.path.join(self.meta["dir"], raw["spec_path"])))
                 if u["status"] == "completed" and t.get("kind") == "edit":
                     paths = [l.get("path") for l in t.get("locations") or [] if l.get("path")]
                     paths = paths or [raw.get(k) for k in ("file_path", "absolute_path", "path") if raw.get(k)][:1]
@@ -745,7 +748,7 @@ class Session:
             prompt = undone + prompt
         prompt = pursue.recap(said) + (drafts.recap(self.meta) if said else "") + prompt
         memory.log(self.meta["dir"], f"[{self.id}] prompt: {(text or prompt)[:200]}")
-        self.reply, self.turn_files, wall0 = "", [], time.time() - 1
+        self.reply, self.turn_files, self.spec_files, wall0 = "", [], [], time.time() - 1
         self.turn_since = wall0
         t0 = time.monotonic()
         res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
@@ -766,7 +769,8 @@ class Session:
     async def show_files(self, since: float) -> None:
         """Links under the reply to what was made or changed, whether or not the model says where it is."""
         try:
-            files = await asyncio.to_thread(outputs.to_open, self.meta["dir"], since, self.reply)
+            files = await asyncio.to_thread(outputs.to_open, self.meta["dir"], since, self.reply,
+                                            drop=getattr(self, "spec_files", []))
         except OSError as e:
             return log.info("files: %s", e)
         if files:

@@ -89,3 +89,28 @@ def test_the_files_a_turn_links_under_its_reply(tmp_path):
     assert names(reply="Made `my page.html` from notes.md.") == ["my page.html", "notes.md"]
     put("build/Clock.app/Contents/MacOS/Clock"), put("Timer.app/Contents/MacOS/Timer"), put("Timer.app/Contents/Resources/help.html")
     assert set(names()) == {"Clock.app", "Timer.app", "my page.html"}
+
+
+def test_a_build_spec_is_not_linked_beside_its_result(tmp_path):
+    for name in ("deck.pptx", "deck.json"):
+        (tmp_path / name).write_text("x")
+    spec = str((tmp_path / "deck.json").resolve())
+    names = lambda drop=(): [Path(p).name for p in outputs.to_open(tmp_path, 0, "deck.pptx from deck.json", drop=drop)]
+    assert names(drop=[spec]) == ["deck.pptx"], "the spec a tool used for itself is no result link"
+    assert names() == ["deck.pptx", "deck.json"]
+
+
+def test_build_specs_are_kept_out_of_the_files_link(tmp_path):
+    events = []
+
+    async def emit(kind, data):
+        events.append((kind, data))
+    s = SimpleNamespace(id="s1", meta={"dir": str(tmp_path)}, emit=emit, tools={},
+                        reply="built deck.pptx", spec_files=[])
+    u = {"sessionUpdate": "tool_call", "toolCallId": "c1", "status": "completed",
+         "_meta": {"toolName": "deck_build"}, "rawInput": {"spec_path": "deck.json"}}
+    asyncio.run(Session.on_notify(s, "session/update", {"update": u}))
+    assert s.spec_files == [str((tmp_path / "deck.json").resolve())]
+    (tmp_path / "deck.pptx").write_text("x")
+    asyncio.run(Session.show_files(s, 0))
+    assert events[-1] == ("files", {"files": [str((tmp_path / "deck.pptx").resolve())]})
