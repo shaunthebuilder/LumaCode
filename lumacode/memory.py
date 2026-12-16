@@ -248,16 +248,17 @@ def log(project: str | Path, text: str) -> None:
 CHAT_MARK = "<!-- this chat -->"  # the gateway sends what follows as its own message (gateway.shared_first)
 
 
-def build_context(project: str | Path, startup: str = "") -> str:
+def build_context(project: str | Path, startup: str = "", about: bool = True) -> str:
     """Frozen per session. What every chat shares comes first (the profile), then the mark, then this chat's own:
-    date and folder (startup), project card, state. The order lets a new chat reuse the last one's prompt cache."""
+    date and folder (startup), project card, state. The order lets a new chat reuse the last one's prompt cache.
+    about=False leaves the profile out, for chats that aren't the user's."""
     d = hdir(project)
     parts = ["# Harness memory (frozen for this session; changes apply next session)\n",
              "To record a fact for later sessions, call the `remember` tool with a state "
              "section (profile for facts about the user) and one line, and tell the user only what its answer says: "
              "some facts wait for their yes. Never edit .luma/ files directly.\n",
              "When you need the user's input, stop and ask one short question in your reply.\n"]
-    if PROFILE.exists():
+    if about and PROFILE.exists():
         parts.append("## User profile\n" + PROFILE.read_text().strip() + "\n")
     parts.append(CHAT_MARK + "\n" + startup)
     parts.append("## Project card\n" + (d / "project.md").read_text().strip() + "\n")

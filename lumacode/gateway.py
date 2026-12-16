@@ -145,7 +145,7 @@ class Seat:
         self.gw, self.s, self.m = gw, s, m
         self.held, self.cuts, self.cut = False, 0, asyncio.Event()
         from . import pursue
-        self.prio = 1 if pursue.live(s) else 0
+        self.prio = 1 if pursue.live(s) or s.meta.get("self") else 0
 
     async def take(self) -> None:
         if self.prio:
@@ -506,12 +506,12 @@ class Gateway:
         return next((models.name(models.find(i)) for i, n in models.IN_USE.items() if n and i != m["id"]), None)
 
     async def let_others(self, s) -> None:
-        """Hold a goal or loop back while you're using another chat on this Mac's model."""
+        """Hold a goal, a loop or LumaCode's work on itself back while you're using another chat on this Mac's model."""
         from . import pursue
 
         def at_work(x) -> bool:
             last = max(getattr(x, "model_used", None) or -1e9, getattr(x, "turn_t0", None) or -1e9)
-            return (x is not s and getattr(x, "busy", False) and not pursue.live(x)
+            return (x is not s and getattr(x, "busy", False) and not pursue.live(x) and not x.meta.get("self")
                     and time.monotonic() - last < YIELD_FOR and not self._model(x).get("cloud"))
         while getattr(s, "busy", True) and any(at_work(x) for x in list(self.d.sessions.values())):
             await asyncio.sleep(0.25)

@@ -254,9 +254,16 @@ def main() -> None:
     lsp.add_parser("ls", help="list the chats with a loop or goal")
     for c, h in (("status", "show where a loop stands and its checklist"), ("stop", "stop a loop now"), ("resume", "carry on a loop that ended")):
         lsp.add_parser(c, help=h).add_argument("id", help="chat id (see luma loop ls)")
+    sp.add_parser("self", help="LumaCode's work on itself at night").add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
     args = ap.parse_args()
 
-    if args.cmd == "daemon":
+    if args.cmd == "self":
+        d = call("GET", "/self") if args.action == "status" else call("POST", "/self", {"on": args.action == "on"})
+        print(d["line"])
+        print(f"{len(d['questions'])} questions for you, {sum(c['state'] == 'live' for c in d['changes'])} changes live, {len(d['ideas'])} ideas")
+        for n in d["nights"][:5]:
+            print(f"{time.strftime('%d %b', time.localtime(n['started']))}: {n['line']}")
+    elif args.cmd == "daemon":
         daemon(args.action)
     elif args.cmd == "new":
         r = call("POST", "/sessions", {"dir": os.path.abspath(args.dir), "title": args.title})

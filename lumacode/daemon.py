@@ -35,6 +35,7 @@ from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, LOG_FILE, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
 from . import drafts, mcp_http, outside, pursue, search, undo, webproxy
+from .improve import api as self_api, work as self_work
 CONTEXT_WINDOW = 131072  # the model's real limit
 VISION_MODELS = {"qwen4-35b-a3b"}  # Splash /v1/models: vision true, input text+image+pdf
 # A ceiling, not the trigger: Qwen Code keeps 33K free for its summary, so it compacts at about 98K. Tests lower it.
@@ -117,6 +118,7 @@ def memory_short() -> bool:
 
 # ---- sessions ---------------------------------------------------------------
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+UI_FILES = ("index.html", "app.css", "app.js", "drafts.js", "self.js")
 VENDOR_NM = Path(__file__).resolve().parent.parent / "vendor" / "node_modules"
 VENDOR_FILES = {"marked.min.js": "marked/lib/marked.umd.js", "purify.min.js": "dompurify/dist/purify.min.js",
                 "highlight.min.js": "@highlightjs/cdn-assets/highlight.min.js",
@@ -263,7 +265,7 @@ class Session:
     def _tell_done(self) -> None:
         """Let the window and the Mac app know how a task ended; they decide whether it's worth a notification."""
         run, pulse = self.meta.get("run"), getattr(self.d, "pulse", None)
-        if not pulse or (self.last_stop == "cancelled" and not self.meta.get("error")) or not self.queue.empty():
+        if not pulse or self.meta.get("self") or (self.last_stop == "cancelled" and not self.meta.get("error")) or not self.queue.empty():
             return
         if self.meta.get("error"):
             how, line = "failed", self.meta["error"]
@@ -386,7 +388,8 @@ class Session:
         (qh / "settings.json").write_text(json.dumps(s, indent=1))
         # frozen per session: profile, then project card, then task state
         (qh / CONTEXT_FILE).write_text(memory.build_context(
-            self.meta["dir"], mcp_http.startup_line(self.meta["dir"], chat=bool(self.meta.get("chat")))))
+            self.meta["dir"], mcp_http.startup_line(self.meta["dir"], chat=bool(self.meta.get("chat"))),
+            **({"about": False} if self.meta.get("self") else {})))
         return qh
 
     def _argv(self) -> list[str]:
@@ -585,6 +588,8 @@ class Session:
 
     async def _before(self) -> int | None:
         self.shared = self._others()
+        if self.meta.get("self"):  # its copy is a git clone, which keeps the earlier versions
+            return None
         try:
             async with self.files_lock:
                 return await asyncio.to_thread(undo.begin, self)
@@ -706,7 +711,7 @@ class Session:
             # a fresh process hasn't read the guides this chat already uses
             guide, picked = crafts.preamble(text, [] if self._fresh() else had,
                                             attachments=attachments, project=self.meta["dir"],
-                                            again=had if self._fresh() else (), chat=bool(self.meta.get("chat")))
+                                            again=had if self._fresh() else (), chat=bool(self.meta.get("chat"))) if not self.meta.get("self") else ("", [])
         except OSError:
             guide, picked = "", []
         self.meta["crafts"] = had + [c for c in picked if c not in had]
@@ -1255,7 +1260,9 @@ class Daemon:
         job = None
         tool, passkey = mcp_http.browser_tool((tc.get("_meta") or {}).get("toolName") or tc.get("title") or ""), None
         try:
-            if tool:
+            if tool and s.meta.get("self"):
+                d = Decision("deny", "LumaCode's work on itself never uses your browser. Use web_search and fetch_page", tool)
+            elif tool:
                 verdict, what, passkey = await self.browser.check(s, tool, tc.get("rawInput") or {})
                 d = (Decision("park", "sending, paying and publishing always wait for you", what) if verdict == "stop"
                      else Decision("allow", "browsing", what))
@@ -1309,6 +1316,8 @@ class Daemon:
                 s.refused = getattr(s, "refused", 0) + 1
                 await s.emit("sent_back", {"action": d.action, "reason": reviewed["reason"],
                                            "seconds": reviewed["seconds"]})
+        if final == "park" and s.meta.get("self"):
+            final, d.reason = "deny", f"{d.reason}. Nobody is here at night to approve it. Find a way that stays inside this folder"
         if final == "park":
             aid = uuid.uuid4().hex[:8]
             shot = {"shot": await self.browser.picture(s)} if tool else {}
@@ -1398,7 +1407,7 @@ class Daemon:
                     "error": m.get("error") or ("agent process exited" if s.acp and not s.acp.alive else None),
                     "goal": m.get("goal", ""),
                     "turns": m.get("turns", 0), "restarts": m.get("restarts", 0),
-                    "acp_sessions": len(m.get("acp_sessions", [])), "chat": bool(m.get("chat")),
+                    "acp_sessions": len(m.get("acp_sessions", [])), "chat": bool(m.get("chat")), "self": bool(m.get("self")),
                     "model": m.get("model", ""), "effort": m.get("reasoning_effort", ""),
                     "run": pursue.public(m.get("run")),
                     "queued": [t for t in ((i[0] if isinstance(i, tuple) else i) for i in getattr(s.queue, "_queue", ())) if t]
@@ -1433,7 +1442,13 @@ class Daemon:
 
         def parts() -> dict:
             name = lambda a: self.sessions[a["session"]].label() if a.get("session") in self.sessions else ""
-            return {"approvals": [{**a, "title": name(a)} for a in self.pending()], "loops": loops_now()}
+            return {"approvals": [{**a, "title": name(a)} for a in self.pending()], "loops": loops_now(), **self_part()}
+
+        def self_part() -> dict:
+            if not (me := getattr(self, "self_work", None)):
+                return {}
+            files = [UI_DIR / n for n in UI_FILES]
+            return {"self": {**me.state(), "questions": len(me.book.d["questions"]), "ui": str(max(f.stat().st_mtime_ns for f in files))}}
 
         self.pulse = Pulse(lambda: {s.id: summary(s) for s in self.sessions.values()}, parts, status_now)
 
@@ -1817,7 +1832,7 @@ class Daemon:
         @r.get("/ui/{name}")
         async def ui_static(req):
             name = req.match_info["name"]
-            if name not in ("index.html", "app.css", "app.js", "drafts.js"):
+            if name not in UI_FILES:
                 raise web.HTTPNotFound(text="not found")
             return ui_file(UI_DIR / name)
 
@@ -1957,6 +1972,7 @@ class Daemon:
 
         app = web.Application(middlewares=[guard])
         settings_api.add_routes(r, self)
+        self_api.add_routes(r, self)
         app.add_routes(r)
         app.on_shutdown.append(self._on_shutdown)
         return app
@@ -1985,9 +2001,12 @@ class Daemon:
                     log.exception("goal or loop resume failed")
 
             self._tidying = asyncio.create_task(self._tidy())
+            self.self_work = self_work.Improver(self)
+            self._improving = asyncio.create_task(self.self_work.run())
 
         async def gw_stop(_):
             self._tidying.cancel()
+            self.self_work.awake.keep(False)
             await self.gw.stop()
             if getattr(self, "webproxy", None):
                 self.webproxy.close()
@@ -2108,6 +2127,9 @@ class Daemon:
     async def _on_shutdown(self, app) -> None:
         if self.pulse:
             self.pulse.close()
+        if getattr(self, "_improving", None):
+            self._improving.cancel()
+            await self.self_work.close()
         try:
             await asyncio.wait_for(self.browser.close(), 10)
         except Exception:

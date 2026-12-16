@@ -1,0 +1,107 @@
+# What LumaCode improves in itself at night (docs/PLAN-self-improvement.md).
+# weight: its share of the night. proof: how a change here may be shown to be better. tasks: the quality tasks from
+# eval/battery that measure it. files: where its code lives. study: what to read about on the web, one question a time.
+
+[ux]
+name = "A better harness to use"
+goal = "Using LumaCode feels as good as the best harnesses, within what a slow, medium-intelligence local model can do."
+weight = 3
+proof = ["test", "look"]
+tasks = []
+files = ["ui/app.js", "ui/app.css", "ui/drafts.js", "ui/index.html", "lumacode/daemon.py", "lumacode/pursue.py", "lumacode/cli.py"]
+study = [
+  "What changed in the last three months in Claude Code, Codex, Cursor, OpenCode, Zed or Goose that people praise for everyday use? Read their own changelogs and release notes.",
+  "How do good interfaces keep people oriented during slow work that takes minutes: progress, interruption, coming back later?",
+  "What do people complain about most when they run coding or writing agents on local models, and which harness features helped?",
+  "How do the best agent apps show what changed, ask for permission, and recover from a wrong turn?",
+]
+hint = """A reply takes 3 to 8 seconds to start and a task 1 to 5 minutes, at about 7 model calls a turn. So: let code do what code can, \
+never make the person wait on an extra model call, show what's happening at once, and make it easy to leave and come back."""
+
+[design]
+name = "Design taste"
+goal = "Pages, decks and apps LumaCode makes look designed by someone with taste, not like a template."
+weight = 2
+proof = ["work"]
+tasks = ["web-app", "study-page", "deck-proposal"]
+files = ["lumacode/builtin_skills/*/SKILL.md", "lumacode/office/theme.py", "lumacode/office/deck.py", "lumacode/office/canvas.py", "lumacode/appcheck.py"]
+study = [
+  "What do respected designers say separates considered web design from generic AI-made pages? Find concrete, checkable rules on type, spacing, colour and hierarchy.",
+  "How has product interface design moved in the last two years? Read design teams' own write-ups (Linear, Apple, Stripe, Figma, Airbnb).",
+  "Which rules make slides clear and handsome: type sizes, margins, charts, one idea a slide? Read sources such as Duarte, Tufte or consulting style guides.",
+  "How do type scales, spacing scales and colour systems work in well-known design systems, with the actual numbers?",
+]
+hint = "A short rule with a number in it helps this model; a paragraph about elegance doesn't. Replace a weak rule rather than adding one more."
+
+[output]
+name = "Better documents and writing"
+goal = "Decks, documents, emails and other writing are ready to send as they are."
+weight = 2
+proof = ["work", "test"]
+tasks = ["email-reply", "doc-memo", "deck-proposal", "research-brief"]
+files = ["lumacode/builtin_skills/*/SKILL.md", "lumacode/office/doc.py", "lumacode/office/deck.py", "lumacode/drafts.py", "prompts/task.md"]
+study = [
+  "What makes a decision memo, a status update or a proposal easy to act on? Find writing guides with concrete rules and examples.",
+  "Which signs make readers feel a text was written by AI, and how do editors remove them?",
+  "How do people get small language models to follow a format, check their facts and stop inventing details?",
+]
+hint = "Guides are read by the model on every task of that kind, so each line must earn its place. Prefer a check in code to one more instruction."
+
+[speed]
+name = "Faster answers"
+goal = "The same work in less time: a faster first word, fewer model calls, fewer wasted tokens."
+weight = 1
+proof = ["speed"]
+tasks = ["email-reply", "doc-memo"]
+files = ["lumacode/gateway.py", "lumacode/daemon.py", "lumacode/mcp_http.py", "lumacode/drafts.py"]
+study = [
+  "What's new in Splash, MLX and llama.cpp for faster local inference on Apple Silicon, and what must the client do to use it? Read release notes.",
+  "How do agent harnesses cut the number of model calls and the tokens a task takes, without losing quality?",
+]
+hint = "Thinking is over half of what the model writes. The owner has ruled out changing the thinking effort automatically. A call that isn't made is the fastest."
+
+[cache]
+name = "Better use of the cache"
+goal = "The model never reads the same text twice."
+weight = 1
+proof = ["tokens"]
+tasks = ["doc-memo", "web-app"]
+files = ["lumacode/gateway.py", "lumacode/memory.py", "lumacode/mcp_http.py", "lumacode/daemon.py"]
+study = [
+  "How does prefix caching work in Splash, MLX and llama.cpp servers: what throws a cached prompt away, and how do clients avoid it?",
+  "How do agent harnesses keep prompts stable, so that the cache survives tool results, reminders and compaction?",
+]
+hint = "Text that changes goes at the very end of the prompt. Anything that rewrites earlier text throws away everything after it."
+
+[models]
+name = "The right settings for each model"
+goal = "Every local model runs at the settings where it does its best work fastest."
+weight = 1
+proof = ["setting"]
+tasks = ["email-reply", "doc-memo", "web-app"]
+files = []
+study = [
+  "What settings do the makers of Qwen4-35B-A3B recommend for tool use, writing and code: temperature, top_p, top_k, min_p, penalties? Read the model card and the makers' own notes.",
+  "What sampling settings do people measure as best for Inkling 2 Mini in agent work, and for small mixture-of-experts models in general?",
+]
+hint = "Only sampling can be tried by itself; the thinking effort is the owner's choice. Temperature 0.7 with top_p 0.90 was already tried on Qwen4: slower and more tokens."
+
+[code]
+name = "Cleaner code"
+goal = "Code a newcomer can read: small functions with clear names, no repetition, docs that match."
+weight = 1
+proof = ["tidy"]
+tasks = []
+files = ["lumacode/**/*.py", "ui/*.js", "docs/*.md", "README.md"]
+study = []
+hint = "Behaviour stays exactly the same. Move and simplify one thing; don't restyle what's around it. The house style is compact: long lines are fine, comments only give reasons."
+
+[fixes]
+name = "What went wrong in real use"
+goal = "Nothing that failed for the owner fails the same way again."
+weight = 2
+proof = ["test"]
+tasks = []
+files = ["lumacode/**/*.py", "ui/*.js"]
+study = []
+hint = "Reproduce it in a test first. If you can't, say so and skip it."

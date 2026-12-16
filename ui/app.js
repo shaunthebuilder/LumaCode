@@ -88,7 +88,7 @@ const state = {
   running: false,
   view: null,           // per-session render state
   home: "",
-  panel: null,          // "inbox" | "settings" | null
+  panel: null,          // "inbox" | "settings" | "self" | null
   retry: 0,             // reconnect attempts
 };
 
@@ -154,7 +154,7 @@ function deleteSession(s) {
   else renderSidebar();
   toast(`Deleted “${short(displayTitle(s), 40)}”${s.chat ? " and every file it made" : ""}`, "", { label: "Undo", run: () => undoDelete([s.id]) }, 6000);
 }
-const projectSessions = (p) => state.sessions.filter((s) => !s.chat && s.dir === p.dir);
+const projectSessions = (p) => state.sessions.filter((s) => !s.chat && !s.self && s.dir === p.dir);
 function deleteProject(p, name) {
   const all = projectSessions(p), ids = all.map((s) => s.id);
   if (all.some((s) => s.status === "busy" || sessionStatus(s) === "approval" || runLive(s.run))) { toast(`Stop the task running in ${name} first`, "error"); return; }
@@ -199,21 +199,21 @@ function renderSidebar() {
 }
 
 function drawSidebar(list) {
-  list.replaceChildren();
+  list.replaceChildren(...selfSide());
   const projects = new Map();
   const touch = (dir, t) => {
     if (!projects.has(dir)) projects.set(dir, { dir, last: "", sessions: [] });
     const p = projects.get(dir); if ((t || "") > p.last) p.last = t || "";
     return p;
   };
-  for (const s of state.sessions) { if (!s.chat && !isOldStep(s)) touch(s.dir, s.created).sessions.push(s); }
+  for (const s of state.sessions) { if (!s.self && !s.chat && !isOldStep(s)) touch(s.dir, s.created).sessions.push(s); }
   const all = [...projects.values()].sort((a, b) => b.last.localeCompare(a.last));
   const names = projectNames(all.map((p) => p.dir));
   const monthAgo = new Date(Date.now() - 30 * 86400e3).toISOString();
   const isTest = (p) => isTestDir(p.dir, p.sessions);
   const recent = all.filter((p) => !isTest(p) && (p.last >= monthAgo || p.sessions.some((s) => sessionStatus(s) === "running")));
   const older = all.filter((p) => !isTest(p) && !recent.includes(p));
-  const chats = { dir: "chats", chat: true, sessions: state.sessions.filter((s) => s.chat && !isTestDir("", [s])) };
+  const chats = { dir: "chats", chat: true, sessions: state.sessions.filter((s) => s.chat && !s.self && !isTestDir("", [s])) };
   const group = (p) => {
     const name = p.chat ? "Chats" : names.get(p.dir);
     const g = el("section", "project");
@@ -434,7 +434,7 @@ function pickNative() {
 function folderMenu(open) {
   const m = $("h-dir-menu"), b = $("h-dir-btn");
   if (!open) { m.hidden = true; b.setAttribute("aria-expanded", "false"); return; }
-  const dirs = [...new Set(state.sessions.filter((s) => !s.chat).sort(byNewest).map((s) => s.dir))].filter((d) => !isTestDir(d)).slice(0, 5);
+  const dirs = [...new Set(state.sessions.filter((s) => !s.chat && !s.self).sort(byNewest).map((s) => s.dir))].filter((d) => !isTestDir(d)).slice(0, 5);
   const names = projectNames(dirs);
   const item = (icon, label, sub, fn, cls = "") => {
     const x = el("button", "pop-item " + cls); x.type = "button"; x.setAttribute("role", "menuitem"); x.tabIndex = -1;
@@ -790,19 +790,20 @@ function palActions() {
     { label: "Start a loop", hint: "Work for a set time", run: () => { goHome(); setLoop("h", true); $("h-input").focus(); } },
     { label: "Open approvals", hint: state.pending.size ? `${state.pending.size} waiting` : "", run: () => showPanel("inbox") },
     { label: "Open settings", hint: "", run: () => showPanel("settings") },
+    ...(si.pulse ? [{ label: "Open Self-Improvement", hint: "", run: () => showPanel("self") }] : []),
     { label: "Show or hide the preview", hint: "", run: () => setPreviewOpen($("preview").hidden) },
     { label: isDark() ? "Switch to the light theme" : "Switch to the dark theme", hint: "", run: () => setTheme(isDark() ? "light" : "dark") },
   ];
 }
 function renderPalette() {
   const q = $("pal-input").value.trim().toLowerCase();
-  const all = [...palActions(), ...state.sessions.filter((s) => !(s.chat ? isTestDir("", [s]) : isTestDir(s.dir))).sort(byNewest).map((s) => ({
+  const all = [...palActions(), ...state.sessions.filter((s) => !s.self && !(s.chat ? isTestDir("", [s]) : isTestDir(s.dir))).sort(byNewest).map((s) => ({
     label: displayTitle(s), hint: (s.chat ? "Chat" : basename(s.dir)) + " · " + rel(s.created), session: true, run: () => openSession(s.id) }))];
   // A title with the very words in it comes first, then what was said inside chats, then titles that only nearly match.
   const words = q.split(/\s+/), plain = (it) => words.every((w) => it.label.toLowerCase().includes(w));
   const near = all.map((it) => [fuzzy(q, it.label + " " + it.hint), it]).filter(([sc]) => sc > 0).sort((a, b) => (q ? b[0] - a[0] : 0)).map(([, it]) => it);
   const named = q ? near.filter(plain) : near;
-  const inside = q !== pal.asked ? [] : pal.hits.map((h) => [h, state.sessions.find((s) => s.id === h.id)]).filter(([, s]) => s)
+  const inside = q !== pal.asked ? [] : pal.hits.map((h) => [h, state.sessions.find((s) => s.id === h.id)]).filter(([, s]) => s && !s.self)
     .map(([h, s]) => ({ label: displayTitle(s), hint: `${s.chat ? "Chat" : basename(s.dir)} · ${rel(s.created)}`, line: h, session: true,
       run: async () => { await openSession(s.id); openFind(h.find, true); } }));
   pal.items = [...named, ...inside, ...(q && !named.length && !inside.length ? near : [])].slice(0, 40);
@@ -1076,8 +1077,9 @@ function show(p) {
     const cur = sessions.find((s) => s.id === state.current.id);
     if (cur) { state.current = { ...cur, preview_base: state.current.preview_base }; renderHeader(); }
   }
+  selfPulse(p);
   // Once a minute it's redrawn anyway, for "3m" and the time a loop has left.
-  if (rows || p.approvals || performance.now() - pulse.drawn > 60000) {
+  if (rows || p.approvals || p.self || performance.now() - pulse.drawn > 60000) {
     renderSidebar();
     if (!state.current && !state.panel) renderHome();
   }
@@ -2244,6 +2246,7 @@ function showPanel(name) {
   syncHome();
   if (name === "inbox") renderInbox();
   if (name === "settings") renderSettings();
+  selfPanel(name);
   renderRun();
   renderSidebar();
 }
