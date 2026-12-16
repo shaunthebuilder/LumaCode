@@ -1424,7 +1424,11 @@ class Daemon:
                     if getattr(s, "queue", None) else []}
 
         def apply_config(s: Session, b: dict) -> str | None:
-            """Set a session's model and reasoning effort; returns an error message or None."""
+            """Set a session's title, model and reasoning effort; returns an error message or None."""
+            if "title" in b:
+                t = " ".join(str(b["title"] or "").split())[:120]
+                if t: s.meta["title"] = t
+                else: s.meta.pop("title", None)  # empty title falls back to the goal-based display
             if "effort" in b:
                 e = b["effort"]
                 if e not in (None, "", *EFFORTS):

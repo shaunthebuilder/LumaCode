@@ -40,6 +40,29 @@ def test_config_and_delete(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
+def test_rename_a_chat(tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "SESSIONS", tmp_path / "sessions")
+
+    async def go():
+        d = dm.Daemon(token=TOKEN)
+        c = TestClient(TestServer(d.app()))
+        await c.start_server()
+        try:
+            r = await c.post("/sessions", json={"title": "old"}, headers=H)
+            s = await r.json()
+            assert r.status == 201 and s["title"] == "old"
+            r = await c.post(f"/sessions/{s['id']}/config", json={"title": "  a new\nname  "}, headers=H)
+            got = await r.json()
+            assert r.status == 200 and got["title"] == "a new name" and d.sessions[s["id"]].meta["title"] == "a new name"
+            r = await c.post(f"/sessions/{s['id']}/config", json={"title": "x" * 150}, headers=H)
+            assert len((await r.json())["title"]) == 120
+            r = await c.post(f"/sessions/{s['id']}/config", json={"title": "   "}, headers=H)
+            assert (await r.json())["title"] == "" and "title" not in d.sessions[s["id"]].meta
+        finally:
+            await c.close()
+    asyncio.run(go())
+
+
 def test_a_chat_without_a_folder_takes_its_own_along(tmp_path, monkeypatch):
     monkeypatch.setattr(dm, "SESSIONS", tmp_path / "sessions")
 

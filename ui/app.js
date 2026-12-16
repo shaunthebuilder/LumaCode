@@ -124,6 +124,7 @@ function sessionRow(s) {
   } else b.append(el("span", "when", rel(touched(s))));
   if (st === "ended") b.classList.add("ended");
   b.addEventListener("click", () => { openSession(s.id); $("sidebar").classList.remove("open"); });
+  b.addEventListener("dblclick", () => renameSession(s, b.querySelector(".t")));
   // The delete button sits in the row's left indent, so showing it never shifts the title.
   const wrap = el("div", "session-item"); wrap.dataset.sid = s.id;
   const del = el("button", "row-del"); del.type = "button";
@@ -132,6 +133,32 @@ function sessionRow(s) {
   del.addEventListener("click", (e) => { e.stopPropagation(); deleteSession(s); });
   wrap.append(b, del);
   return wrap;
+}
+
+// Double-click a title to rename it. The daemon collapses spaces and keeps at most 120 characters.
+function renameSession(s, span) {
+  if (!span || span.querySelector("input")) return;
+  const text = span.textContent;
+  const input = el("input", "rename-in");
+  input.value = s.title || "";
+  input.placeholder = text;
+  input.maxLength = 120;
+  input.setAttribute("aria-label", `Rename ${text || "chat"}`);
+  span.replaceChildren(input);
+  let done = false;
+  const finish = (save) => { if (done) return; done = true; save ? saveTitle(s, input.value) : (renderSidebar(), renderHeader()); };
+  input.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); });
+  input.addEventListener("blur", () => finish(true));
+  input.focus(); input.select();
+}
+async function saveTitle(s, text) {
+  try {
+    const u = await api("POST", `/sessions/${encodeURIComponent(s.id)}/config`, { title: String(text || "").trim().slice(0, 120) });
+    const i = state.sessions.findIndex((x) => x.id === s.id);
+    if (i >= 0) state.sessions[i] = u;
+    if (state.current?.id === s.id) state.current = u;
+  } catch (e) { toast(`Could not rename: ${e.message || e}`, "error"); }
+  renderSidebar(); renderHeader();
 }
 
 // Deleting waits a few seconds so Undo can cancel it; the daemon then erases the chat's own files for good.
@@ -1106,6 +1133,8 @@ function setModelDot(m) {
 function renderHeader() {
   const s = state.current;
   $("s-title").textContent = s ? displayTitle(s) : "";
+  $("s-title").title = s ? "Double-click to rename" : "";
+  $("s-title").ondblclick = () => s && renameSession(s, $("s-title"));
   $("s-dir").textContent = !s ? "" : s.chat ? "No folder" : tildify(s.dir);
   $("end-btn").hidden = !s || s.status === "ended";
   $("s-dir").title = s && !s.chat ? s.dir : "";
