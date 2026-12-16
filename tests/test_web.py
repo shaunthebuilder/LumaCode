@@ -75,10 +75,38 @@ def test_search_skips_engines_with_relative_links(monkeypatch):
                 return [{"title": "R", "href": "/go/v1/abc", "body": ""}]
             return [{"title": "A", "href": "https://a.test/" + backend, "body": "s"}]
     import ddgs
+    from ddgs import engines
+    monkeypatch.setitem(engines.ENGINES, "text", {b: object for b in web.ENGINES})  # pin: ddgs build may drop yandex
     monkeypatch.setattr(ddgs, "DDGS", Fake)
     r = web.search("q", 2)
     assert [x["url"] for x in r] == ["https://a.test/startpage", "https://a.test/mojeek"]
     assert calls[:4] == ["yahoo", "yandex", "startpage", "mojeek"]
+
+
+def test_ddgs_tries_only_supported_engines_and_skips_recent_failures(monkeypatch):
+    monkeypatch.setattr(web, "_found", lambda: None)
+    import ddgs
+    from ddgs import engines
+    monkeypatch.setitem(engines.ENGINES, "text", {"yahoo": object, "mojeek": object, "brave": object})
+    monkeypatch.setattr(web, "_FAILED", {})
+    calls = []
+
+    class Fake:
+        def __init__(self, timeout=None): pass
+        def text(self, q, max_results=6, backend=None):
+            calls.append(backend)
+            if backend == "yahoo":
+                raise RuntimeError("boom")
+            return [{"title": "M", "href": f"https://m.test/{i}", "body": "s"} for i in range(2)]
+
+    monkeypatch.setattr(ddgs, "DDGS", Fake)
+    assert web.search("q", 2)  # ddgs without yandex, bing and google; yahoo fails
+    assert calls == ["yahoo", "mojeek"]
+    web.search("q", 2)  # yahoo just failed, so it is left out for an hour
+    assert calls == ["yahoo", "mojeek", "mojeek"]
+    web._FAILED.clear()
+    web.search("q", 2)  # window over, so yahoo is tried again
+    assert calls == ["yahoo", "mojeek", "mojeek", "yahoo", "mojeek"]
 
 
 KEY = "made-up-search-key-1"

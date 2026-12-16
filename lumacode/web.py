@@ -115,20 +115,35 @@ def search(query: str, max_results: int = 6, recent: str | None = None, news: bo
 # Engines in the order tried. Some networks rewrite bing, brave and google result links into relative
 # /go/v1/ redirects, which are useless, so engines that return real URLs come first.
 ENGINES = ("yahoo", "yandex", "startpage", "mojeek", "duckduckgo", "brave", "bing", "google")
+_FAILED = {}  # engine -> expiry; an engine that just failed is left out for an hour
+_FAIL_WINDOW = 3600
+
+
+def _available() -> tuple:
+    """ENGINES narrowed to the ones the installed ddgs actually offers, so no engine is tried for nothing."""
+    try:
+        from ddgs.engines import ENGINES as TYPES
+        return tuple(e for e in ENGINES if e in TYPES["text"])
+    except Exception:
+        return ENGINES
 
 
 def _ddgs_rows(query: str, n: int, budget: float = 16.0, recent: str | None = None) -> list[dict]:
-    """Walk ENGINES until n absolute-URL results are in hand or the time budget runs out."""
+    """Walk the available engines until n absolute-URL results are in hand or the time budget runs out."""
     import time
     from ddgs import DDGS
-    rows, seen, end = [], set(), time.monotonic() + budget
-    for engine in ENGINES:
+    now = time.monotonic()
+    rows, seen, end = [], set(), now + budget
+    for engine in _available():
         left = end - time.monotonic()
         if left < 2 or len(rows) >= n:
             break
+        if _FAILED.get(engine, 0) > now:
+            continue
         try:
             got = DDGS(timeout=min(6, int(left))).text(query, max_results=n * 2, backend=engine, **({"timelimit": recent[0]} if recent else {})) or []
         except Exception:
+            _FAILED[engine] = now + _FAIL_WINDOW
             continue
         for x in got:
             url = x.get("href", "")
