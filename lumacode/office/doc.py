@@ -44,6 +44,8 @@ TONES = {"info": "info", "note": "neutral", "success": "positive", "warn": "gold
          "risk": "negative"}  # callout tone -> TINTS
 NUMERIC = re.compile(r"^[\s$€£₹%+\-.,:/0-9xX()kKmMbB]*\d[\s$€£₹%+\-.,:/0-9xX()kKmMbB]*$")
 PLACEHOLDER = re.compile(r"TODO|XXX|lorem|\[to confirm", re.I)
+MEMO_TAG = re.compile(r"\bmemo\b|\bproposal\b", re.I)
+DECISION = re.compile(r"\b(recommend|approv|propos|decis|adopt|fund|sign|hire|proceed|allocat|defer|declin|reject|authoriz|ask)", re.I)
 INLINE = re.compile(r"(\*\*[^*]+\*\*|\*[^*\s][^*]*\*)")
 CODE_FONT, CODE_ALT = "Menlo", "Consolas,Courier New"
 PAGE_MARK = "9999"  # stands in for every contents page number while the first pass is measured
@@ -843,6 +845,14 @@ def check(path, root=None) -> dict:
         m = PLACEHOLDER.search(p_.text)
         if m:
             issues.append(f"{where}: placeholder '{m.group(0)}' in '{p_.text[:50]}'")
+    tag = [p_.text for p_ in doc.paragraphs[:4] if p_.style.name in ("Title", "Subtitle")]
+    tag += [c.text for t in doc.tables[:1] for row in t.rows for c in row.cells]
+    tag += next((p_.text for p_ in doc.paragraphs if _level(p_) == 1), "")
+    if MEMO_TAG.search(" ".join(tag)):
+        first = next(((i, p_) for i, p_ in enumerate(doc.paragraphs, 1)
+                      if p_.text.strip() and _level(p_) is None), None)
+        if first and not DECISION.search(first[1].text):
+            issues.append(f"para {first[0]}: memo opens without the bottom line; put the recommendation or the ask in the first paragraph")
     for j, t in enumerate(doc.tables, 1):
         if len(t.rows) < 2 or len(t.columns) < 2:
             continue  # callouts are one-cell tables

@@ -250,6 +250,19 @@ def test_covers(tmp_path, cover):
     assert doc.check("s.docx", tmp_path)["issues"] == []
 
 
+def test_bluf_memo(tmp_path):
+    weak = [{"type": "heading", "level": 1, "text": "Background"},
+            text_block("Over the past quarter the team reviewed several options."),
+            text_block("The pilot cut cycle time.")]
+    d, _ = make(tmp_path, weak, title="Decision memo")
+    r = doc.check("s.docx", tmp_path)
+    assert any("bottom line" in i for i in r["issues"])
+    d, _ = make(tmp_path, [text_block("Recommend approving the pilot expansion now.")], title="Proposal")
+    assert doc.check("s.docx", tmp_path)["issues"] == []
+    d, _ = make(tmp_path, weak, title="Quarterly update")
+    assert doc.check("s.docx", tmp_path)["issues"] == []
+
+
 def test_cover_default(tmp_path):
     heads = [{"type": "heading", "text": f"H{i}"} for i in range(4)]
     assert len(make(tmp_path, heads)[0].tables) == 1
