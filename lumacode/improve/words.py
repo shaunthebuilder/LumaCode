@@ -60,8 +60,8 @@ Test: {test}
 Rules:
 - Change only what this needs. Match the code around it: compact, plain names, a comment only for a reason.
 - {test_rule}
-- Run a test file like this, from this folder: PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_NAME.py
-  The sandbox here can't open ports or Chrome, so tests that need them fail for you. Leave those: all tests are run for you afterwards.
+- Run only your own test, by its name: PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_FILE.py::test_NAME
+  Never run a whole file or folder of tests: many need ports or Chrome, which this sandbox blocks, and hang. All tests are run for you afterwards.
 - Don't touch policy.toml, policy.py, reviewer.py, outside.py, anything in lumacode/improve/ or eval/battery/, or the code that checks permissions.
 - No new dependencies. No names of real people, real folders or email addresses. No em dashes.
 - Don't commit, don't write notes or summary files, and leave no files behind that don't belong in the repository.

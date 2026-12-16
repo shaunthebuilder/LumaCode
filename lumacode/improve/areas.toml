@@ -71,7 +71,10 @@ study = [
   "How does prefix caching work in Splash, MLX and llama.cpp servers: what throws a cached prompt away, and how do clients avoid it?",
   "How do agent harnesses keep prompts stable, so that the cache survives tool results, reminders and compaction?",
 ]
-hint = "Text that changes goes at the very end of the prompt. Anything that rewrites earlier text throws away everything after it."
+hint = """Text that changes goes at the very end of the prompt. Anything that rewrites earlier text throws away everything after it. \
+Measured: the first call of each new chat reads 5,300 to 8,300 tokens afresh and takes 6 to 15 seconds, though most of it was in the last chat too; \
+a later call reads 50 to 500 (a tool's long answer up to 3,700). A whole task reads 8,500 to 15,000 afresh. The standing prompt is 1,600 of them, \
+so trimming words can't win 8%. Look at what differs between the first calls of two new chats, and where in the prompt it stands."""
 
 [models]
 name = "The right settings for each model"

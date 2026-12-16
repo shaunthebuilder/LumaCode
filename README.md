@@ -192,6 +192,7 @@ The project is the folder `~/LumaCode/lumacode-self-improvement`: `CHARTER.md` s
 ```
 bin/          luma and lumad launchers
 lumacode/     the Python package (daemon, CLI, gateways, policy, memory)
+lumacode/improve/  how LumaCode improves itself at night
 launchd/      login-item template
 memory/       profile.example.md, the template for your profile
 prompts/      system prompts
