@@ -904,8 +904,8 @@ def make_sidecar(p: Path, root: Path) -> dict:
             from .office import sheet_edit
             book = p
             if ext == ".xls":  # the old format is converted first; the new copy is also the one that can be edited
-                soffice = "/opt/homebrew/bin/soffice" if Path("/opt/homebrew/bin/soffice").exists() else "soffice"
-                r = subprocess.run([soffice, "--headless", "--convert-to", "xlsx", "--outdir", str(p.parent), str(p)],
+                from .office.xlsx_calc import soffice
+                r = subprocess.run([soffice() or "soffice", "--headless", "--convert-to", "xlsx", "--outdir", str(p.parent), str(p)],
                                    capture_output=True, timeout=CONVERT_TIMEOUT)
                 book = p.with_suffix(".xlsx")
                 if r.returncode or not book.exists():

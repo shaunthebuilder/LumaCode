@@ -19,7 +19,7 @@ from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.util import Emu, Inches, Pt
 
-from . import canvas, figures, keep, slides, spec_json, theme
+from . import canvas, figures, keep, slides, spec_json, theme, xlsx_calc
 
 MIN_PT = 12
 W, H = 13.333, 7.5
@@ -529,8 +529,7 @@ def render(path, root=None, timeout=90, prefix="slide", pngs=True) -> dict:
         raise ValueError(f"not found: {path}")
     outdir = render_dir(p, root)
     outdir.mkdir(parents=True, exist_ok=True)
-    soffice = shutil.which("soffice") or ("/opt/homebrew/bin/soffice" if Path("/opt/homebrew/bin/soffice").exists()
-                                          else None)
+    soffice = xlsx_calc.soffice()
     if not soffice:
         raise ValueError("LibreOffice (soffice) is not installed; cannot render")
     for old in outdir.glob("*.png"):

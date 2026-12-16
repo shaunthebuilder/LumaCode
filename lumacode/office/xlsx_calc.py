@@ -21,9 +21,14 @@ STORED = re.compile(rb"(<f(?:>|\s[^>]*>)(?:[^<]*</f>)?)<v>[^<]*</v>")  # a formu
 _PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True)
 
 
+APP = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+
+
 def soffice() -> str | None:
+    """LibreOffice itself rather than Homebrew's wrapper script: when a conversion takes too long, only what was started
+    is ended, and behind a wrapper LibreOffice stays open, with an icon in the Dock."""
     brew = "/opt/homebrew/bin/soffice"
-    return shutil.which("soffice") or (brew if Path(brew).exists() else None)
+    return APP if Path(APP).exists() else shutil.which("soffice") or (brew if Path(brew).exists() else None)
 
 
 def xml(data: bytes):
