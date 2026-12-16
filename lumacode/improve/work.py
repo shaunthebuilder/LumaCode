@@ -122,11 +122,12 @@ class Improver:
 
     async def night(self) -> None:
         t = self.book.d["tonight"] = self.book.d.get("tonight") or {"started": time.time(), "tried": 0, "landed": 0, "asked": 0, "dropped": 0, "lines": []}
-        trouble = 0
+        trouble, self.book.d["reading"] = 0, None
         while self.left() > 0:
             t0, area = time.monotonic(), None
             try:
                 await self.prepare()
+                await self.close_chats()
                 a = self.book.d["attempt"]
                 if not a:
                     if await self.approved():
@@ -145,16 +146,19 @@ class Improver:
                 trouble = 0
             except asyncio.CancelledError:
                 raise
+            except Again as e:  # from reading the web; an attempt settles its own
+                self.told(f"Read about {areas()[area]['name'].lower()}, without a usable answer. {e}")
             except Exception as e:  # a fault in LumaCode's own machinery, not in the idea
                 trouble += 1
                 log.exception("self-improvement: an attempt failed")
-                t["lines"].append(f"Trouble: {clip(e, 200)}")
-                if a := self.book.d["attempt"]:
+                up = await models.answers(models.find(None))  # if not, the idea isn't to blame, and it's kept as it is
+                t["lines"].append(f"Trouble: {clip(e, 200)}" if up else "The model server didn't answer.")
+                if up and (a := self.book.d["attempt"]):
                     self.finish(a, "open", f"It stopped with an error: {clip(e, 160)}")
                 if trouble >= 3:
                     t["lines"].append("It stopped for the night after three errors in a row.")
                     break
-                await asyncio.sleep(20)
+                await asyncio.sleep(20 if up else 180)
             finally:
                 if area:
                     m = (time.monotonic() - t0) / 60
@@ -163,7 +167,15 @@ class Improver:
                     self.book.took(area, m)
         t["finished"] = True
         self.book.save()
+        await self.close_chats()
         self.d.schedule_standby(5)
+
+    async def close_chats(self) -> None:
+        """End the helper processes (250 MB each) of its chats that are done."""
+        a = self.book.d["attempt"] or {}
+        for s in list(self.d.sessions.values()):
+            if s.meta.get("self") and s.id != a.get("chat") and not s.busy and getattr(s, "acp", None):
+                await s.end_acp("finished")
 
     def end_night(self) -> None:
         """Write the report. It's the first thing the owner sees in the morning."""
@@ -307,6 +319,7 @@ class Improver:
                 git(b.work, "rebase", "-q", head)
                 git(b.work, "reset", "-q", head)  # uncommitted again, so the model can see its own changes
                 a.update(base=head, stage="check" if a["stage"] in ("prove", "keep") else a["stage"])
+                shutil.rmtree(b.dir / "trials" / f"try-{a['idea']}", ignore_errors=True)  # made on the older version
             except RuntimeError:
                 subprocess.run(["git", "-C", str(b.work), "rebase", "--abort"], capture_output=True)
                 b.d["attempt"] = a = None
@@ -320,6 +333,7 @@ class Improver:
 
     def begin(self, idea: dict) -> dict:
         git(self.book.work, "checkout", "-q", "-f", "-B", f"self/{idea['id']}", "origin/main")
+        shutil.rmtree(self.book.dir / "trials" / f"try-{idea['id']}", ignore_errors=True)  # an earlier try's results
         a = {"idea": idea["id"], "title": idea["title"], "area": idea["area"], "stage": "check" if idea.get("setting") else "look", "base": self.head,
              "since": time.time(), "minutes": 0.0, "round": 0, "chat": None, "plan": {"proof": "setting"} if idea.get("setting") else None}
         self.book.d["attempt"] = a

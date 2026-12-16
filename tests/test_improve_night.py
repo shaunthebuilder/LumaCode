@@ -274,6 +274,26 @@ def test_an_attempt_survives_the_owners_own_commit(me):
     asyncio.run(go())
 
 
+def test_an_outage_of_the_model_costs_no_idea(me, monkeypatch):
+    up = [False, False, True, True, True]
+
+    async def answers(m):
+        return up.pop(0)
+
+    async def fails(d):
+        raise RuntimeError("no answer")
+
+    async def soon(s):
+        pass
+    monkeypatch.setattr(models, "answers", answers)
+    monkeypatch.setattr(work.asyncio, "sleep", soon)
+    monkeypatch.setattr(me, "attempt", lambda a: fails(None))
+    asyncio.run(me.night())
+    t = me.book.d["tonight"]
+    assert t["finished"] and t["lines"][:2] == ["The model server didn't answer."] * 2 and "three errors" in t["lines"][-1]
+    assert me.idea["tries"] == 1 and me.idea["status"] == "open"  # only the failure while the model was up counts
+
+
 def test_the_report_of_a_night(me):
     me.d.scripts = [[plan(already_there="scripts/count.py, count()")]]
     one(me)
