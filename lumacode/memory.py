@@ -46,6 +46,20 @@ def ensure_project(project: str | Path, title: str = "") -> None:
                       "".join(f"## {s}\n" for s in STATE_SECTIONS))
     for name in ("log.md", "proposals.md"):
         (d / name).touch()
+    _exclude_from_git(project)
+
+
+def _exclude_from_git(project: str | Path) -> None:
+    # Hide .luma from git status via .git/info/exclude; .gitignore is the owner's.
+    try:
+        ex = Path(project) / ".git" / "info" / "exclude"
+        if not ex.parent.parent.is_dir():
+            return
+        lines = ex.read_text().splitlines() if ex.exists() else []
+        if ".luma/" not in lines:
+            ex.write_text("\n".join(lines + [".luma/"]) + "\n")
+    except OSError:
+        pass
 
 
 # ---- validation and proposals ----------------------------------------------
