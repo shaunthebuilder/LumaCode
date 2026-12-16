@@ -107,6 +107,7 @@ class Gate:
         self.cut: asyncio.Event | None = None  # set it to ask the background call that's running to step aside
 
     async def acquire(self, prio: int = 0) -> None:
+        """Wait for a free slot; a prio-0 waiter also cuts the background call that's running, if one is waiting."""
         if self.busy < self.slots and not self.q:
             self.busy += 1
             return
@@ -125,6 +126,7 @@ class Gate:
             raise
 
     def release(self) -> None:
+        """Hand this slot to the next waiter, or one fewer call is running when nobody waits."""
         while self.q:
             _, _, fut = heapq.heappop(self.q)
             if not fut.done():
@@ -148,6 +150,7 @@ class Seat:
         self.prio = 1 if pursue.live(s) or s.meta.get("self") else 0
 
     async def take(self) -> None:
+        """Hold a slot with this session's model loaded; a background seat first waits for chats in use."""
         if self.prio:
             await self.gw.let_others(self.s)
         await self.gw._take_slot(self.s, self.m, self.prio)
@@ -158,6 +161,7 @@ class Seat:
             self.cut.set()  # it was already waiting while the model loaded
 
     def give(self) -> None:
+        """Give the held slot back at once; the call may run again from the same prompt."""
         if self.held:
             self.held = False
             if self.gw.gate.cut is self.cut:
@@ -165,6 +169,7 @@ class Seat:
             self.gw.gate.release()
 
     async def again(self) -> None:
+        """Re-take the slot after a cut, counting it so repeated cuts stop after MAX_CUTS."""
         self.cuts += 1
         self.give()
         await self.take()
@@ -332,6 +337,7 @@ class CallStats:
         self.usage: dict = {}
 
     def feed(self, obj: dict) -> None:
+        """Note one streamed chunk: the latest usage, and the time of the first byte that wasn't thinking."""
         if obj.get("usage"):
             self.usage = obj["usage"]
         for ch in obj.get("choices") or []:
@@ -340,6 +346,7 @@ class CallStats:
                 self.t_first = time.monotonic()
 
     def result(self, focus_tokens: int = 0, retries: int = 0) -> dict:
+        """The stats dict emitted as the model_call event: tokens, ttft, decode speed, total time."""
         end = time.monotonic()
         u = self.usage
         comp = u.get("completion_tokens", 0) or 0
@@ -427,9 +434,11 @@ class Gateway:
         return HOLD if state.get("holding") else FORWARD
 
     async def mcp_web(self, req):
+        """MCP over the web tool set: the same as mcp, handled with web_tools=True."""
         return await self.mcp(req, web_tools=True)
 
     async def mcp(self, req, web_tools: bool = False):
+        """Answer one JSON-RPC batch for the session: 202 when nothing to reply, 400 on a bad body."""
         from . import mcp_http
         s = self._sess(req)
         await s.copied()
@@ -449,6 +458,7 @@ class Gateway:
         return web.json_response(r) if r else web.Response(status=202)
 
     async def mcp_get(self, req):
+        """405 with Allow: POST, because MCP calls are POST only; the session is checked so bad ids still 404."""
         self._sess(req)
         return web.Response(status=405, headers={"Allow": "POST"})
 
@@ -465,6 +475,7 @@ class Gateway:
                    f"frame-ancestors http://127.0.0.1:{PORT} http://localhost:{PORT}")
 
     async def preview(self, req):
+        """Serve one project file by preview key, so a card can show a page; 404 when missing or outside."""
         key = req.match_info["key"]
         s = next((x for x in self.d.sessions.values() if x.meta.get("preview_key") == key), None) if len(key) == 32 else None
         rel = req.match_info["path"]
@@ -490,6 +501,7 @@ class Gateway:
         return {**m, "url": self.upstream, "load": None} if self.upstream else m
 
     async def models(self, req):
+        """List the session's model, or the upstream server's own list; a cloud model is the only entry."""
         m = self._model(self._sess(req))
         if m.get("cloud"):
             return web.json_response({"object": "list", "data": [{"id": m["id"], "object": "model"}]})
@@ -510,6 +522,7 @@ class Gateway:
         from . import pursue
 
         def at_work(x) -> bool:
+            """True when another chat has been working on this Mac's model lately and isn't a goal or loop."""
             last = max(getattr(x, "model_used", None) or -1e9, getattr(x, "turn_t0", None) or -1e9)
             return (x is not s and getattr(x, "busy", False) and not pursue.live(x) and not x.meta.get("self")
                     and time.monotonic() - last < YIELD_FOR and not self._model(x).get("cloud"))
@@ -637,6 +650,7 @@ class Gateway:
         return await self._chat(req, s, out, None)
 
     async def chat(self, req):
+        """Answer /v1/chat/completions: repeat guard, card and sampling, then the call through a Seat."""
         s = self._sess(req)
         body = await req.json()
         card = None
@@ -789,6 +803,7 @@ class Gateway:
         await s.emit("model_call", res)
 
     def app(self) -> web.Application:
+        """The aiohttp routes: chat, models, mcp and preview, per session, 64 MB request cap."""
         app = web.Application(client_max_size=64 * 1024 * 1024)
         app.router.add_post("/s/{sid}/v1/chat/completions", self.chat)
         app.router.add_get("/s/{sid}/v1/models", self.models)
@@ -800,6 +815,7 @@ class Gateway:
         return app
 
     async def start(self, host: str = GW_HOST, port: int = GW_PORT) -> None:
+        """Listen on host:port (7789 by default) until stop(); stores the runner and site."""
         self.runner = web.AppRunner(self.app(), shutdown_timeout=1.0, access_log=None)
         await self.runner.setup()
         self.site = web.TCPSite(self.runner, host, port, reuse_address=True)
