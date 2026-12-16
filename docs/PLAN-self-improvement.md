@@ -32,7 +32,7 @@ Seven from the owner, plus fixes. Each has a weight, which is its share of the n
 | design: taste, and what it designs | 2 | the same task, made before and after, is judged better both ways round, and no check fails |
 | output: decks, documents, email, writing | 2 | as design, on the decks, documents and email tasks |
 | speed: faster answers | 1 | time falls by 8% or more, and no check fails |
-| cache: better use of the cache | 1 | fewer tokens are read again, and no check fails |
+| cache: better use of the cache | 1 | the model reads 8% less text afresh, and no check fails |
 | models: the right settings for each model | 1 | more checks pass, or the same number in 10% less time |
 | code: structure, clarity, documentation | 1 | every test passes and a measured fact improves: shorter longest function, fewer lines, fewer public functions without a docstring |
 | fixes: what went wrong in real use | 2 | a new test fails before and passes after |
@@ -82,14 +82,34 @@ lumacode/improve/
   when.py       may it work now: the hours, power, how long the owner has been away, keeping the Mac awake
   signals.py    numbers about real use, the code and the prompts
   guard.py      is this change controversial, risky or personal
+  words.py      what the model is told at each step
+  photograph.py takes the pictures of the app's screens, inside the fence
   trial.py      tests, trial LumaCode, quality tasks and pictures, all inside the fence
   work.py       the night: pick, look, build, prove, keep
-  live.py       going live, Undo, and revive.py, which restarts and takes back
+  live.py       going live, Undo, and a model's settings
+  revive.py     a program of its own: restarts LumaCode, and puts the old version back if the new one doesn't answer
   api.py        the routes of the project page
 ui/self.js      the project page and its row in the sidebar
 ```
 
-The project folder is `~/Development/LumaCode/lumacode-self-improvement`: `CHARTER.md`, `JOURNAL.md` (a report per night), `learned/<area>.md`, `work/` (the clone) and `.state/` (the harness's own record, pictures and trial runs).
+The project folder is `~/LumaCode/lumacode-self-improvement` (with `LUMACODE_HOME` set, it's `self-improvement` in that folder, so a test copy never touches yours): `CHARTER.md`, `JOURNAL.md` (a report per night), `learned/<area>.md`, `work/` (the clone) and `.state/` (the harness's own record, pictures and trial runs).
+
+## How "better" is decided
+
+| Proof | Rule |
+|---|---|
+| test | At least one test fails, or doesn't exist, on the old code and passes on the new. Every test that passed before still passes. |
+| look | The app's eight main screens are photographed before and after. The new ones have to be preferred, with the pictures shown in both orders. |
+| work | The same task before and after, pair by pair. An answer counts only if it stays the same when the order is swapped. Kept at 4 wins ahead, dropped at 1 behind, or after 8 pairs. |
+| speed, tokens | Three runs each way, in turns. The average falls by 8%, and the slowest new run beats the old average. |
+| setting | As speed, or more checks passed in about the same time. |
+| tidy | One measured fact about the code improves and none gets worse. |
+
+The limit of this: a change that makes no real difference can win four comparisons by luck. Worked out for a judge that is only guessing, that happens to about one in ten of them (5 to 14%). It costs nothing but a needless change, and Undo takes it out.
+
+## Trying it by day
+
+A test copy of LumaCode can be given a supervised night at any hour: set `LUMACODE_HOME`, `LUMA_PORT` and `LUMA_GW_PORT` to values of its own, and `LUMA_SELF_TRY` to a number of minutes. The LumaCode you use has no such switch.
 
 ## Interface between the parts
 
@@ -120,7 +140,7 @@ async def tests(code, files=None) -> dict        # {"failed": [ids], "passed": n
 def affected(code, changed) -> list[str]         # test files that touch the changed files
 async def flips(base, code, files) -> list[str]  # test ids that pass in code and fail, or don't exist, in base
 async def battery(code, tasks, tag, settings=None) -> list[dict]   # one trial LumaCode, the tasks in turn
-def measures(results) -> dict                    # checks, checks_passed, wall_s, calls, out_tokens, reread_tokens, cached, first_word_s
+def measures(results) -> dict                    # checks, checks_passed, wall_s, calls, out_tokens, read_tokens (afresh), cached, first_word_s
 async def pictures(code, out, tag) -> list[dict] # [{"name", "label", "path"}] of the app's main screens
 ```
 

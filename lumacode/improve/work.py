@@ -63,7 +63,7 @@ class Improver:
     # ---- when it works ------------------------------------------------------------------
     async def run(self) -> None:
         """Look every few seconds whether it may work; start, halt and end the night accordingly."""
-        if self.on or self.book.file.exists():
+        if self.on or self.forced > time.time() or self.book.file.exists():
             await asyncio.to_thread(self.book.set_up)
         await self.arrive()
         while True:

@@ -162,6 +162,22 @@ What to expect: the model is small, so a first version of a game took 7 to 11 mi
 
 To start the daemon at login: `luma daemon install` (and `luma daemon uninstall` to remove it). This renders `launchd/lumacode.plist.template` into `~/Library/LaunchAgents`.
 
+## LumaCode improves itself
+
+**Self-Improvement**, at the top of the sidebar, is a standing project in which LumaCode works on its own code at night. Switch it on there, or with `bin/luma self on`.
+
+**When.** Between 11 pm and 5 am, only on mains power, and only after you've been away for 10 minutes. It keeps the Mac awake for that; a closed lid still puts it to sleep. Touch the Mac and it stops within seconds, then carries on the next time you're away.
+
+**What it does.** It picks one small thing in one of eight areas: the harness itself, design taste, documents and writing, speed, the cache, model settings, code, and what went wrong in real use. It makes the change in a copy of its own, runs every test there, and then has to show that the change is better: a new test that the old version fails, the same real tasks done before and after, or measured time. Most attempts fail that, and are dropped. When it runs short of ideas it reads the web, and keeps only lessons from pages it really opened.
+
+**What goes live.** Whatever passes becomes one commit on your local `main`, and LumaCode restarts with it. If the new version doesn't answer, the old one comes back by itself. Each change has an **Undo**. Nothing is ever pushed.
+
+**What it asks first.** Anything that takes something away, adds a dependency, is large, changes a big part of the screen, or touches its own safety rules waits on the page for your Yes or No, and it goes on with something else. Your answers teach it your taste.
+
+**What to expect.** Small gains. A local model is a weak judge of quality, so code decides what's kept, and now and then a change that makes no real difference will get through. It needs a clean `main`: if you have uncommitted work in LumaCode's folder, finished changes wait.
+
+The project is the folder `~/LumaCode/lumacode-self-improvement`: `CHARTER.md` says what it aims for and is yours to edit, `JOURNAL.md` has a report of each night, and `learned/` holds what it read. To change the hours, add `"self_improvement": {"from": "22:00", "to": "06:00"}` to `settings.json`. [The design](docs/PLAN-self-improvement.md) explains the rest.
+
 ## Security model
 
 1. The API binds 127.0.0.1 only, checks Host and Origin, and needs the `X-Luma-Token` from the data home on every call except `GET /health`.

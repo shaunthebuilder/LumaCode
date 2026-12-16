@@ -57,7 +57,7 @@ class Book:
 
     def set_up(self) -> None:
         """Make the project folder the first time, and give it the first ideas."""
-        new = not self.file.exists()
+        new = not self.d.get("seeded")
         for p in (self.dir, self.shots, self.root / "learned"):
             p.mkdir(parents=True, exist_ok=True)
         if not (self.root / "CHARTER.md").exists():
@@ -65,6 +65,7 @@ class Book:
         if new:
             for x in json.loads((HERE / "seeds.json").read_text()):
                 self.add_idea(**x)
+            self.d["seeded"] = True
         self.save()
 
     def save(self) -> None:
@@ -154,7 +155,7 @@ class Book:
         """Add lessons, newest first; at most 40 are kept, so a plan can still be shown the best of them."""
         p, old = self.root / "learned" / f"{area}.md", self.lessons(area)
         lines = [x for x in old.splitlines() if x.startswith("- ")]
-        new = [f"- {clip(r['lesson'], 260)} Here: {clip(r.get('here'), 260) or 'nothing yet.'} ([source]({r['source']}), {time.strftime('%d %b %Y')})"
+        new = [f"- {clip(r['lesson'], 420)} Here: {clip(r.get('here'), 300) or 'nothing yet.'} ([source]({r['source']}), {time.strftime('%d %b %Y')})"
                for r in rows if r.get("lesson") and not any(alike(r["lesson"], x) for x in lines)]
         if new:
             p.write_text(f"# What LumaCode learned: {areas()[area]['name']}\n\nEach lesson names the page it was read on.\n\n" + "\n".join((new + lines)[:40]) + "\n")
