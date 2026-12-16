@@ -182,3 +182,16 @@ def test_browser_steps_show_their_picture():
     from pathlib import Path
     js = (Path(__file__).resolve().parent.parent / "ui" / "app.js").read_text()
     assert 'case "browser": browserStep(ev)' in js and "pvUrl(ev.shot, ev.ts)" in js
+
+
+def test_prose_lines_are_limited():
+    """Long lines tire the eye: replies wrap at about 72 characters; tables, code and pictures keep the full column."""
+    import re
+    from pathlib import Path
+    css = (Path(__file__).resolve().parent.parent / "ui" / "app.css").read_text()
+    for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        if ".msg.assistant" in selector and ".dr-body" in selector and "max-width" in body:
+            assert re.search(r"max-width: 7\dch;", body), selector
+            assert not re.search(r"\b(table|pre|img)\b", selector), selector
+            return
+    raise AssertionError("no prose width limit in app.css")

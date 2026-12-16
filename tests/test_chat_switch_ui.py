@@ -73,7 +73,7 @@ def test_a_chat_that_loads_late_is_ignored(kit, serve, page, tmp_path, monkeypat
     for slow in ("**/sessions/s1/events*", "**/sessions/s1"):
         page.route(slow, lambda r: (time.sleep(.5), r.continue_()))
         page.evaluate("() => { openSession('s1'); setTimeout(() => openSession('s2'), 100); }")
-        page.wait_for_timeout(1500)
+        page.wait_for_function("(id) => state.current?.id === id && state.live", arg="s2")  # s2 must win; a fixed sleep raced on slow machines
         assert page.evaluate("state.current.id") == "s2"
         text = page.locator("#transcript").inner_text()
         assert "hello from s2" in text and "hello from s1" not in text
