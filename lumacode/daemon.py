@@ -2022,7 +2022,8 @@ class Daemon:
         self._standby = asyncio.get_running_loop().create_task(self._standby_after(STANDBY_AFTER if after is None else after))
 
     def _all_idle(self) -> bool:
-        return not any(getattr(s, "busy", False) for s in self.sessions.values())
+        me = getattr(self, "self_work", None)  # its trial runs use the model without a chat here
+        return not any(getattr(s, "busy", False) for s in self.sessions.values()) and not (me and me.working)
 
     async def wake(self, s: Session | None = None) -> None:
         """You're about to type: have the model back in memory by the time you press Enter. Never loads another model."""

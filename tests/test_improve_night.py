@@ -438,6 +438,18 @@ def test_the_routes(me):
     asyncio.run(go())
 
 
+def test_the_model_stays_in_memory_while_it_measures(me):
+    d = dm.Daemon(token="x")
+    d.self_work = me
+
+    async def go():
+        assert d._all_idle()
+        me.job = asyncio.create_task(asyncio.sleep(5))
+        assert not d._all_idle()
+        me.job.cancel()
+    asyncio.run(go())
+
+
 def test_its_own_chats_get_no_browser_and_no_waiting_for_a_yes(tmp_path, monkeypatch):
     monkeypatch.setattr(dm, "audit", lambda r: None)
     monkeypatch.setattr(dm, "SESSIONS", tmp_path)
