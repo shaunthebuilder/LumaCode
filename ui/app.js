@@ -1294,8 +1294,8 @@ function stepsGroup() {
     const d = el("details", "msg steps live"), s = el("summary");
     const ic = el("span", "steps-ic"); ic.innerHTML = CHEV;
     v.group = { node: d, body: el("div", "steps-body"), sum: el("span", "steps-sum", "Working"),
-                now: el("span", "steps-now"), fail: el("span", "steps-fail"), tools: [], thought: false };
-    s.append(ic, v.group.sum, v.group.fail, v.group.now); d.append(s, v.group.body);
+                now: el("span", "steps-now"), fail: el("span", "steps-fail"), secs: el("span", "steps-t"), tools: [], thought: false };
+    s.append(ic, v.group.sum, v.group.fail, v.group.now, v.group.secs); d.append(s, v.group.body);
     if (narration && narration.parentNode === t) { t.insertBefore(d, narration); v.group.body.append(narration); }
     else append(d);
   }
@@ -1347,8 +1347,29 @@ function settleSteps() {
   if (!v.group) return;
   v.group.node.classList.remove("live");
   updateSteps(v.group, "");
+  for (const t of v.group.tools) { t.at = 0; showTime(t); }  // nothing ticks once the turn is over
   v.group = null;
 }
+
+// ---- a call that runs a while counts up, so a slow one doesn't look stuck ----
+// Pure UI: no event, no model call. The number goes on the row and on the folded steps line.
+let ticking = 0;
+const elapsed = (from) => { const s = Math.round((Date.now() - from) / 1000); return s < 2 ? "" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
+function toolStatus(t) {
+  const st = t.data.status || "pending", wait = t.at ? elapsed(t.at) : "";
+  t.st.textContent = (st === "pending" ? "running" : st.replace("_", " ")) + (wait ? ` ${wait}` : "");
+  t.st.className = "st " + st;
+}
+function showTime(t) {
+  toolStatus(t);
+  if (t.group) t.group.secs.textContent = t.at && t.group.node.classList.contains("live") ? elapsed(t.at) : "";
+}
+function tickLive() {
+  let n = 0;
+  for (const t of state.view.tools.values()) if (t.at) { n++; showTime(t); }
+  if (!n) { if (state.view.group) state.view.group.secs.textContent = ""; clearInterval(ticking); ticking = 0; }
+}
+function startTick() { if (!ticking) ticking = setInterval(tickLive, 1000); }
 
 function toolLabel(u) {
   const ri = u.rawInput || {};
@@ -1403,8 +1424,9 @@ function onToolCall(u) {
   t.name.title = data.title || "";
   if (t.ran) data.status = t.ran;  // LumaCode did it, so Qwen Code's "cancelled" isn't how it went
   const st = data.status || "pending";
-  t.st.textContent = st.replace("_", " ");
-  t.st.className = "st " + st;
+  if (st === "completed" || st === "failed") t.at = 0;
+  else if (!t.at) { t.at = Date.now(); startTick(); }
+  showTime(t);
   if (data.rawInput && Object.keys(data.rawInput).length) t.input.textContent = (data.title ? data.title + "\n" : "") + pretty(data.rawInput);
   const out = toolOutput(u);
   if (out) t.output.textContent = out;

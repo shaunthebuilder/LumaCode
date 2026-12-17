@@ -40,6 +40,18 @@ def test_a_finished_task(chat):
     assert "20" in chat.locator(".turn-line > div").inner_text()
 
 
+def test_a_long_call_counts_up(chat):
+    """A call that runs a while says how long it has been, so it doesn't look stuck."""
+    chat.evaluate("e => onEvent(e)", {"type": "update", "update": {"sessionUpdate": "tool_call", "toolCallId": "b1",
+                "kind": "execute", "status": "pending", "rawInput": {"command": "swift build"}}})
+    assert chat.locator(".msg.tool .st").text_content() == "running"
+    chat.evaluate("() => { state.view.tools.get('b1').at -= 75000; tickLive(); }")
+    assert chat.locator(".steps-t").inner_text() == "1 min 15 s"
+    assert chat.locator(".msg.tool .st").text_content() == "running 1 min 15 s"
+    chat.evaluate("e => onEvent(e)", {"type": "update", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "b1", "status": "completed"}})
+    assert chat.locator(".steps-t").inner_text() == "" and chat.locator(".msg.tool .st").text_content() == "completed"
+
+
 def test_a_restart_says_so_only_when_it_cut_something_short(chat):
     chat.evaluate("e => onEvent(e)", TURN[0])
     chat.evaluate("e => onEvent(e)", {"type": "acp_ended", "reason": "daemon restart"})

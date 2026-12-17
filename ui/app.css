@@ -287,7 +287,8 @@ body { overflow: hidden; }
 .steps-fail:not(:empty) { flex: none; color: var(--err); font-size: 12px; }
 .steps-fail:not(:empty)::before { content: "· "; color: var(--muted); }
 .steps-now { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono); opacity: .8; }
-.msg.steps:not(.live) .steps-now { display: none; }
+.steps-t { flex: none; font: 12px var(--mono); opacity: .8; }  /* how long the current call has been going */
+.msg.steps:not(.live) .steps-now, .msg.steps:not(.live) .steps-t { display: none; }
 .steps-body { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 2px 5px; padding-left: 16px; border-left: 1px solid var(--line); }
 .steps-body > .msg { max-width: none; }
 .steps-body > .msg.assistant { color: var(--muted); font-size: 14px; }
