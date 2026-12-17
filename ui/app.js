@@ -1294,8 +1294,10 @@ function stepsGroup() {
     const d = el("details", "msg steps live"), s = el("summary");
     const ic = el("span", "steps-ic"); ic.innerHTML = CHEV;
     v.group = { node: d, body: el("div", "steps-body"), sum: el("span", "steps-sum", "Working"),
-                now: el("span", "steps-now"), fail: el("span", "steps-fail"), secs: el("span", "steps-t"), tools: [], thought: false };
-    s.append(ic, v.group.sum, v.group.fail, v.group.now, v.group.secs); d.append(s, v.group.body);
+                now: el("span", "steps-now"), fail: el("span", "steps-fail"), secs: el("span", "steps-t"),
+                usual: el("span", "steps-usual"), tools: [], thought: false };
+    s.append(ic, v.group.sum, v.group.fail, v.group.now, v.group.secs, v.group.usual); d.append(s, v.group.body);
+    v.group.usual.textContent = usualWord();
     if (narration && narration.parentNode === t) { t.insertBefore(d, narration); v.group.body.append(narration); }
     else append(d);
   }
@@ -1355,6 +1357,9 @@ function settleSteps() {
 // Pure UI: no event, no model call. The number goes on the row and on the folded steps line.
 let ticking = 0;
 const elapsed = (from) => { const s = Math.round((Date.now() - from) / 1000); return s < 2 ? "" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
+// How long a turn of its kind usually takes, from the turns saved. Empty until there are enough to say.
+const dur = (s) => s < 60 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`;
+const usualWord = () => { const u = Number(state.current?.usual); return u > 0 ? `usually about ${dur(u)}` : ""; };
 function toolStatus(t) {
   const st = t.data.status || "pending", wait = t.at ? elapsed(t.at) : "";
   t.st.textContent = (st === "pending" ? "running" : st.replace("_", " ")) + (wait ? ` ${wait}` : "");

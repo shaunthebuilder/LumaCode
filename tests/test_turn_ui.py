@@ -52,6 +52,17 @@ def test_a_long_call_counts_up(chat):
     assert chat.locator(".steps-t").inner_text() == "" and chat.locator(".msg.tool .st").text_content() == "completed"
 
 
+def test_a_running_task_says_what_is_usual(chat):
+    """While it works, the line says how long it usually takes, so waiting is a choice, not a guess."""
+    chat.evaluate("state.current.usual = 95")
+    chat.evaluate("e => onEvent(e)", {"type": "update", "update": {"sessionUpdate": "tool_call", "toolCallId": "u1",
+                "kind": "execute", "status": "pending", "rawInput": {"command": "swift build"}}})
+    assert "usually about 2 min" in chat.locator(".steps-usual").inner_text()
+    assert chat.evaluate("() => getComputedStyle(document.querySelector('.steps-usual')).display") != "none"
+    chat.evaluate("e => onEvent(e)", {"type": "turn_end", "stopReason": "end_turn", "seconds": 12})
+    assert chat.evaluate("() => getComputedStyle(document.querySelector('.steps-usual')).display") == "none"
+
+
 def test_a_restart_says_so_only_when_it_cut_something_short(chat):
     chat.evaluate("e => onEvent(e)", TURN[0])
     chat.evaluate("e => onEvent(e)", {"type": "acp_ended", "reason": "daemon restart"})

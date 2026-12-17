@@ -107,6 +107,47 @@ def approvals_append(rec: dict) -> None:
         f.write(json.dumps(rec) + "\n")
 
 
+# ---- how long a turn usually takes ------------------------------------------
+# The interface shows it beside the ticking seconds, so waiting through a task is a choice and not a guess.
+KEEP_TURNS = 40  # recent turn lengths, by kind: "run" for a goal or loop, "chat" for the rest
+_TIMES: dict = {}
+
+
+def times() -> list[dict]:
+    """The saved turn lengths, read at most every 15 s, because every summary asks for one."""
+    p = SESSIONS.parent / "turn_times.jsonl"
+    if _TIMES.get("path") == p and time.monotonic() - _TIMES.get("at", 0) < 15:
+        return _TIMES["rows"]
+    rows = []
+    try:
+        for line in p.read_text().splitlines():
+            if r := _event(line):
+                rows.append(r)
+    except OSError:
+        pass
+    _TIMES.update(path=p, at=time.monotonic(), rows=rows)
+    return rows
+
+
+def note_turn(kind: str, secs: float) -> None:
+    """Remember how long one turn took, keeping only the recent ones."""
+    p = SESSIONS.parent / "turn_times.jsonl"
+    rows = times() + [{"k": kind, "t": round(secs, 1)}]
+    try:
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows[-KEEP_TURNS:]))
+    except OSError as e:
+        log.info("turn times: could not save: %s", e)
+    _TIMES.update(path=p, at=time.monotonic(), rows=rows[-KEEP_TURNS:])
+
+
+def usual_secs(kind: str) -> int:
+    """The median length of recent turns of this kind; 0 when there are too few to say anything."""
+    t = sorted(r["t"] for r in times() if r.get("k") == kind and isinstance(r.get("t"), (int, float)))
+    if len(t) < 3:
+        return 0
+    return round(t[len(t) // 2] if len(t) % 2 else (t[len(t) // 2 - 1] + t[len(t) // 2]) / 2)
+
+
 def memory_short() -> bool:
     """macOS says it's running out of memory."""
     try:
@@ -764,6 +805,7 @@ class Session:
             log.info("state: could not write: %s", e)
         if not pursue.live(self):  # a goal or loop links its files once, at the end
             await self.show_files(wall0)
+        note_turn("run" if pursue.live(self) else "chat", secs)
         await self.emit("turn_end", {"stopReason": stop, "seconds": secs})
 
     async def show_files(self, since: float) -> None:
@@ -1420,6 +1462,7 @@ class Daemon:
                     "acp_sessions": len(m.get("acp_sessions", [])), "chat": bool(m.get("chat")), "self": bool(m.get("self")),
                     "model": m.get("model", ""), "effort": m.get("reasoning_effort", ""),
                     "run": pursue.public(m.get("run")),
+                    "usual": usual_secs("run" if pursue.live(s) else "chat"),
                     "queued": [t for t in ((i[0] if isinstance(i, tuple) else i) for i in getattr(s.queue, "_queue", ())) if t]
                     if getattr(s, "queue", None) else []}
 
