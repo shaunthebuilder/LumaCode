@@ -287,6 +287,11 @@ class Repeats:
         return self.told
 
 
+def fold(nudge: str | None, hint: str | None) -> str | None:
+    """One reminder for this call: why the last command failed, then the repeat nudge if that is also due."""
+    return "\n".join(x for x in (hint, nudge) if x) or None
+
+
 def place_cards(msgs: list, cards: list, card: str | None) -> list:
     """Put each reminder back where an earlier call first had it, and add this one at the end if it's news or the last
     one is far back. The prompt then only ever grows at its end, so the server's prompt cache resumes from the last
@@ -659,6 +664,8 @@ class Gateway:
             nudge, ended = await self._repeating(req, s, body)
             if ended is not None:
                 return ended
+            hint, s.shell_hint = getattr(s, "shell_hint", None), None  # said once, on the call after the failure
+            nudge = fold(nudge, hint)
         if own.get("cloud"):
             if body.get("tools"):
                 s.last_tool_names = [(x.get("function") or {}).get("name") for x in body["tools"]]

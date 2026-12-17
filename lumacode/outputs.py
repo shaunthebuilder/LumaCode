@@ -1,6 +1,7 @@
 """Files a request asked to be written, so a turn that forgot to save them gets one reminder."""
 from __future__ import annotations
 
+import difflib
 import os
 import re
 from pathlib import Path
@@ -105,3 +106,63 @@ def look_note(files: dict[str, str]) -> str:
     return ("[LumaCode check] You changed " + ", ".join(Path(f).name for f in files) + " and haven't looked at the result. Look now ("
             + ", ".join(f"{t} on {f}" for f, t in files.items()) + "), compare what you see with what the user asked for, and "
             "fix what's wrong. If it's right, say so in one line; don't repeat your report.")
+
+
+MISSING = re.compile(r"No such file or directory")
+REFUSED = re.compile(r"Operation not permitted|Permission denied")
+WORD = re.compile(r"[\w./~+-]*\w")
+PRIVATE = {"Desktop", "Documents", "Downloads", "Movies", "Pictures", "Library"}  # macOS keeps these behind a yes
+
+
+def tool_text(u: dict) -> str:
+    """The text of a tool's result blocks, read the way the chat shows them."""
+    out = []
+    for c in u.get("content") or []:
+        inner = c.get("content") if isinstance(c, dict) and isinstance(c.get("content"), dict) else c
+        if isinstance(inner, dict) and isinstance(inner.get("text"), str):
+            out.append(inner["text"])
+    return "\n".join(out)
+
+
+def _said(text: str, cwd: str):
+    """The paths a command's error names, in the order it names them, resolved against cwd."""
+    for w in WORD.findall(text):
+        if "/" in w or "." in w:  # a word of the message has neither
+            yield Path(w if w.startswith(("/", "~")) else os.path.join(cwd, os.path.expanduser(w)))
+
+
+def _private(p: Path) -> str:
+    for i, part in enumerate(p.parts):
+        if part == "Volumes":
+            return "/".join(p.parts[:i + 2])
+        if part in PRIVATE:
+            return part
+    return ""
+
+
+def shell_hint(text: str, cwd: str) -> str:
+    """One line for the model after a command failed for a reason it can act on: a path that isn't there, with the names
+    that are, or a refusal from macOS, which no command of its own can win."""
+    if not text or not cwd:
+        return ""
+    if REFUSED.search(text):
+        place = _private(next(_said(text, cwd), Path("")))
+        return (f"[Harness] macOS refused {place}: it sits behind a permission the sandbox doesn't have. Work inside the "
+                f"project folder ({cwd}) and tell the user what you couldn't do." if place else
+                f"[Harness] macOS refused that: a command only works inside the project folder ({cwd}), and anything "
+                f"outside it needs the user, so say what you couldn't do.")
+    if not MISSING.search(text):
+        return ""
+    p = next((q for q in _said(text, cwd) if not q.exists()), None)
+    if p is None:
+        return ""
+    d = p.parent
+    while not d.exists() and d != d.parent:
+        d = d.parent
+    try:
+        near = difflib.get_close_matches(p.name, sorted(os.listdir(d)), n=3, cutoff=0.5)
+    except OSError:
+        near = []
+    return (f"[Harness] Nothing at {p}. The closest names in {d} are {', '.join(near)}: use one of those, or write "
+            f"{p.name} first. The project folder is {cwd}."
+            if near else f"[Harness] Nothing at {p}, and nothing close to it in {d}. The project folder is {cwd}.")

@@ -544,6 +544,10 @@ class Session:
                 # a build tool's spec is the tool's own working file, not a result to link beside what it made
                 if raw.get("spec_path") and ((u.get("_meta") or {}).get("toolName") or "").endswith("_build"):
                     self.spec_files.append(os.path.realpath(os.path.join(self.meta["dir"], raw["spec_path"])))
+                if u["status"] == "failed" and not getattr(self, "shell_hint", None):
+                    # One at a time: the model reads the newest, on the call after the failure (gateway.fold).
+                    if ((u.get("_meta") or {}).get("toolName") or "") == "run_shell_command" or t.get("kind") == "execute":
+                        self.shell_hint = outputs.shell_hint(outputs.tool_text(u), self.meta["dir"])
                 if u["status"] == "completed" and t.get("kind") == "edit":
                     paths = [l.get("path") for l in t.get("locations") or [] if l.get("path")]
                     paths = paths or [raw.get(k) for k in ("file_path", "absolute_path", "path") if raw.get(k)][:1]
