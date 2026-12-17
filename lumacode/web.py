@@ -6,15 +6,18 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import subprocess
 import urllib.error
 import urllib.request
 from collections import Counter
+from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 TIMEOUT = 20
 MAX_BYTES = 2 * 1024 * 1024
+PDF_MAX_BYTES = 16 * 1024 * 1024  # a paper is read whole: a cut-off PDF has no text to give
 MAX_REDIRECTS = 5
 MAX_CHARS = 12_000
 CHUNK = 400
@@ -191,9 +194,27 @@ def _open(url: str) -> tuple[int, dict, bytes]:
         if 300 <= e.code < 400:
             return e.code, dict(e.headers), b""
         raise ValueError(f"HTTP {e.code} from {url}")
+    cap = PDF_MAX_BYTES if urlparse(url).path.lower().endswith(".pdf") else MAX_BYTES  # a paper's address ends with .pdf
     with r:
-        data = r.read(MAX_BYTES + 1)
-        return r.status, dict(r.headers), data[:MAX_BYTES]
+        return r.status, dict(r.headers), r.read(cap + 1)[:cap]
+
+
+def _is_pdf(headers: dict, data: bytes) -> bool:
+    ctype = {k.lower(): v for k, v in headers.items()}.get("content-type", "").lower()
+    return "application/pdf" in ctype or data[:5] == b"%PDF-"
+
+
+def pdf_text(data: bytes) -> str:
+    """A PDF's text, its pages in the file's own order. No PDF library is installed, so pdftotext reads the bytes."""
+    tool = shutil.which("pdftotext") or "/opt/homebrew/bin/pdftotext"
+    if not (tool and Path(tool).exists()):
+        raise ValueError("pdftotext isn't installed, so this PDF can't be read as text")
+    r = subprocess.run([tool, "-layout", "-", "-"], input=data, capture_output=True, timeout=TIMEOUT)
+    text = r.stdout.decode("utf-8", "replace").replace("\f", "\n")  # page breaks become blank lines
+    if not text.strip():
+        why = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise ValueError(f"the PDF has no readable text: {why[-1][:80] if why else 'it may be scanned or cut off'}")
+    return text
 
 
 def _tokens(t: str) -> list[str]:
@@ -259,6 +280,8 @@ def fetch(url: str, query: str | None = None, opener=_open) -> dict:
         break
     else:
         raise ValueError(f"more than {MAX_REDIRECTS} redirects")
+    if _is_pdf(headers, data):
+        return {"url": url, "title": "", "kind": "pdf", "text": PREFIX + "\n" + select(pdf_text(data), query)}
     import trafilatura
     page = data.decode("utf-8", "replace")
     text = trafilatura.extract(page, include_comments=False) or ""

@@ -1,11 +1,15 @@
 import json
+import shutil
 import socket
+from pathlib import Path
 
 import pytest
 
 from lumacode import web
 
 PUBLIC = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))]
+REPORT = Path(__file__).resolve().parent.parent / "eval/battery/fixtures/attachments/report.pdf"
+HAS_PDFTOTEXT = bool(shutil.which("pdftotext") or Path("/opt/homebrew/bin/pdftotext").exists())
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1/", "http://10.0.0.1/x", "http://169.254.169.254/latest/meta-data",
@@ -42,6 +46,25 @@ def test_fetch_follows_public_redirect_and_selects(monkeypatch):
     assert r["text"].startswith(web.PREFIX)
     first = r["text"].split("\n", 1)[1].split("\n\n")[0]
     assert "3.13" in first and len(r["text"]) <= web.MAX_CHARS + 200
+
+
+@pytest.mark.skipif(not HAS_PDFTOTEXT, reason="needs pdftotext")
+def test_fetch_reads_a_pdf_as_text(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: PUBLIC)
+    body = REPORT.read_bytes()
+    r = web.fetch("https://public.test/report.pdf", query="routing pilot delivery days",
+                  opener=lambda u: (200, {"Content-Type": "application/pdf"}, body))
+    assert r["text"].startswith(web.PREFIX)
+    assert "delivery time" in r["text"] and "\x0c" not in r["text"] and "obj" not in r["text"][:200]
+    assert len(r["text"]) <= web.MAX_CHARS + 200
+
+
+def test_a_pdf_with_no_text_says_so(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: PUBLIC)
+    monkeypatch.setattr(web.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout=b"", stderr=b"no text"))
+    with pytest.raises(ValueError, match="no readable text"):
+        web.fetch("https://public.test/x.pdf", opener=lambda u: (200, {}, b"%PDF-1.7 scanned page"))
 
 
 def test_bm25_picks_passage_with_terms():
