@@ -68,6 +68,7 @@ class Improver:
         if self.on or self.forced > time.time() or self.book.file.exists():
             await asyncio.to_thread(self.book.set_up)
         await self.arrive()
+        self.advising = asyncio.create_task(self.advise_waiting())
         while True:
             try:
                 await self.tick()
@@ -406,7 +407,7 @@ class Improver:
                 if await step(a, idea):
                     return
         except Ask as q:
-            self.ask(a, idea, q)
+            await self.ask(a, idea, q)
         except Drop as e:
             self.finish(a, "dropped", str(e))
         except Again as e:
@@ -419,17 +420,57 @@ class Improver:
         if status in ("open", "dropped"):
             self.told(f"{'Dropped' if idea['status'] == 'dropped' else 'Not yet'}: {idea['title']}. {note}", "dropped")
 
-    def ask(self, a: dict, idea: dict, q: Ask, change: dict | None = None) -> None:
-        """Put it to the owner and go on with something else."""
+    async def ask(self, a: dict, idea: dict, q: Ask, change: dict | None = None) -> None:
+        """Put it to the owner, with a recommendation, and go on with something else."""
         import uuid
+        advice, halted = None, None
+        try:
+            advice = await self.advise(q, change)
+        except asyncio.CancelledError as e:  # halted meanwhile: the question is still recorded
+            halted = e
         row = {"id": uuid.uuid4().hex[:6], "idea": idea["id"], "title": idea["title"], "area": idea["area"], "text": clip(q.text, 500), "why": clip(q.why, 500),
                "yes": clip(q.yes, 300), "no": "It's dropped, and not suggested again.", "made": bool(change), "change": change["id"] if change else None,
                "shots": (change or {}).get("shots", []), "files": (change or {}).get("files", []), "lines": (change or {}).get("lines", 0),
-               "chat": a.get("chat"), "created": time.time()}
+               "chat": a.get("chat"), "created": time.time(), **({"advice": advice} if advice else {})}
         self.book.d["questions"].append(row)
         self.book.d["attempt"] = None
         self.book.close(idea, "waiting", "Asked: " + q.text)
         self.told(f"Asked you: {idea['title']}. {q.text}", "asked")
+        if halted:
+            raise halted
+
+    async def advise(self, q: Ask, change: dict | None) -> dict | None:
+        """What LumaCode recommends the owner answers, in plain words; None if the model gave nothing usable."""
+        try:
+            asks = (change or {}).get("asks") or []
+            facts = ["It's built and passed every check." if change else "It isn't built yet; it would be built and tested next."]
+            if change:
+                facts += ["Undo takes it out again.", f"It changes {change['lines']} lines in {len(change['files'])} files."]
+            facts += [f"{r[0].upper()}{r[1:]}." for r in asks]
+            what = "The change: " + (change.get("about") or "") + " " + (change.get("what") or "")[:1200] if change else q.why
+            taste = self.book.taste()
+            r = checks.parse_json(await self.judge(words.ADVISE.format(
+                text=q.text, why=q.why, yes=q.yes, facts=" ".join(facts), change=what, taste="What this person chose before:\n" + lines(taste) if taste else "")))
+            why, risk = r.get("why"), r.get("risk")
+            if r.get("answer") not in ("yes", "no") or not (isinstance(why, str) and why.strip() and isinstance(risk, str) and risk.strip()):
+                raise ValueError(f"unusable advice: {str(r)[:200]}")
+            sure = r.get("sure") if r.get("sure") in ("sure", "fairly sure", "unsure") else "unsure"
+            if sure == "sure" and any(w in x for x in asks for w in ("removes", "takes checks out", "logins", "send things off", "runs text as a program")):
+                sure = "fairly sure"
+            return {"answer": r["answer"], "sure": sure, "why": why.strip()[:300], "risk": risk.strip()[:300], "facts": facts}
+        except Exception as e:
+            log.warning("no advice for %r: %s", q.text[:60], e)
+            return None
+
+    async def advise_waiting(self) -> None:
+        """Advice for the questions asked before there was any."""
+        try:
+            for row in [x for x in self.book.d["questions"] if not x.get("advice")]:
+                if advice := await self.advise(Ask(row["text"], row["why"], row["yes"]), self.book.find("changes", row["change"] or "")):
+                    row["advice"] = advice
+                    self.book.save()
+        except Exception:
+            log.exception("advice for waiting questions")
 
     def problem(self, a: dict, text: str) -> None:
         """Send the change back to be fixed, if it has tries left."""
@@ -520,7 +561,7 @@ class Improver:
         w = self.book.work
         self.commit(a, idea)
         g = await asyncio.to_thread(guard.look, w, a["base"])
-        a["files"], a["lines"], a["asks"] = g["files"], g["lines"], g["ask"]
+        a["files"], a["lines"], a["asks"], a["notes"] = g["files"], g["lines"], g["ask"], g["notes"]
         bad = [*g["fix"], *await asyncio.to_thread(guard.syntax, w, g["files"])]
         if bad:
             return self.problem(a, lines(bad))
@@ -706,14 +747,15 @@ class Improver:
     async def keep(self, a: dict, idea: dict) -> bool:
         b, s = self.book, idea.get("setting")
         asks = list(dict.fromkeys(a.get("asks", [])))
-        c = {"id": a["idea"], "idea": a["idea"], "title": idea["title"], "area": idea["area"], "what": a.get("said") or idea["what"], "proof": a.get("proof", ""),
+        proof = ((a.get("proof") or "") + "".join(f" {n[0].upper()}{n[1:]}." for n in a.get("notes", []))).strip()
+        c = {"id": a["idea"], "idea": a["idea"], "title": idea["title"], "area": idea["area"], "what": a.get("said") or idea["what"], "proof": proof, "asks": asks,
              "about": a.get("about") or idea["why"], "measures": a.get("measures", []), "shots": a.get("shots", []), "files": a.get("files", []), "lines": a.get("lines", 0), "chat": a.get("chat"),
              "base": a["base"], "state": "waiting", "landed": 0, **({"setting": s} if s else {"ref": f"refs/heads/ready/{a['idea']}"})}
         if not s:
             git(b.work, "branch", "-f", f"ready/{a['idea']}", f"self/{a['idea']}")
         b.d["changes"] = [x for x in b.d["changes"] if x["id"] != c["id"]] + [c]
         if asks and idea.get("approved") != "made":
-            self.ask(a, idea, Ask("It's built and passed every check. It needs your yes, because " + "; ".join(asks[:3]) + ".",
+            await self.ask(a, idea, Ask("It's built and passed every check. It needs your yes, because " + "; ".join(asks[:3]) + ".",
                                   f"{idea['why']} {c['proof']}", "It goes live within a few minutes, with an Undo."), c)
             return True
         b.d["attempt"] = None

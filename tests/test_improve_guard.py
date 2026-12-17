@@ -72,3 +72,24 @@ def test_syntax(tmp_path):
     (tmp_path / "c.py").write_text("a = 1\n")
     bad = guard.syntax(tmp_path, ["a.py", "b.js", "c.py", "gone.py"])
     assert len(bad) == 2 and "a.py line 1" in bad[0] and "b.js" in bad[1]
+
+
+@pytest.mark.parametrize("f,old,new", [
+    ("lumacode/policy.py", "X = 1\n", '"""Why it is so."""\nX = 1\n'),
+    ("lumacode/policy.py", "X = 1\n", "X = 1  # a note\n"),
+    ("lumacode/daemon.py", "def gateway(x):\n    return x", 'def gateway(x):\n    """Lets people in."""\n    return x'),
+    ("lumacode/daemon.py", "def gateway(x):\n    return x", "def gateway(x):\n    # lets people in\n    return x"),
+])
+def test_a_change_of_descriptions_is_let_through_with_a_note(repo, f, old, new):
+    r = repo(f, old, new)
+    assert r["ask"] == [] and len(r["notes"]) == 1 and "only descriptions changed" in r["notes"][0] and f in r["notes"][0]
+
+
+@pytest.mark.parametrize("f,old,new", [
+    ("lumacode/policy.py", "X = 1\n", '"""Why."""\nX = 2\n'),
+    ("lumacode/policy.py", "X = 1\n", "X = (\n"),
+    ("lumacode/daemon.py", "return x", '"""Lets people in."""\n    return True'),
+])
+def test_a_real_change_in_safety_code_still_asks(repo, f, old, new):
+    r = repo(f, old, new)
+    assert r["ask"] and r["notes"] == []

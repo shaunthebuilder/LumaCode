@@ -10,7 +10,8 @@ STUB = """() => {
   window.part = { on: true, mode: "nights", awake: false, state: "working", line: "Working on one idea.", questions: 2, ui: "v1" };
   const idea = (n, more) => ({ id: "i" + n, title: "Idea " + n, area: "ux", why: "Because " + n, source: "model", links: [], next: false, ...more });
   const q = (n) => ({ id: "q" + n, title: "Question " + n, area: "ux", text: "Keep it?", why: "It's a matter of taste.", yes: "It stays.", no: "It goes.",
-    made: true, shots: [{ name: "q-before.png", label: "Before" }, { name: "q-after.png", label: "After" }], chat: "s1", files: ["ui/app.css"], lines: 12, created: 1 });
+    made: true, shots: [{ name: "q-before.png", label: "Before" }, { name: "q-after.png", label: "After" }], chat: "s1", files: ["ui/app.css"], lines: 12, created: 1,
+    ...(n === 1 && { advice: { answer: "yes", sure: "fairly sure", why: "Only explanations were added.", risk: "Nothing you'd notice.", facts: ["It's built and passed every check."] } }) });
   const now = Date.now() / 1000;
   window.page = { on: true, mode: "nights", effort: "xhigh", effort_default: "high", gates: { power: true, awake: false, busy: false, away_min: 10 }, run: null,
     plan: [[now + 3600, now + 7 * 3600]], worked: [[now - 9 * 3600, now - 3 * 3600]],
@@ -305,3 +306,14 @@ def test_a_new_interface_reloads_the_page_only_when_it_is_safe(opened):
         opened.evaluate("() => { state.running = false; show({ sessions: [], gone: [] }); }")  # a pulse with no news of its own
     opened.locator("#session-list .project").first.wait_for()
     assert opened.locator("#notoken").is_hidden() and opened.evaluate("TOKEN") == "t"
+
+
+def test_a_question_shows_its_recommendation_next_to_the_answer(opened):
+    cards = opened.locator(".self-q")
+    advice = cards.nth(0).locator(".self-advice")
+    assert advice.locator("b").inner_text() == "Recommended: Yes, fairly sure."
+    text = advice.inner_text()
+    assert "Only explanations were added." in text and "If you say yes, the worst case: Nothing you'd notice." in text and "It's built and passed every check." in text
+    rows = cards.nth(0).locator(".self-answers p")
+    assert rows.nth(0).inner_text().startswith("Recommended") and rows.nth(1).inner_text() == "It goes."
+    assert cards.nth(1).locator(".self-advice, .self-rec").count() == 0

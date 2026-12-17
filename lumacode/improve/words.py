@@ -47,6 +47,21 @@ PROOFS = {
     "tidy": "tidy: every test still passes, and the code measures better: shorter long functions, fewer lines, or fewer public functions without a useful docstring.",
 }
 
+ADVISE = """Advise the owner of LumaCode on one question. They decide, but they aren't a programmer, so they need your recommendation in plain words.
+
+The question: {text}
+Why it's asked: {why}
+If yes: {yes}
+If no: It's dropped, and not suggested again.
+What LumaCode knows: {facts}
+{change}
+{taste}
+Answer only with JSON:
+{{"answer": "yes or no: what you recommend",
+ "sure": "sure, fairly sure or unsure",
+ "why": "one sentence: why, in words for someone who isn't a programmer: no file, function or test names, no jargon",
+ "risk": "one sentence: the worst that could happen for the owner if they say yes, and how likely; say so plainly if it's nothing they'd notice"}}"""
+
 JSON_ONLY = "Answer again with only the JSON object, nothing before or after it."
 
 BUILD = """Step 2 of 2: build it.

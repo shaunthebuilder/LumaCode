@@ -692,6 +692,9 @@ button.chip:hover { border-color: var(--muted); }
 .self-q + .self-q { margin-top: 12px; }
 .self-q > .name { font-size: 15.5px; font-weight: 600; overflow-wrap: anywhere; }
 .self-answers { display: grid; grid-template-columns: 68px minmax(0, 1fr); align-items: center; gap: 8px 12px; font-size: 13.5px; }
+.self-advice { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; border-radius: var(--r); background: var(--tint-info); font-size: 14px; }
+.self-advice .self-small { font-size: 12.5px; }
+.self-rec { margin-right: 5px; color: var(--info); font-size: 12px; font-weight: 600; }
 .self-q > .self-acts { margin-left: -9px; }
 .self-q > .set-field[hidden] { display: none; }
 .self-shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }

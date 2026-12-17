@@ -332,8 +332,13 @@ function selfQuestions(d) {
     acts.append(ask);
     if (q.why || size) acts.append(selfUnfold("The plan", plan));
     if (q.chat) acts.append(selfChat(q.chat));
-    const card = selfCard("approval self-q", q, selfTitle(q), el("p", "", q.text), q.shots?.length && selfShots(q.shots),
-      selfBox("self-answers", setBtn("Yes", "btn primary", () => answer("yes")), el("p", "", q.yes || ""), setBtn("No", "btn", () => answer("no")), el("p", "", q.no || "")),
+    const v = q.advice, rec = (w, text) => { const p = el("p", "", text || ""); if (v?.answer === w) p.prepend(el("span", "self-rec", "Recommended")); return p; };
+    const lead = v && el("p", "");
+    v && lead.append(el("b", "", `Recommended: ${v.answer === "yes" ? "Yes" : "No"}${v.sure && v.sure !== "sure" ? ", " + v.sure : ""}.`), " " + v.why);
+    const advice = v && selfBox("self-advice", lead,
+      el("p", "muted", "If you say yes, the worst case: " + v.risk), v.facts?.length && el("p", "muted self-small", v.facts.join(" ")));
+    const card = selfCard("approval self-q", q, selfTitle(q), el("p", "", q.text), q.shots?.length && selfShots(q.shots), advice,
+      selfBox("self-answers", setBtn("Yes", "btn primary", () => answer("yes")), rec("yes", q.yes), setBtn("No", "btn", () => answer("no")), rec("no", q.no)),
       acts, field, si.open.has(plan) && selfBox("self-more", q.why && el("p", "", q.why), size && el("p", "muted", size + (n ? ": " + q.files.join(", ") : ""))));
     return card;
   }));

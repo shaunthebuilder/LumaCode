@@ -91,6 +91,9 @@ def me(tmp_path, monkeypatch):
     monkeypatch.setattr(trial, "tests", tests)
     monkeypatch.setattr(trial, "flips", flips)
     monkeypatch.setattr(trial, "affected", lambda code, files: [])
+    async def nobody(*a, **k):
+        return "no advice"
+    monkeypatch.setattr(checks, "ask", nobody)
     monkeypatch.setattr(live, "LANDING", tmp_path / "landing.json")
     monkeypatch.setattr(work.signals, "real_use", lambda: {})
     monkeypatch.setattr(work.signals, "told", lambda *a: "")
@@ -671,3 +674,75 @@ def test_the_page_shows_the_stretch_it_is_on_now():
     now = time.time()
     d = {"spent": [[now - 7200, "ux", 10], [now - 90000, "ux", 5]]}
     assert [[round(b - a) for a, b in api.worked(d, began)] for began in (0, now - 600)] == [[600], [600, 600]]
+
+
+def test_a_change_that_only_explains_safety_code_goes_live_without_a_question(me, monkeypatch):
+    monkeypatch.setattr(work.guard, "PROTECTED", (*work.guard.PROTECTED, "scripts/count.py"))
+
+    def explains(d):
+        (d / "scripts" / "count.py").write_text('def count(rows):\n    """How many rows."""\n    return len(rows)\n')
+        (d / "tests" / "test_count.py").write_text("from scripts.count import count\n\n\ndef test_count():\n    assert True\n\n\ndef test_empty():\n    assert count(['a']) == 1\n")
+        return "Explained."
+    me.d.scripts = [[plan(files=["scripts/other.py"]), explains]]
+    one(me)
+    c = me.book.d["changes"][0]
+    assert me.book.d["questions"] == [] and c["state"] == "live"
+    assert c["proof"].endswith("Only descriptions changed in code that keeps LumaCode safe (scripts/count.py).")
+
+
+GOOD = {"answer": "yes", "sure": "sure", "why": "Only explanations were added.", "risk": "Nothing you'd notice."}
+
+
+def say(me, monkeypatch, said):
+    async def judge(prompt, images=()):
+        if isinstance(said, BaseException):
+            raise said
+        return said if isinstance(said, str) else json.dumps(said)
+    monkeypatch.setattr(me, "judge", judge)
+
+
+def ask_with(me, monkeypatch, said, change=None):
+    say(me, monkeypatch, said)
+    return me.advise(work.Ask("Keep it?", "Because.", "It stays."), change)
+
+
+def test_a_question_gets_a_recommendation_with_the_facts(me, monkeypatch):
+    c = {"id": "k", "lines": 4, "files": ["a", "b"], "about": "About.", "what": "What.", "asks": []}
+    v = asyncio.run(ask_with(me, monkeypatch, GOOD, c))
+    assert v["answer"] == "yes" and v["sure"] == "sure" and v["why"] == GOOD["why"]
+    assert v["facts"] == ["It's built and passed every check.", "Undo takes it out again.", "It changes 4 lines in 2 files."]
+    v = asyncio.run(ask_with(me, monkeypatch, {**GOOD, "answer": "maybe"}))
+    assert v is None
+    v = asyncio.run(ask_with(me, monkeypatch, {**GOOD, "sure": "certain", "why": "x" * 400}))
+    assert v["sure"] == "unsure" and len(v["why"]) == 300 and v["facts"] == ["It isn't built yet; it would be built and tested next."]
+
+
+def test_a_removal_is_never_said_with_full_certainty(me, monkeypatch):
+    c = {"id": "k", "lines": 4, "files": ["a"], "asks": ["it removes tests (test_b)"]}
+    v = asyncio.run(ask_with(me, monkeypatch, GOOD, c))
+    assert v["sure"] == "fairly sure" and "It removes tests (test_b)." in v["facts"]
+
+
+@pytest.mark.parametrize("said", ["not json", RuntimeError("down"), {**GOOD, "risk": ""}])
+def test_a_question_is_still_asked_without_advice(me, monkeypatch, said):
+    say(me, monkeypatch, said)
+    asyncio.run(me.ask({"chat": None}, me.idea, work.Ask("Keep it?", "Because.", "It stays.")))
+    assert len(me.book.d["questions"]) == 1 and "advice" not in me.book.d["questions"][0]
+
+
+def test_a_halt_while_advising_still_records_the_question(me, monkeypatch):
+    say(me, monkeypatch, asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(me.ask({"chat": None}, me.idea, work.Ask("Keep it?", "Because.", "It stays.")))
+    assert len(me.book.d["questions"]) == 1 and "advice" not in me.book.d["questions"][0]
+
+
+def test_questions_asked_before_advice_existed_get_it_and_the_page_shows_it(me, monkeypatch):
+    say(me, monkeypatch, "x")
+    asyncio.run(me.ask({"chat": None}, me.idea, work.Ask("Keep it?", "Because.", "It stays.")))
+    assert "advice" not in me.book.d["questions"][0]
+    say(me, monkeypatch, GOOD)
+    asyncio.run(me.advise_waiting())
+    assert me.book.d["questions"][0]["advice"]["answer"] == "yes"
+    me.d.self_work, me.left = me, lambda: 0
+    assert api.view(me)["questions"][0]["advice"]["why"] == GOOD["why"]

@@ -4,6 +4,7 @@ look() gives two lists: `ask` holds reasons to put it to the owner, `fix` reason
 from __future__ import annotations
 
 import ast
+import copy
 import os
 import re
 import subprocess
@@ -56,16 +57,39 @@ def personal() -> list[str]:
     return [w for w in dict.fromkeys(out) if w and len(w) > 3]
 
 
-def _protected_parts(text: str, names: tuple) -> dict[str, str]:
-    """The source of the named functions, and of the settings that matter for safety."""
+def _strip(node):
+    """A copy of the code without the descriptions: the first string of a module, class or function."""
+    node = copy.deepcopy(node)
+    for n in ast.walk(node):
+        if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.body and isinstance(n.body[0], ast.Expr) \
+                and isinstance(n.body[0].value, ast.Constant) and isinstance(n.body[0].value.value, str):
+            n.body = n.body[1:] or [ast.Pass()]
+    return node
+
+
+def _code(text: str) -> str:
+    """What the code does, whatever its docstrings and comments say."""
+    return ast.dump(_strip(ast.parse(text)))
+
+
+def _protected_parts(text: str, names: tuple, raw: bool = False) -> dict[str, str]:
+    """The source of the named functions, and of the settings that matter for safety, without their descriptions (or as written, with `raw`)."""
     out, tree = {}, ast.parse(text)
+    show = (lambda n: ast.get_source_segment(text, n) or "") if raw else (lambda n: ast.dump(_strip(n)))
     for n in ast.walk(tree):
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names:
-            out[n.name] = out.get(n.name, "") + ast.dump(n)
+            out[n.name] = out.get(n.name, "") + show(n)
     for n in tree.body:
         if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and PROTECTED_NAMES.match(t.id) for t in n.targets):
-            out[ast.unparse(n.targets[0])] = ast.dump(n)
+            out[ast.unparse(n.targets[0])] = show(n)
     return out
+
+
+def _same(was: str, now: str) -> bool:
+    try:
+        return _code(was) == _code(now)
+    except SyntaxError:
+        return False
 
 
 def added(diff: str) -> dict[str, list[str]]:
@@ -87,23 +111,26 @@ def _old(code, base: str, path: str) -> str:
 
 
 def look(code, base: str, names=None) -> dict:
-    """What the commits since `base` in the copy do: {"ask", "fix", "files", "lines"}."""
-    code, ask, fix = Path(code), [], []
+    """What the commits since `base` in the copy do: {"ask", "fix", "files", "lines", "notes"}. Notes are what was let through, to be told."""
+    code, ask, fix, quiet = Path(code), [], [], []
     stat = [x.split("\t") for x in git(code, "diff", "--numstat", "--no-renames", base).splitlines()]
     files = [f for _, _, f in stat]
     own = [(a, d, f) for a, d, f in stat if not f.startswith(("tests/", "docs/"))]
     lines = sum(int(x) for a, d, _ in own for x in (a, d) if x.isdigit())
     if not files:
-        return {"ask": [], "fix": ["nothing was changed"], "files": [], "lines": 0}
+        return {"ask": [], "fix": ["nothing was changed"], "files": [], "lines": 0, "notes": []}
 
     for f in files:
+        was, now = _old(code, base, f), (code / f).read_text(errors="replace") if (code / f).is_file() else ""
         if f.startswith(PROTECTED):
-            ask.append(f"it changes LumaCode's own safety rules or tests ({f})")
+            if f.endswith(".py") and was and now and _same(was, now):
+                quiet.append(f"only descriptions changed in code that keeps LumaCode safe ({f})")
+            else:
+                ask.append(f"it changes LumaCode's own safety rules or tests ({f})")
         elif f in NEW_DEPENDENCY:
             ask.append(f"it changes what LumaCode depends on ({f})")
         elif f.startswith("mac/"):
             ask.append("it changes the Mac app, which has to be rebuilt")
-        was, now = _old(code, base, f), (code / f).read_text(errors="replace") if (code / f).is_file() else ""
         if was and not now:
             ask.append(f"it removes the file {f}")
         if f in PROTECTED_FUNCTIONS and now:
@@ -111,6 +138,8 @@ def look(code, base: str, names=None) -> dict:
                 a, b = _protected_parts(was, PROTECTED_FUNCTIONS[f]), _protected_parts(now, PROTECTED_FUNCTIONS[f])
                 if hit := sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k)):
                     ask.append(f"it changes code that keeps LumaCode safe ({f}: {', '.join(hit)})")
+                elif _protected_parts(was, PROTECTED_FUNCTIONS[f], True) != _protected_parts(now, PROTECTED_FUNCTIONS[f], True):
+                    quiet.append(f"only descriptions changed in code that keeps LumaCode safe ({f})")
             except SyntaxError:
                 pass  # the syntax check says so
         for what, rx in THINGS.items():
@@ -149,7 +178,7 @@ def look(code, base: str, names=None) -> dict:
         p = code / f
         if p.is_file() and (p.stat().st_size > 200_000 or b"\0" in p.read_bytes()[:2000]) and not _old(code, base, f):
             fix.append(f"{f} is a big or binary file that doesn't belong here")
-    return {"ask": list(dict.fromkeys(ask)), "fix": list(dict.fromkeys(fix)), "files": files, "lines": lines}
+    return {"ask": list(dict.fromkeys(ask)), "fix": list(dict.fromkeys(fix)), "files": files, "lines": lines, "notes": list(dict.fromkeys(quiet))}
 
 
 def syntax(code, files) -> list[str]:

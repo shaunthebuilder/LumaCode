@@ -62,7 +62,7 @@ def view(me) -> dict:
         "gates": {"power": bool(me.power), "awake": bool(me.awake.p), "busy": me.others(), "away_min": when.quiet_needed(me.mode) // 60},
         "run": pick(rec, "started", "tried", "landed", "asked", "dropped") if rec and (me.working or rec["lines"]) else None,
         "plan": when.ahead(me.mode), "worked": worked(d, me.began if me.working else 0), "log": log(d), "window": dict(zip(("from", "to"), when.hours())), "folder": str(b.root),
-        "questions": [pick(q, "id", "title", "area", "text", "why", "yes", "no", "made", "shots", "chat", "files", "lines", "created") for q in d["questions"]],
+        "questions": [pick(q, "id", "title", "area", "text", "why", "yes", "no", "made", "shots", "chat", "files", "lines", "created", "advice") for q in d["questions"]],
         "changes": [{**pick(c, "id", "title", "area", "what", "proof", "measures", "state", "landed", "chat", "shots"), "about": c.get("about") or (ideas.get(c["idea"]) or {}).get("why") or ""}
                     for c in sorted(live_now, key=lambda c: -c["landed"])[:60]],
         "ideas": [pick(x, "id", "title", "area", "why", "source", "links", "next") for x in b.open_ideas()],
