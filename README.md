@@ -178,6 +178,14 @@ To start the daemon at login: `luma daemon install` (and `luma daemon uninstall`
 
 The project is the folder `~/LumaCode/lumacode-self-improvement`: `CHARTER.md` says what it aims for and is yours to edit, `JOURNAL.md` has a report of each night, and `learned/` holds what it read. To change the hours, add `"self_improvement": {"from": "22:00", "to": "06:00"}` to `settings.json`. [The design](docs/PLAN-self-improvement.md) explains the rest.
 
+## Upkeep
+
+Once a day, when nothing is running, LumaCode clears one kind of leftover by itself: temporary folders of trial runs that were cut short and that nothing has touched for a day.
+
+Anything that would change what LumaCode knows or can do waits for you in Settings, under Upkeep: project notes or a profile past their budget (every chat reads them), a skill list that costs too many tokens, a skill from Claude Code you haven't used in 30 days, and skills whose source is gone or that can't load. `bin/luma upkeep` shows the same list, `bin/luma upkeep --now` checks again, and `"upkeep": false` in `settings.json` turns it off.
+
+It never touches your chats, project folders, models, settings, keys, the audit log, or skills and their sources. The self-improvement work may suggest changes to it, never make them.
+
 ## Security model
 
 1. The API binds 127.0.0.1 only, checks Host and Origin, and needs the `X-Luma-Token` from the data home on every call except `GET /health`.

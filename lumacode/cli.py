@@ -254,10 +254,14 @@ def main() -> None:
     lsp.add_parser("ls", help="list the chats with a loop or goal")
     for c, h in (("status", "show where a loop stands and its checklist"), ("stop", "stop a loop now"), ("resume", "carry on a loop that ended")):
         lsp.add_parser(c, help=h).add_argument("id", help="chat id (see luma loop ls)")
+    u = sp.add_parser("upkeep", help="the daily housekeeping: what it cleared and what needs you")
+    u.add_argument("--now", action="store_true", help="run it again now")
     sp.add_parser("self", help="LumaCode's work on itself, at night or at any time").add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "nights", "anytime"])
     args = ap.parse_args()
 
-    if args.cmd == "self":
+    if args.cmd == "upkeep":
+        upkeep_cmd(args)
+    elif args.cmd == "self":
         d = call("GET", "/self") if args.action == "status" else call("POST", "/self", {"mode": {"on": "nights"}.get(args.action, args.action)})
         print(d["line"])
         print(f"{len(d['questions'])} questions for you, {sum(c['state'] == 'live' for c in d['changes'])} changes live, {len(d['ideas'])} ideas")
@@ -365,6 +369,21 @@ def loop_line(r: dict) -> str:
     met = sum(bool(k["met"]) for k in r["checks"])
     left = f", {max(0, round((r['deadline'] - time.time()) / 60))} min left" if r["status"] == "running" else ""
     return f"{r['status']}, pass {r['pass']}, {met} of {len(r['checks'])} checks{left}"
+
+
+def upkeep_cmd(args) -> None:
+    d = call("POST", "/upkeep", {}) if args.now else call("GET", "/upkeep")
+    if not d.get("ran"):
+        sys.exit("It hasn't run yet.")
+    print(f"Last ran {time.strftime('%d %b %H:%M', time.localtime(d['ran']))}.")
+    w = d.get("swept") or {}
+    print(f"Stopped before deleting anything: {w['refused']}." if w.get("refused") else
+          f"Cleared {w['removed']} leftover{'' if w['removed'] == 1 else 's'} ({w['bytes'] / 1e6:.1f} MB)." if w.get("removed") else "Nothing to clear.")
+    for f in d["flags"]:
+        print(f"- {f['text']} ({f['where']})")
+    z = d["sizes"]
+    mb = lambda k: f"{z.get(k, 0) / 1e6:.0f} MB"
+    print(f"Space used: chats {mb('chats')}, skills {mb('skills')}, self-improvement {mb('self_improvement')}, logs {mb('logs')}.")
 
 
 def skills_cmd(args) -> None:

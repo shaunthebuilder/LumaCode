@@ -44,6 +44,7 @@ def test_an_ordinary_change_passes(repo):
 @pytest.mark.parametrize("f,old,new,says", [
     ("lumacode/policy.py", "1", "2", "safety rules"),
     ("lumacode/improve/guard.py", "", "X = 1\n", "safety rules"),
+    ("lumacode/upkeep.py", "", "X = 1\n", "safety rules"),
     ("lumacode/daemon.py", "return x", "return True", "keeps LumaCode safe"),
     ("lumacode/daemon.py", '@r.get("/b")\n', "", "removes a route (/b)"),
     ("pyproject.toml", "[project]", "[project]\ndependencies = ['x']", "depends on"),

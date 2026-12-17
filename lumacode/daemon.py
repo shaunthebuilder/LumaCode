@@ -29,7 +29,7 @@ from pathlib import Path
 import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import apps, browser, clones, crafts, memory, models, outputs, settings_api, skills
+from . import apps, browser, clones, crafts, memory, models, outputs, settings_api, skills, upkeep
 from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, LOG_FILE, PORT, PYTHON, QWEN_HOME_TEMPLATE,
@@ -1911,6 +1911,14 @@ class Daemon:
             except ValueError as e:
                 return web.json_response({"error": str(e)}, status=400)
 
+        @r.get("/upkeep")
+        async def upkeep_get(req):
+            return web.json_response(upkeep.last())
+
+        @r.post("/upkeep")
+        async def upkeep_run(req):
+            return web.json_response(await asyncio.to_thread(upkeep.run, self.tools))
+
         @r.get("/settings")
         async def settings_get(req):
             return web.json_response({"voice_skill": crafts.load_settings().get("voice_skill")})
@@ -2017,9 +2025,11 @@ class Daemon:
             self._tidying = asyncio.create_task(self._tidy())
             self.self_work = self_work.Improver(self)
             self._improving = asyncio.create_task(self.self_work.run())
+            self._upkeeping = asyncio.create_task(self._upkeep())
 
         async def gw_stop(_):
             self._tidying.cancel()
+            self._upkeeping.cancel()
             self.self_work.awake.keep(False)
             await self.gw.stop()
             if getattr(self, "webproxy", None):
@@ -2034,6 +2044,19 @@ class Daemon:
         if getattr(self, "_standby", None):
             self._standby.cancel()
         self._standby = asyncio.get_running_loop().create_task(self._standby_after(STANDBY_AFTER if after is None else after))
+
+    async def _upkeep(self) -> None:
+        await asyncio.sleep(600)
+        while True:
+            if crafts.load_settings().get("upkeep", True) is False:
+                await asyncio.sleep(3600); continue
+            if not self._all_idle():
+                await asyncio.sleep(1800); continue
+            try:
+                await asyncio.to_thread(upkeep.run, self.tools)
+            except Exception:
+                log.exception("upkeep failed")
+            await asyncio.sleep(86400)
 
     def _all_idle(self) -> bool:
         me = getattr(self, "self_work", None)  # its trial runs use the model without a chat here

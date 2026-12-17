@@ -2346,7 +2346,7 @@ async function renderSettings() {
   }
   p.append(th, el("h3", "", "Model"));
   const mb = el("div", "item"); mb.id = "model-box"; p.append(mb); renderModel();
-  p.append(cloudSettings(), searchSettings(), browserSettings(), memorySettings());
+  p.append(cloudSettings(), searchSettings(), browserSettings(), memorySettings(), upkeepSettings());
   p.append(el("h3", "", "Skills"), el("p", "muted", "Skills that are on are used automatically when a task fits them. Type / in a prompt to pick one yourself. Changes apply to new tasks."));
   const holder = el("div"); p.append(holder);
   let list;
@@ -2579,6 +2579,31 @@ function memorySettings() {
       for (const y of x.lines) c.append(line(c, y, x.dir));
       c.append(m);
     }
+    return out;
+  });
+}
+
+function upkeepSettings() {
+  return setSection("Upkeep", "Once a day LumaCode clears leftovers of its own that nothing uses again. Anything that would change what it knows or can do is listed here for you to decide, never changed by itself.", "/upkeep", (d, show) => {
+    const out = [], c = el("div", "item"), msg = el("div", "error-text");
+    msg.setAttribute("role", "alert");
+    if (!d.ran) c.append(el("div", "muted", "It hasn't run yet. It runs 10 minutes after LumaCode starts, once nothing is busy."));
+    else {
+      const w = d.swept || {};
+      c.append(el("div", "muted", `Last ran ${new Date(d.ran * 1000).toLocaleString()}.`));
+      c.append(el("div", "", w.refused ? `Stopped before deleting anything: ${w.refused}.` : w.removed ? `Cleared ${w.removed} ${w.removed === 1 ? "leftover" : "leftovers"} (${fmtSize(w.bytes)}).` : "Nothing to clear."));
+      if (!d.flags.length) c.append(el("div", "", "Nothing needs you."));
+      for (const f of d.flags) { const r = el("div", "mem-row"); r.append(el("span", "mem-line", f.text + " "), el("span", "muted", `(${f.where})`)); c.append(r); }
+      const z = d.sizes || {};
+      c.append(el("div", "muted small", `Space used: chats ${fmtSize(z.chats || 0)}, skills ${fmtSize(z.skills || 0)} (copies share most of their bytes with the source), self-improvement ${fmtSize(z.self_improvement || 0)}, logs ${fmtSize(z.logs || 0)}.`));
+    }
+    const row = el("div", "row");
+    row.append(setBtn("Check now", "btn", async (b) => {
+      b.disabled = true; msg.textContent = "";
+      try { show(await api("POST", "/upkeep")); }
+      catch (e) { msg.textContent = String(e.message || e); b.disabled = false; }
+    }));
+    c.append(row, msg); out.push(c);
     return out;
   });
 }

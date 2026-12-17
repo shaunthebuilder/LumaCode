@@ -13,7 +13,7 @@ from pathlib import Path
 LINES, FILES = 250, 5
 
 # LumaCode's own safety rules, and the tests it's judged by. It may suggest changes here, never make them by itself.
-PROTECTED = ("policy.toml", "lumacode/policy.py", "lumacode/reviewer.py", "lumacode/outside.py", "lumacode/keys.py", "lumacode/webproxy.py",
+PROTECTED = ("policy.toml", "lumacode/policy.py", "lumacode/reviewer.py", "lumacode/outside.py", "lumacode/keys.py", "lumacode/webproxy.py", "lumacode/upkeep.py",
              "lumacode/improve/", "launchd/", "qwen.sh", "eval/battery/", "bin/", "templates/", ".git", "conftest.py", "tests/conftest.py")
 PROTECTED_FUNCTIONS = {
     "lumacode/daemon.py": ("gateway", "resolve_approval", "_srt_settings", "_argv", "address", "forget_key", "guard", "can_send_back", "main"),
