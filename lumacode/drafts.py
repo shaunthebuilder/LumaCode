@@ -8,7 +8,7 @@ import json
 import re
 import sys
 
-from . import config, crafts
+from . import config, crafts, ground
 
 FORMATS = ("email", "message", "post", "letter", "text")
 FIELDS = ("title", "subject", "to", "cc")
@@ -147,6 +147,9 @@ def recap(meta: dict) -> str:
 async def call(sess, args: dict) -> str:
     d = put(sess.meta, args)
     fix = faults(d) + await voice_faults(d)
+    bad = ground.ungrounded(d["text"], ground.corpus(sess.meta["dir"], sess))
+    if bad:
+        fix += [f"figure '{x}' is in nothing the user gave or you read" for x in bad]
     if save := getattr(sess, "save", None):
         save()
     await sess.emit("draft", {**d, "words": len(re.findall(r"\w[\w'’.-]*", d["text"])), "notes": fix})
@@ -157,4 +160,6 @@ async def call(sess, args: dict) -> str:
     if fix and key not in asked:
         asked.add(key)
         r["fix"], r["note"] = fix, "Shown to the user in a card. Mend only these: call draft once more with this id and the whole text, then end your turn."
+    if bad:
+        r["ungrounded"] = bad  # a figure no source holds is the owner's to check, not the model's to guess at
     return json.dumps(r, separators=(",", ":"), ensure_ascii=False)

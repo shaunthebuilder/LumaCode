@@ -12,7 +12,7 @@ import re
 import time
 from pathlib import Path
 
-from . import drafts, memory
+from . import drafts, ground, memory
 
 KINDS = ("write", "build", "research")  # only how the skills registry stores on (any) and off (none)
 # Read-only tools stay on: Qwen Code turns an excluded tool into a shell deny rule too,
@@ -378,6 +378,7 @@ async def _deck(sess, name: str, args: dict) -> str | list[dict]:
         return args[k]
     if name == "deck_build":
         r = await asyncio.to_thread(deck.build, s("spec_path"), s("out_path"), root)
+        r = await asyncio.to_thread(ground.check, root, sess, s("spec_path"), r)
         await sess.emit("artifact", {"path": r["path"], "kind": "pptx", "pngs": []})
     elif name == "deck_check":
         r = await asyncio.to_thread(deck.check, s("path"), root)
@@ -402,6 +403,7 @@ async def _doc(sess, name: str, args: dict) -> str | list[dict]:
         return args[k]
     if name == "doc_build":
         r = await asyncio.to_thread(doc.build, s("spec_path"), s("out_path"), root)
+        r = await asyncio.to_thread(ground.check, root, sess, s("spec_path"), r)
         await sess.emit("artifact", {"path": r["path"], "kind": "docx", "pngs": []})
     elif name == "doc_check":
         r = await asyncio.to_thread(doc.check, s("path"), root)
@@ -506,6 +508,10 @@ async def _web(sess, name: str, args: dict) -> str:
     if not sess.meta.get("tainted"):
         sess.meta["tainted"] = True
         await sess.emit("notice", {"text": f"Read {urlparse(r['url']).hostname}: page text is treated as data"})
+    if not hasattr(sess, "ground"):
+        sess.ground = []  # what a page said is a source a figure can point back to
+    if len(sess.ground) < 12:
+        sess.ground.append(str(r.get("text") or "")[:20_000])
     return json.dumps(r, separators=(",", ":"), ensure_ascii=False)
 
 
