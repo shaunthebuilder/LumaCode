@@ -2,7 +2,7 @@
 # Build LumaCode.app, zip it at the repo root, install to /Applications.
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION=0.8
+VERSION=0.9
 APP=build/LumaCode.app
 ROOT=..
 
