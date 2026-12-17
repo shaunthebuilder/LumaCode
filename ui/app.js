@@ -818,7 +818,7 @@ function palActions() {
     { label: "Start a loop", hint: "Work for a set time", run: () => { goHome(); setLoop("h", true); $("h-input").focus(); } },
     { label: "Open approvals", hint: state.pending.size ? `${state.pending.size} waiting` : "", run: () => showPanel("inbox") },
     { label: "Open settings", hint: "", run: () => showPanel("settings") },
-    ...(si.pulse ? [{ label: "Open Self-Improvement", hint: "", run: () => showPanel("self") }] : []),
+    ...selfPalette(),
     { label: "Show or hide the preview", hint: "", run: () => setPreviewOpen($("preview").hidden) },
     { label: isDark() ? "Switch to the light theme" : "Switch to the dark theme", hint: "", run: () => setTheme(isDark() ? "light" : "dark") },
   ];

@@ -164,9 +164,9 @@ To start the daemon at login: `luma daemon install` (and `luma daemon uninstall`
 
 ## LumaCode improves itself
 
-**Self-Improvement**, at the top of the sidebar, is a standing project in which LumaCode works on its own code at night. Switch it on there, or with `bin/luma self on`.
+**Self-Improvement**, at the top of the sidebar, is a standing project in which LumaCode works on its own code, at night or at any time. Choose Off, Nights or Any time there, or with `bin/luma self nights|anytime|off`.
 
-**When.** Between 11 pm and 5 am, only on mains power, and only after you've been away for 10 minutes. It keeps the Mac awake for that; a closed lid still puts it to sleep. Touch the Mac and it stops within seconds, then carries on the next time you're away.
+**When.** Nights: between 11 pm and 5 am, only on mains power, after you've been away for 10 minutes. Any time: on mains power, after 5 quiet minutes, day or night. It keeps the Mac awake while it may work; a closed lid still puts it to sleep. Touch the Mac or unplug it and it stops within seconds, then carries on by itself. The page also sets its effort: extra high by default, or the model's everyday one.
 
 **What it does.** It picks one small thing in one of eight areas: the harness itself, design taste, documents and writing, speed, the cache, model settings, code, and what went wrong in real use. It makes the change in a copy of its own, runs every test there, and then has to show that the change is better: a new test that the old version fails, the same real tasks done before and after, or measured time. Most attempts fail that, and are dropped. When it runs short of ideas it reads the web, and keeps only lessons from pages it really opened.
 
@@ -192,7 +192,7 @@ The project is the folder `~/LumaCode/lumacode-self-improvement`: `CHARTER.md` s
 ```
 bin/          luma and lumad launchers
 lumacode/     the Python package (daemon, CLI, gateways, policy, memory)
-lumacode/improve/  how LumaCode improves itself at night
+lumacode/improve/  how LumaCode improves itself, at night or at any time
 launchd/      login-item template
 memory/       profile.example.md, the template for your profile
 prompts/      system prompts

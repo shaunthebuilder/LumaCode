@@ -66,7 +66,7 @@ Rules:
 - No new dependencies. No names of real people, real folders or email addresses. No em dashes.
 - Don't commit, don't write notes or summary files, and leave no files behind that don't belong in the repository.
 
-When the change and its test are in place, say in one or two sentences what is different now for someone using LumaCode."""
+When the change and its test are in place, end your reply with one line that starts with "For you:" and says in one plain sentence what's different now for someone using LumaCode. No file names, no test names."""
 
 TEST_RULE = "Write the test first, run it and see it fail. Then make the change and see it pass"
 NO_TEST_RULE = "If the change can be checked by a test, add one"

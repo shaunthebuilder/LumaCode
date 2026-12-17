@@ -1,4 +1,4 @@
-"""The night: LumaCode picks something to improve in itself, builds it in a copy, proves it's better, and keeps it or not.
+"""The work: LumaCode, at night or at any time, picks something to improve in itself, builds it in a copy, proves it's better, and keeps it or not.
 
 The model reads, plans and builds. Everything that decides is code: what to work on, whether the owner has to be asked,
 whether it passed, and whether it's better. An attempt is saved after each step, so it survives the owner coming back,
@@ -20,14 +20,14 @@ from pathlib import Path
 from .. import checks, config, models
 from . import guard, live, signals, trial, when, words
 from .guard import git
-from .store import Book, areas, clip
+from .store import EFFORTS, MODES, Book, areas, clip
 
 log = logging.getLogger("lumacode.improve")
 
 ROUNDS = 3             # times the checks may send a change back
 ATTEMPT_MAX = 100      # minutes of work on one idea
 START_LEFT = 35        # minutes the night must have left to begin another idea
-TURN = 25              # minutes a single turn of the model may take
+TURN = 40              # minutes a single turn of the model may take
 PAIRS = 8              # comparisons of real work before and after, at most
 WIN, LOSE = 4, -1      # the lead at which a change is kept, or given up
 FASTER = 0.92          # what time or reading has to fall to
@@ -58,7 +58,9 @@ class Improver:
         self.awake, self.job, self.landing = when.Awake(), None, None
         self.forced = time.time() + 60 * float(os.environ.get("LUMA_SELF_TRY") or 0)  # a supervised trial by day, for a test copy of LumaCode
         self.why = "off"
+        self.lock, self.power = asyncio.Lock(), False  # switch() and run() both call tick()
         self.chat = None         # the chat that's working now
+        self.began = 0.0         # when the piece of work it's on now began, for the page
 
     # ---- when it works ------------------------------------------------------------------
     async def run(self) -> None:
@@ -71,11 +73,19 @@ class Improver:
                 await self.tick()
             except Exception:
                 log.exception("self-improvement")
-            await asyncio.sleep(3 if self.working else 15)
+            await asyncio.sleep(3 if self.working else 5 if self.awake.p else 15)  # so that unplugging is noticed within 5 seconds
+
+    @property
+    def mode(self) -> str:
+        return self.book.d["mode"]
 
     @property
     def on(self) -> bool:
-        return bool(self.book.d["on"])
+        return self.mode != "off"
+
+    @property
+    def anytime(self) -> bool:
+        return self.mode == "anytime"
 
     @property
     def working(self) -> bool:
@@ -86,22 +96,41 @@ class Improver:
 
     def left(self) -> float:
         """Minutes it may still work."""
-        return max(when.minutes_left() if self.on else 0, (self.forced - time.time()) / 60)
+        return max(1440 if self.anytime else when.minutes_left() if self.on else 0, (self.forced - time.time()) / 60)
 
     async def tick(self) -> None:
-        self.awake.keep(self.on and when.soon() and await asyncio.to_thread(when.plugged_in))
-        if self.forced > time.time():
-            self.why = "" if await asyncio.to_thread(when.plugged_in) and not self.others() else "Waiting for power, or for your own task to finish."
-        elif not self.on:
-            self.why = "off"
-        else:
-            self.why = await asyncio.to_thread(when.held_back, self.working, self.others())
-        if self.why and self.working:
-            await self.halt()
-        if not self.why and not self.working and self.left() > 0 and not (self.book.d.get("tonight") or {}).get("finished"):
-            self.job = asyncio.create_task(self.night())
-        if self.left() <= 0 and not self.working and self.book.d.get("tonight"):
+        async with self.lock:
+            self.power = await asyncio.to_thread(when.plugged_in)
+            done = (self.book.d.get("tonight") or {}).get("finished")  # nothing left to do, so the Mac may sleep
+            self.awake.keep(self.power and not done and (self.anytime or (self.mode == "nights" and when.soon())))
+            if self.forced > time.time():
+                self.why = "" if self.power and not self.others() else "Waiting for power, or for your own task to finish."
+            elif not self.on:
+                self.why = "off"
+            else:
+                self.why = await asyncio.to_thread(when.held_back, self.working, self.others(), self.mode)
+            if self.why and self.working:
+                await self.halt()
+            if not self.working:
+                self.roll()
+            if not self.why and not self.working and self.left() > 0 and not (self.book.d.get("tonight") or {}).get("finished"):
+                self.job = asyncio.create_task(self.night())
+            if self.left() <= 0 and not self.working and self.book.d.get("tonight"):
+                self.end_night()
+            # the service's own caffeinate, started for the improvement chats, was only re-checked when a chat started or ended, which is while the work
+            # still counts as running, so it was never let go and the Mac stayed awake all day after a night
+            self.d.keep_awake()
+
+    def roll(self) -> None:
+        """Any time runs across days: a new day gets a report and a record of its own."""
+        if self.anytime and (t := self.book.d.get("tonight")) and when.day(t["started"]) != when.day(time.time()):
             self.end_night()
+
+    def record(self) -> dict:
+        """The open record of this stretch of work, made if there is none."""
+        if not self.book.d.get("tonight"):
+            self.book.d["tonight"] = {"started": time.time(), "tried": 0, "landed": 0, "asked": 0, "dropped": 0, "lines": []}
+        return self.book.d["tonight"]
 
     async def halt(self) -> None:
         """Step aside: end what runs, keep what's done, and give the memory back."""
@@ -121,10 +150,10 @@ class Improver:
         self.awake.keep(False)
 
     async def night(self) -> None:
-        t = self.book.d["tonight"] = self.book.d.get("tonight") or {"started": time.time(), "tried": 0, "landed": 0, "asked": 0, "dropped": 0, "lines": []}
-        trouble, self.book.d["reading"] = 0, None
+        trouble, self.book.d["reading"], done = 0, None, "time"
         while self.left() > 0:
-            t0, area = time.monotonic(), None
+            self.roll()
+            t, t0, area, self.began = self.record(), time.monotonic(), None, time.time()
             try:
                 await self.prepare()
                 await self.close_chats()
@@ -134,7 +163,10 @@ class Improver:
                         continue
                     if self.left() < START_LEFT:
                         break
-                    kind, what = self.book.choose() or ("think", self.book.owed()[0])
+                    kind, what = self.book.choose() or ("think", self.book.to_think())
+                    if what is None:
+                        done = "empty"
+                        break
                     if kind != "idea":
                         area = what
                         await (self.study(what) if kind == "study" and areas()[what]["study"] else self.think(what))
@@ -156,7 +188,8 @@ class Improver:
                 if up and (a := self.book.d["attempt"]):
                     self.finish(a, "open", f"It stopped with an error: {clip(e, 160)}")
                 if trouble >= 3:
-                    t["lines"].append("It stopped for the night after three errors in a row.")
+                    t["lines"].append("It stopped after three errors in a row.")
+                    done = "trouble"
                     break
                 await asyncio.sleep(20 if up else 180)
             finally:
@@ -165,7 +198,7 @@ class Improver:
                     if a := self.book.d["attempt"]:
                         a["minutes"] += m
                     self.book.took(area, m)
-        t["finished"] = True
+        self.record()["finished"] = done
         self.book.save()
         await self.close_chats()
         self.d.schedule_standby(5)
@@ -180,15 +213,18 @@ class Improver:
     def end_night(self) -> None:
         """Write the report. It's the first thing the owner sees in the morning."""
         t, self.book.d["tonight"] = self.book.d["tonight"], None
+        self.forced = 0.0
+        if not t["lines"]:  # a short stretch that finished nothing isn't worth a report
+            self.book.save()
+            return
         n = lambda k, one, many: f"{t[k]} {one if t[k] == 1 else many}"
         bits = [n("landed", "change went live", "changes went live") if t["landed"] else "Nothing went live", n("asked", "question for you", "questions for you") if t["asked"] else "",
                 f"{t['dropped']} tried and not kept" if t["dropped"] else ""]
         line = ", ".join(b for b in bits if b) + "."
         row = {"started": t["started"], "ended": time.time(), "line": line, **{k: t[k] for k in ("tried", "landed", "asked", "dropped")}}
         self.book.d["nights"] = [row] + self.book.d["nights"][:59]
-        self.forced = 0.0
         self.book.save()
-        self.book.journal(f"## {time.strftime('%A %d %B %Y', time.localtime(t['started']))}\n\n{line}\n\n" + "\n".join(f"- {x}" for x in t["lines"]))
+        self.book.journal(f"## {time.strftime('%A %d %B %Y', time.localtime(t['started']))}, from {when.spoken(time.strftime('%H:%M', time.localtime(t['started'])))}\n\n{line}\n\n" + "\n".join(f"- {x}" for x in t["lines"]))
         self.tidy_up()
 
     def tidy_up(self) -> None:
@@ -212,20 +248,25 @@ class Improver:
     # ---- what the owner sees and decides ------------------------------------------------------
     def state(self) -> dict:
         """The switch and one sentence about what it's doing, for the page and the sidebar."""
-        now, starts = self.now(), when.spoken(when.hours()[0])
+        now, starts, fin = self.now(), when.spoken(when.hours()[0]), (self.book.d.get("tonight") or {}).get("finished")
         if self.working and now:
             state, line = "working", f"{now['stage']}: {now['title']}"
         elif self.working:
             state, line = "working", "Choosing what to do next."
         elif not self.on:
-            state, line = "off", "It's switched off."
-        elif not when.minutes_left():
+            state, line = "off", "Off. It does nothing, and the Mac sleeps as usual."
+        elif not self.anytime and not when.minutes_left():
             state, line = "waiting", f"Starts at {starts}, if the Mac is plugged in and you're away."
-        elif (self.book.d.get("tonight") or {}).get("finished"):
+        elif fin and not self.anytime:
             state, line = "waiting", f"Done for tonight. It starts again at {starts}."
+        elif fin:
+            state, line = "waiting", "Out of ideas for now. Add one below, or it looks again tomorrow." if fin == "empty" else \
+                "Stopped after three errors in a row. It tries again tomorrow, or when you switch it off and on."
         else:
             state, line = "paused", self.why if self.why not in ("", "off") else "Starting."
-        return {"on": self.on, "state": state, "line": line}
+            if self.anytime and self.why.startswith("Starts once you've been away"):
+                state = "waiting"
+        return {"on": self.on, "mode": self.mode, "awake": bool(self.awake.p), "state": state, "line": line}
 
     def now(self) -> dict | None:
         a, r = self.book.d.get("attempt"), self.book.d.get("reading")
@@ -237,12 +278,22 @@ class Improver:
         stage, step = STEPS[a["stage"]]
         return {"title": a["title"], "area": a["area"], "stage": stage, "step": step, "steps": len(STEPS), "since": a["since"], "chat": a["chat"]}
 
-    async def switch(self, on: bool) -> None:
-        if on:
+    async def switch(self, mode: str) -> None:
+        if mode not in MODES:
+            raise ValueError("That isn't a mode.")
+        if mode != "off":
             await asyncio.to_thread(self.book.set_up)
-        self.book.d["on"] = on
+        if mode != self.mode and (t := self.book.d.get("tonight")):
+            t.pop("finished", None)
+        self.book.d["mode"] = mode
         self.book.save()
         await self.tick()
+
+    def set_effort(self, v: str) -> None:
+        if v not in EFFORTS:
+            raise ValueError("That isn't an effort.")
+        self.book.d["effort"] = v
+        self.book.save()
 
     async def answer(self, q: dict, yes: bool, note: str) -> None:
         """The owner's answer to a question."""
@@ -414,7 +465,7 @@ class Improver:
             mine = [f for f in files if f.startswith(guard.PROTECTED)]
             if plan.get("ask_owner") or mine:
                 raise Ask(str(plan.get("ask_owner") or f"This would change LumaCode's own safety rules or tests ({', '.join(mine)}). May it?"),
-                          f"{idea['why']} Plan: {plan['change']}", str(plan.get("if_yes") or "It's built and tested the next night."))
+                          f"{idea['why']} Plan: {plan['change']}", str(plan.get("if_yes") or "It's built and tested the next time it works."))
         self.stage(a, "build")
 
     # -- 2. make the change
@@ -430,7 +481,10 @@ class Improver:
                                       test_rule=words.TEST_RULE if p["proof"] == "test" else words.NO_TEST_RULE)
         a["told"] = True
         self.book.save()
-        a["said"] = clip(await self.say(s, text), 400)
+        reply = await self.say(s, text)
+        a.setdefault("said", clip(reply, 400))  # a fix round's reply doesn't describe the change
+        if said := [x.strip() for x in re.findall(r"for you:[ \t]*([^\n]*)", reply.replace("*", ""), re.I) if x.strip()]:
+            a["about"] = clip(said[-1], 240)
         a.pop("problems", None)
         self.stage(a, "check")
 
@@ -640,7 +694,7 @@ class Improver:
             pictures = [p for p in (first, second) if p]
             parts = "They are the two pictures, in that order.\n" if len(pictures) == 2 else f"FIRST\n{clip_text(t1)}\n\nSECOND\n{clip_text(t2)}\n"
             try:
-                j = checks.parse_json(await checks.ask(words.WHICH.format(job=job, parts=parts, taste=("What this person chose before:\n" + lines(taste)) if taste else ""),
+                j = checks.parse_json(await self.judge(words.WHICH.format(job=job, parts=parts, taste=("What this person chose before:\n" + lines(taste)) if taste else ""),
                                                        pictures if len(pictures) == 2 else ()))
             except ValueError:
                 return 0, ""
@@ -653,7 +707,7 @@ class Improver:
         b, s = self.book, idea.get("setting")
         asks = list(dict.fromkeys(a.get("asks", [])))
         c = {"id": a["idea"], "idea": a["idea"], "title": idea["title"], "area": idea["area"], "what": a.get("said") or idea["what"], "proof": a.get("proof", ""),
-             "measures": a.get("measures", []), "shots": a.get("shots", []), "files": a.get("files", []), "lines": a.get("lines", 0), "chat": a.get("chat"),
+             "about": a.get("about") or idea["why"], "measures": a.get("measures", []), "shots": a.get("shots", []), "files": a.get("files", []), "lines": a.get("lines", 0), "chat": a.get("chat"),
              "base": a["base"], "state": "waiting", "landed": 0, **({"setting": s} if s else {"ref": f"refs/heads/ready/{a['idea']}"})}
         if not s:
             git(b.work, "branch", "-f", f"ready/{a['idea']}", f"self/{a['idea']}")
@@ -794,7 +848,7 @@ class Improver:
         b.d["reading"] = {"title": f"Looking for ideas: {area['name']}", "area": name, "since": time.time()}
         use = await asyncio.to_thread(signals.real_use)
         try:
-            j = checks.parse_json(await checks.ask(words.THINK.format(
+            j = checks.parse_json(await self.judge(words.THINK.format(
                 area=area["name"], goal=area["goal"], hint=area["hint"], signals=signals.told(name, b.work, use) or "Nothing for this area.",
                 files=signals.file_map(b.work, area["files"]), history=lines(titles(b, name)), taste=lines(b.taste()),
                 proofs="; ".join(words.PROOFS[p].format(tasks=", ".join(area["tasks"])) for p in area["proof"] if p in words.PROOFS))))
@@ -821,8 +875,18 @@ class Improver:
             raise Again("Its chat is gone.")
         return self.chat
 
+    async def judge(self, prompt: str, images=()) -> str:
+        """checks.ask, thinking as long as the chosen effort allows."""
+        if self.book.d["effort"] == "xhigh":
+            return await checks.ask(prompt, images, effort="xhigh", max_tokens=16000, timeout=900)
+        return await checks.ask(prompt, images)
+
     async def say(self, s, text: str) -> str:
         """One message and the model's whole reply."""
+        if self.book.d["effort"] == "xhigh":
+            s.meta["reasoning_effort"] = "xhigh"
+        else:
+            s.meta.pop("reasoning_effort", None)
         await s.submit(text)
         w = s.worker
         try:

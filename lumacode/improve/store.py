@@ -21,6 +21,9 @@ FOLDER = config.DATA / "self-improvement" if os.environ.get("LUMACODE_HOME") els
 FORTNIGHT = 14 * 86400
 TRIES = 2          # an idea that failed this often is closed
 STUDY_EVERY = 4 * 86400
+THINK_EVERY = 20 * 3600  # an area is thought over again no sooner than this
+MODES = ("off", "nights", "anytime")
+EFFORTS = ("xhigh", "default")
 FEW = 3            # fewer open ideas than this in an area, and it looks for more
 SOURCES = {"signals", "web", "you", "review", "model"}
 
@@ -50,10 +53,18 @@ class Book:
         self.dir = self.root / ".state"
         self.file = self.dir / "state.json"
         self.work, self.base, self.shots = self.root / "work", self.dir / "base", self.dir / "shots"
-        self.d: dict = {"on": False, "ideas": [], "questions": [], "changes": [], "nights": [], "studied": {}, "spent": [], "attempt": None,
+        self.d: dict = {"mode": "off", "effort": "xhigh", "ideas": [], "questions": [], "changes": [], "nights": [], "studied": {}, "spent": [], "attempt": None,
                         "tonight": None}
         if self.file.exists():
-            self.d.update(json.loads(self.file.read_text()))
+            d = json.loads(self.file.read_text())
+            if "mode" not in d:  # an older record has a plain switch
+                d["mode"] = "nights" if d.get("on") else "off"
+            d.pop("on", None)
+            self.d.update(d)
+            if self.d["mode"] not in MODES:
+                self.d["mode"] = "off"
+            if self.d["effort"] not in EFFORTS:
+                self.d["effort"] = "xhigh"
 
     def set_up(self) -> None:
         """Make the project folder the first time, and give it the first ideas."""
@@ -118,6 +129,10 @@ class Book:
             if mine:
                 return "idea", mine[0]
         return None
+
+    def to_think(self) -> str | None:
+        """The area furthest behind that hasn't been thought over today, or None when there's nothing left to do."""
+        return next((a for a in self.owed() if time.time() - self.d["studied"].get(a, 0) > THINK_EVERY), None)
 
     def took(self, area: str, minutes: float) -> None:
         self.d["spent"] = [x for x in self.d["spent"] if x[0] > time.time() - FORTNIGHT] + [[time.time(), area, round(minutes, 1)]]

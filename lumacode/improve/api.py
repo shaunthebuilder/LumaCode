@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 
 from aiohttp import web
 
+from .. import models
 from . import live, when
-from .store import alike, areas
+from .store import FORTNIGHT, MODES, alike, areas
 
 log = logging.getLogger("lumacode.improve")
 WORDS = {  # what an idea typed by the owner is about; nothing found means the harness itself
@@ -26,20 +28,46 @@ def area_of(text: str) -> str:
     return best if said & set(WORDS[best].split()) else "ux"
 
 
+def worked(d: dict, began: float = 0) -> list[list[float]]:
+    """The stretches of the last 24 hours it worked, oldest first; those less than 5 minutes apart are one. `began`: it's working now, since then."""
+    out, now = [], time.time()
+    rows = [*d["spent"], *([[now, "", (now - began) / 60]] if began else [])]
+    for end, _, m in sorted((x for x in rows if x[0] > now - 86400), key=lambda x: x[0]):
+        if out and end - m * 60 - out[-1][1] < 300:
+            out[-1][1] = end
+        else:
+            out.append([end - m * 60, end])
+    return out
+
+
+def log(d: dict) -> list[dict]:
+    """What happened in the last 24 hours, oldest first."""
+    rows = [{"t": c["landed"], "kind": "live", "title": c["title"]} for c in d["changes"] if c["state"] in ("live", "undone", "returned")]
+    rows += [{"t": q["created"], "kind": "asked", "title": q["title"]} for q in d["questions"]]
+    rows += [{"t": x.get("closed", 0), "kind": "dropped", "title": x["title"]} for x in d["ideas"] if x["status"] == "dropped"]
+    return sorted((r for r in rows if r["t"] > time.time() - 86400), key=lambda r: r["t"])
+
+
 def view(me) -> dict:
     """Everything the page shows."""
     b, d, every = me.book, me.book.d, areas()
     live_now = [c for c in d["changes"] if c["state"] in ("live", "undone", "returned")]
     pick = lambda row, *keys: {k: row.get(k) for k in keys}
+    ideas = {x["id"]: x for x in d["ideas"]}
+    spent = lambda a: round(sum(m for t, area, m in d["spent"] if area == a and t > time.time() - FORTNIGHT))
+    rec = d.get("tonight")
     closed = sorted((x for x in d["ideas"] if x["status"] in ("dropped", "declined")), key=lambda x: -x.get("closed", 0))
     return {
-        **me.state(), "now": me.now(), "window": dict(zip(("from", "to"), when.hours())), "folder": str(b.root),
+        **me.state(), "now": me.now(), "effort": d["effort"], "effort_default": models.find(None).get("effort") or "medium",
+        "gates": {"power": bool(me.power), "awake": bool(me.awake.p), "busy": me.others(), "away_min": when.quiet_needed(me.mode) // 60},
+        "run": pick(rec, "started", "tried", "landed", "asked", "dropped") if rec and (me.working or rec["lines"]) else None,
+        "plan": when.ahead(me.mode), "worked": worked(d, me.began if me.working else 0), "log": log(d), "window": dict(zip(("from", "to"), when.hours())), "folder": str(b.root),
         "questions": [pick(q, "id", "title", "area", "text", "why", "yes", "no", "made", "shots", "chat", "files", "lines", "created") for q in d["questions"]],
-        "changes": [pick(c, "id", "title", "area", "what", "proof", "measures", "state", "landed", "chat", "shots")
+        "changes": [{**pick(c, "id", "title", "area", "what", "proof", "measures", "state", "landed", "chat", "shots"), "about": c.get("about") or (ideas.get(c["idea"]) or {}).get("why") or ""}
                     for c in sorted(live_now, key=lambda c: -c["landed"])[:60]],
         "ideas": [pick(x, "id", "title", "area", "why", "source", "links", "next") for x in b.open_ideas()],
         "dropped": [{**pick(x, "id", "title", "area"), "why": (x["notes"] or [""])[-1], "ts": x.get("closed", 0)} for x in closed[:40]],
-        "areas": [{"id": a, "name": v["name"], "goal": v["goal"], "live": sum(c["area"] == a and c["state"] == "live" for c in d["changes"]),
+        "areas": [{"id": a, "name": v["name"], "goal": v["goal"], "minutes": spent(a), "live": sum(c["area"] == a and c["state"] == "live" for c in d["changes"]),
                    "tried": sum(x["area"] == a and x["status"] not in ("open", "waiting") for x in d["ideas"]),
                    "lessons": sum(x.startswith("- ") for x in b.lessons(a).splitlines())} for a, v in every.items()],
         "nights": d["nights"][:30]}
@@ -83,7 +111,15 @@ def add_routes(r: web.RouteTableDef, daemon) -> None:
 
     @route("post", "/self")
     async def switch(me, req, body):
-        await me.switch(bool(body.get("on")))
+        mode, effort = body.get("mode", ("nights" if body["on"] else "off") if "on" in body else None), body.get("effort")
+        if mode is None and effort is None:
+            raise ValueError("Say a mode or an effort.")
+        if mode is not None and mode not in MODES:
+            raise ValueError("That isn't a mode.")
+        if effort is not None:
+            me.set_effort(effort)
+        if mode is not None:
+            await me.switch(mode)
         return view(me)
 
     @route("post", "/self/ideas")
@@ -102,6 +138,9 @@ def add_routes(r: web.RouteTableDef, daemon) -> None:
             me.book.save()
         else:
             made = me.book.add_idea(title, area, "The owner asked for it.", text, "you", gain=5, sure=4, effort=2, next=True)
+        if (t := me.book.d.get("tonight")) and t.get("finished") == "empty":
+            del t["finished"]
+            me.book.save()
         return {"idea": (made or old)["id"]}
 
     @route("post", "/self/ideas/{id}")

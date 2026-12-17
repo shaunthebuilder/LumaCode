@@ -1,6 +1,7 @@
 """Whole nights with a made-up model on a small repository: what's kept, asked and dropped, and what a person's answer does."""
 import asyncio
 import json
+import re
 import subprocess
 import time
 from contextlib import asynccontextmanager
@@ -10,7 +11,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from lumacode import checks, config, crafts, daemon as dm, mcp_http, models
-from lumacode.improve import live, store, trial, when, work
+from lumacode.improve import api, live, store, trial, when, work
 
 PLAN = {"already_there": "", "files": ["scripts/count.py"], "change": "count() skips empty rows.", "proof": "test", "test": "tests/test_count.py", "ask_owner": "", "if_yes": ""}
 
@@ -64,6 +65,9 @@ class Home:
     def schedule_standby(self, after=None):
         self.standby += 1
 
+    def keep_awake(self):
+        self.kept = getattr(self, "kept", 0) + 1
+
 
 @pytest.fixture
 def me(tmp_path, monkeypatch):
@@ -92,13 +96,15 @@ def me(tmp_path, monkeypatch):
     monkeypatch.setattr(work.signals, "told", lambda *a: "")
     monkeypatch.setattr(work, "START_LEFT", 0)
     monkeypatch.setattr(when, "minutes_left", lambda now=None: 300)
-    monkeypatch.setattr(when, "held_back", lambda started, chat_busy: "a chat" if chat_busy else "")
+    held = when.held_back
+    monkeypatch.setattr(when, "held_back", lambda started, chat_busy, mode="nights": "a chat" if chat_busy else "")
     monkeypatch.setattr(when, "plugged_in", lambda: True)
     monkeypatch.setattr(when.Awake, "keep", lambda self, on: None)
     monkeypatch.setattr(store.Book, "set_up", lambda self: ((self.root / "learned").mkdir(parents=True, exist_ok=True), self.shots.mkdir(parents=True, exist_ok=True), self.save()))
     m = work.Improver(Home(tmp_path / "chats"), tmp_path / "project", repo)
     m.book.set_up()
-    m.book.d.update(on=True, studied={a: time.time() for a in store.areas()})
+    m.held = held
+    m.book.d.update(mode="nights", studied={a: time.time() for a in store.areas()})
     m.idea = m.book.add_idea("Count skips empty rows", "fixes", "Reports were off by one.", "count() skips empty rows.")
     return m
 
@@ -461,3 +467,207 @@ def test_its_own_chats_get_no_browser_and_no_waiting_for_a_yes(tmp_path, monkeyp
         r = asyncio.run(asyncio.wait_for(d.gateway(s, {"toolCall": {"title": name, "kind": "execute", "_meta": {"toolName": name}, "rawInput": raw}, "options": opts}), 10))
         assert r["outcome"]["optionId"] == "no", name
     assert "night" in s.last_deny[1] or "browser" in s.last_deny[1]
+
+
+# ---- any time, effort, and the keep-awake ---------------------------------------------------------------
+def start_slowly(me):
+    """Anytime, plugged in, and the model busy on its build step."""
+    async def slow(d):
+        change(d)
+        await asyncio.sleep(60)
+    me.book.d["mode"] = "anytime"
+    me.d.scripts = [[plan(), slow, "Finished it.\n**For you:** Empty rows aren't counted any more."]]
+
+    async def go():
+        await me.tick()
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if me.d.sessions and len(me.d.sessions["c0"].heard) == 2:
+                break
+    return go
+
+
+def test_unplugging_stops_the_work_and_the_keep_awake_and_plugging_in_carries_on(me, monkeypatch):
+    power, kept = {"on": True}, []
+    monkeypatch.setattr(when, "held_back", me.held)
+    monkeypatch.setattr(when, "minutes_left", lambda now=None: 0)  # noon
+    monkeypatch.setattr(when, "away", lambda: 3600.0)
+    monkeypatch.setattr(when, "plugged_in", lambda: power["on"])
+    monkeypatch.setattr(when.Awake, "keep", lambda self, on: kept.append(on))
+    go = start_slowly(me)
+
+    async def run():
+        await go()
+        assert me.working and kept[-1] is True and me.state()["mode"] == "anytime"
+        power["on"], before = False, getattr(me.d, "kept", 0)
+        await me.tick()
+        assert not me.working and kept[-1] is False and me.d.kept > before and me.d.sessions["c0"].stopped
+        assert me.state()["state"] == "paused" and "plugged in" in me.state()["line"] and me.book.d["attempt"]["idea"] == me.idea["id"]
+        power["on"] = True
+        await me.tick()
+        await me.job
+        assert "carry on" in me.d.sessions["c0"].heard[2] and me.book.d["changes"][0]["state"] == "live"  # the same attempt, in the same chat
+        assert me.book.d["tonight"]["finished"] == "empty" and "Out of ideas" in me.state()["line"] and me.book.d["changes"][0]["about"] == "Empty rows aren't counted any more."
+    asyncio.run(run())
+
+
+def test_switching_off_stops_the_work_and_ends_the_record(me, monkeypatch):
+    kept = []
+    monkeypatch.setattr(when, "away", lambda: 3600.0)
+    monkeypatch.setattr(when.Awake, "keep", lambda self, on: kept.append(on))
+    go = start_slowly(me)
+
+    async def run():
+        await go()
+        assert me.working
+        before = getattr(me.d, "kept", 0)
+        me.record()["lines"].append("Something happened.")
+        await me.switch("off")
+        assert not me.working and kept[-1] is False and me.d.kept > before and me.book.d["tonight"] is None and len(me.book.d["nights"]) == 1
+        assert me.book.d["attempt"] and me.state()["line"].startswith("Off.") and me.state()["state"] == "off"
+        with pytest.raises(ValueError):
+            await me.switch("sometimes")
+    asyncio.run(run())
+
+
+def test_nights_to_anytime_starts_by_day(me, monkeypatch):
+    monkeypatch.setattr(when, "minutes_left", lambda now=None: 0)
+
+    async def run():
+        me.d.scripts = [[lambda d: asyncio.sleep(60)]]
+        await me.tick()
+        assert not me.working and me.state()["state"] == "waiting"
+        await me.switch("anytime")
+        assert me.working and me.mode == "anytime" and me.left() == 1440
+        me.job.cancel()
+    asyncio.run(run())
+
+
+def test_a_short_run_that_did_nothing_writes_no_night(me):
+    me.record()
+    me.end_night()
+    assert me.book.d["nights"] == [] and me.book.d["tonight"] is None and not (me.book.root / "JOURNAL.md").exists()
+    me.record()["lines"].append("Looked for ideas: ux, 1 new.")
+    me.end_night()
+    assert len(me.book.d["nights"]) == 1 and re.search(r"## \w+ \d+ \w+ \d{4}, from \d+(:\d\d)? [ap]m\n", (me.book.root / "JOURNAL.md").read_text())
+
+
+def test_a_new_day_gets_a_new_record_in_anytime_only(me):
+    old = {"started": time.time() - 3 * 86400, "tried": 1, "landed": 0, "asked": 0, "dropped": 0, "lines": ["Not yet: something."]}
+    me.book.d["tonight"] = dict(old)
+    me.roll()
+    assert me.book.d["tonight"] and len(me.book.d["nights"]) == 0  # nights end by their hours, not by the date
+    me.book.d["mode"] = "anytime"
+    me.roll()
+    assert me.book.d["tonight"] is None and len(me.book.d["nights"]) == 1 and me.record()["started"] > old["started"] + 86400
+    me.roll()
+    assert len(me.book.d["nights"]) == 1
+
+
+def test_with_nothing_left_to_do_it_finishes_as_empty(me):
+    me.book.d["mode"] = "anytime"
+    me.idea["status"] = "dropped"
+    asyncio.run(me.night())
+    assert me.book.d["tonight"]["finished"] == "empty" and not me.book.d["attempt"]
+    asyncio.run(me.tick())
+    assert not me.working
+
+
+def test_the_effort_goes_to_the_chat_and_to_the_judge(me, monkeypatch):
+    calls = []
+
+    async def ask(*a, **k):
+        calls.append((a, k))
+        return "{}"
+    monkeypatch.setattr(checks, "ask", ask)
+    s = Chat(me.d, "x", "/tmp", "t", ["ok", "ok"])
+    asyncio.run(me.say(s, "hi"))
+    assert s.meta["reasoning_effort"] == "xhigh"
+    asyncio.run(me.judge("p", ("a.png",)))
+    assert calls[-1] == (("p", ("a.png",)), {"effort": "xhigh", "max_tokens": 16000, "timeout": 900})
+    me.set_effort("default")
+    asyncio.run(me.say(s, "hi"))
+    assert "reasoning_effort" not in s.meta
+    asyncio.run(me.judge("p"))
+    assert calls[-1] == (("p", ()), {})
+    with pytest.raises(ValueError):
+        me.set_effort("max")
+    assert me.book.d["effort"] == "default"
+
+
+def test_the_line_for_you_survives_a_fix_round(me, monkeypatch):
+    state = {"fixed": False}
+
+    async def tests(code, files=None):
+        bad = code == me.book.work and not state["fixed"]
+        return {"failed": ["tests.test_count::test_count"] if bad else [], "passed": 0, "broken": "", "tails": {}, "seconds": 0}
+    monkeypatch.setattr(trial, "tests", tests)
+
+    def first(d):
+        change(d)
+        return "Empty rows are skipped.\n**For you:** Counts no longer include blank rows."
+
+    def fix(d):
+        state["fixed"] = True
+        return "Fixed the cause of the failure in tests/test_count.py."
+    me.d.scripts = [[plan(), first, fix]]
+    one(me)
+    c = me.book.d["changes"][0]
+    assert c["state"] == "live" and c["about"] == "Counts no longer include blank rows." and c["what"].startswith("Empty rows are skipped.")
+    assert "Fixed the cause" not in c["what"]
+
+
+def test_the_page_gets_the_new_data_and_takes_a_mode_and_an_effort(me):
+    token = "ab" * 16
+    d = dm.Daemon(token=token)
+    d.self_work, me.d, me.left = me, d, lambda: 0
+    head = {"Host": f"127.0.0.1:{config.PORT}", "X-Luma-Token": token}
+    now = time.time()
+    me.book.d["spent"] = [[now - 600, "ux", 5], [now - 100, "ux", 5], [now - 3 * 86400, "ux", 7]]
+    me.book.d["changes"].append({"id": "k1", "idea": me.idea["id"], "title": "Done", "area": "fixes", "what": "w", "proof": "p", "measures": [], "state": "live", "landed": now - 60, "chat": None, "shots": []})
+    me.book.d["questions"].append({"id": "q1", "idea": me.idea["id"], "title": "Asked", "area": "fixes", "text": "t", "why": "w", "yes": "y", "no": "n", "created": now - 30})
+    me.record()["lines"].append("Something.")
+
+    async def go():
+        c = TestClient(TestServer(d.app()))
+        await c.start_server()
+
+        async def call(method, path, body=None):
+            r = await c.request(method, path, json=body, headers=head)
+            return r.status, await r.json()
+        try:
+            s, v = await call("GET", "/self")
+            assert s == 200 and v["mode"] == "nights" and v["effort"] == "xhigh" and isinstance(v["effort_default"], str) and v["awake"] is False
+            assert set(v["gates"]) == {"power", "awake", "busy", "away_min"} and v["gates"]["away_min"] == 10 and v["gates"]["power"] is False
+            assert set(v["run"]) == {"started", "tried", "landed", "asked", "dropped"}
+            assert all(len(x) == 2 for x in v["plan"]) and v["plan"] and [[round(a), round(b)] for a, b in v["worked"]] == [[round(now - 900), round(now - 100)]] and next(a for a in v["areas"] if a["id"] == "ux")["minutes"] == 17
+            assert [(x["kind"], x["title"]) for x in v["log"]] == [("live", "Done"), ("asked", "Asked")]
+            assert v["changes"][0]["about"] == me.idea["why"] and all(set(x) == {"t", "kind", "title"} for x in v["log"])
+            assert (await call("POST", "/self", {"mode": "anytime"}))[1]["mode"] == "anytime"
+            assert (await call("POST", "/self", {"effort": "default"}))[1]["effort"] == "default"
+            assert (await call("POST", "/self", {"on": True}))[1]["mode"] == "nights"
+            assert (await call("POST", "/self", {"on": False}))[1]["mode"] == "off"
+            for bad in ({"mode": "sometimes"}, {"effort": "max"}, {}, {"mode": "anytime", "effort": "max"}):
+                assert (await call("POST", "/self", bad))[0] == 409
+            assert me.mode == "off" and me.book.d["effort"] == "default"
+            me.record()["finished"] = "empty"
+            assert (await call("POST", "/self/ideas", {"text": "Make the slides of a deck easier to read from afar"}))[0] == 200
+            assert "finished" not in me.record()
+        finally:
+            await c.close()
+    asyncio.run(go())
+
+
+def test_the_mac_may_sleep_once_there_is_nothing_left_to_do(me, monkeypatch):
+    kept = []
+    monkeypatch.setattr(when.Awake, "keep", lambda self, on: kept.append(bool(on)))
+    me.book.d["mode"] = "anytime"
+    me.record()["finished"] = "empty"
+    asyncio.run(me.tick())
+    assert kept == [False] and not me.working
+
+
+def test_the_page_shows_the_stretch_it_is_on_now():
+    now = time.time()
+    d = {"spent": [[now - 7200, "ux", 10], [now - 90000, "ux", 5]]}
+    assert [[round(b - a) for a, b in api.worked(d, began)] for began in (0, now - 600)] == [[600], [600, 600]]

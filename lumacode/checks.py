@@ -79,7 +79,7 @@ async def low_battery() -> bool:
 
 
 # ---- the model as a judge ----------------------------------------------------
-async def ask(prompt: str, images: list[str] = (), max_tokens: int = 6000, model: str | None = None) -> str:
+async def ask(prompt: str, images: list[str] = (), max_tokens: int = 6000, model: str | None = None, effort: str | None = None, timeout: int = 300) -> str:
     """One direct question to the local model, with pictures."""
     from . import cloud, models
     m = await models.up(model)
@@ -89,11 +89,11 @@ async def ask(prompt: str, images: list[str] = (), max_tokens: int = 6000, model
         data = base64.b64encode(await asyncio.to_thread(Path(p).read_bytes)).decode()
         content.append({"type": "image_url", "image_url": {"url": f"data:image/{kind};base64,{data}"}})
     if m.get("cloud"):
-        return await cloud.complete(m, [{"role": "user", "content": content}], max_tokens=max_tokens, timeout=300)
-    body = {**(m.get("sampling") or {}), "model": m["id"], "stream": False, "max_tokens": max_tokens, "reasoning_effort": "low",
+        return await cloud.complete(m, [{"role": "user", "content": content}], max_tokens=max_tokens, timeout=timeout)
+    body = {**(m.get("sampling") or {}), "model": m["id"], "stream": False, "max_tokens": max_tokens, "reasoning_effort": models.effort(m, effort) if effort else "low",
             "messages": [{"role": "user", "content": content}]}
     with models.using(m):
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as s:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
             async with s.post(m["url"] + "/chat/completions", json=body) as r:
                 data = await r.json(content_type=None)
     return (data["choices"][0]["message"].get("content") or "").strip()

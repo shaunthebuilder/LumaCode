@@ -5,7 +5,8 @@ Written 2026-12-16. LumaCode looks after its own quality: at night it finds some
 ## The owner's decisions (2026-12-16)
 
 - **Going live:** everything that passes goes live, visible changes too. Only controversial ones wait: removing something, new dependencies, big redesigns, its own safety rules. The owner reads about the rest in the morning report. Every change has an Undo. Nothing is ever pushed.
-- **When:** only between 11 pm and 5 am, plugged in, after 10 minutes without the owner. Never by day. The Mac is kept awake for it.
+- **When:** one control, Off / Nights / Any time. Nights: between 11 pm and 5 am, plugged in, after 10 minutes without the owner. Any time (2026-12-17): plugged in and 5 quiet minutes, day or night. The Mac is kept awake while it may work. Unplugging stops the work and the keep-awake within seconds, and it carries on by itself, with the same attempt, when the Mac is plugged in again.
+- **Effort (2026-12-17):** extra high by default, with "default" (the model's everyday effort) as the option. The before-and-after trial runs always use the everyday effort.
 - **What matters most:** a better harness to use, adapted to a medium-intelligence, slow model.
 
 ## What a local model can and can't do here
@@ -79,7 +80,7 @@ lumacode/improve/
   CHARTER.md    what "best" means; copied to the project folder, where the owner can edit it
   seeds.json    the first ideas
   store.py      the project on disk: ideas, questions, changes, nights
-  when.py       may it work now: the hours, power, how long the owner has been away, keeping the Mac awake
+  when.py       may it work now, in a mode: the hours (nights only), power, how long the owner has been away, the day it belongs to, the stretches ahead, keeping the Mac awake
   signals.py    numbers about real use, the code and the prompts
   guard.py      is this change controversial, risky or personal
   words.py      what the model is told at each step
@@ -109,27 +110,30 @@ The limit of this: a change that makes no real difference can win four compariso
 
 ## Trying it by day
 
-A test copy of LumaCode can be given a supervised night at any hour: set `LUMACODE_HOME`, `LUMA_PORT` and `LUMA_GW_PORT` to values of its own, and `LUMA_SELF_TRY` to a number of minutes. The LumaCode you use has no such switch.
+A test copy of LumaCode can be given a supervised night at any hour: set `LUMACODE_HOME`, `LUMA_PORT` and `LUMA_GW_PORT` to values of its own, and `LUMA_SELF_TRY` to a number of minutes.
 
 ## Interface between the parts
 
 `GET /self` returns everything the page shows:
 
 ```json
-{"on": true, "state": "off|waiting|working|paused", "line": "one sentence for a person",
+{"on": true, "mode": "off|nights|anytime", "effort": "xhigh|default", "effort_default": "high", "awake": false, "state": "off|waiting|working|paused", "line": "one sentence for a person",
+ "gates": {"power": true, "awake": false, "busy": false, "away_min": 5},
+ "run": {"started": 0, "tried": 0, "landed": 0, "asked": 0, "dropped": 0},
+ "plan": [[0, 0]], "worked": [[0, 0]], "log": [{"t": 0, "kind": "live|asked|dropped", "title": ""}],
  "now": {"title": "", "area": "ux", "stage": "Building", "step": 3, "steps": 5, "since": 0, "chat": "1216-ab12cd"},
  "window": {"from": "23:00", "to": "05:00"}, "folder": "/…",
  "questions": [{"id": "", "title": "", "area": "", "text": "", "why": "", "yes": "", "no": "", "made": true,
                 "shots": [{"name": "q1-before.png", "label": "Before"}], "chat": "", "files": [], "lines": 0, "created": 0}],
  "changes": [{"id": "", "title": "", "area": "", "what": "", "proof": "", "measures": [{"name": "", "before": "", "after": ""}],
-              "state": "live|undone|returned", "landed": 0, "chat": "", "shots": []}],
+              "state": "live|undone|returned", "about": "", "landed": 0, "chat": "", "shots": []}],
  "ideas": [{"id": "", "title": "", "area": "", "why": "", "source": "signals|web|you|review|model", "links": [], "next": false}],
  "dropped": [{"id": "", "title": "", "area": "", "why": "", "ts": 0}],
- "areas": [{"id": "ux", "name": "", "goal": "", "live": 0, "tried": 0, "lessons": 0}],
+ "areas": [{"id": "ux", "name": "", "goal": "", "minutes": 0, "live": 0, "tried": 0, "lessons": 0}],
  "nights": [{"started": 0, "ended": 0, "tried": 0, "landed": 0, "asked": 0, "dropped": 0, "line": ""}]}
 ```
 
-`POST /self {"on": bool}` · `POST /self/ideas {"text"}` · `POST /self/ideas/{id} {"do": "next|drop"}` · `POST /self/questions/{id} {"answer": "yes|no", "note"}` · `POST /self/changes/{id}/undo` · `GET /self/lessons/{area}` → `{"name", "text"}` · `GET /self/shots/{name}` → PNG. All need the token. Errors are `{"error": "words for the user"}`. `/pulse` carries the part `self`: `{"on", "state", "line", "questions", "ui"}`, where `ui` changes when the interface's files do.
+`POST /self {"mode": "off|nights|anytime", "effort": "xhigh|default"}` (either or both; `{"on": bool}` still works, true meaning nights) · `POST /self/ideas {"text"}` · `POST /self/ideas/{id} {"do": "next|drop"}` · `POST /self/questions/{id} {"answer": "yes|no", "note"}` · `POST /self/changes/{id}/undo` · `GET /self/lessons/{area}` → `{"name", "text"}` · `GET /self/shots/{name}` → PNG. All need the token. Errors are `{"error": "words for the user"}`. `/pulse` carries the part `self`: `{"on", "mode", "awake", "state", "line", "questions", "ui"}`, where `ui` changes when the interface's files do.
 
 `trial.py` offers:
 
