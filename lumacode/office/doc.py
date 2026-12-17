@@ -46,6 +46,12 @@ NUMERIC = re.compile(r"^[\s$€£₹%+\-.,:/0-9xX()kKmMbB]*\d[\s$€£₹%+\-.,:
 PLACEHOLDER = re.compile(r"TODO|XXX|lorem|\[to confirm", re.I)
 MEMO_TAG = re.compile(r"\bmemo\b|\bproposal\b", re.I)
 DECISION = re.compile(r"\b(recommend|approv|propos|decis|adopt|fund|sign|hire|proceed|allocat|defer|declin|reject|authoriz|ask)", re.I)
+MON = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec"
+WEAK_ASK = re.compile(r"let me know (?:your )?thoughts|feel free to (?:reach out|contact|get in touch)|do not hesitate|"
+                      r"don'?t hesitate|any questions|please advise|hope this (?:\w+ )?finds you", re.I)
+WHEN = re.compile(rf"\b(?:\d{{1,2}} (?:{MON})\w*|(?:{MON})\w*\.? \d{{1,2}}|q[1-4]|\w*(?:mon|tues|wed|thurs|fri|sat|sun)day|"
+                  r"(?:next|this|last|coming) (?:week|month|quarter|year)|(?:by|in|within|after) \d+ (?:day|week|month|quarter|year)s?|"
+                  r"today|tomorrow|(?:19|20)\d\d)\b", re.I)
 INLINE = re.compile(r"(\*\*[^*]+\*\*|\*[^*\s][^*]*\*)")
 CODE_FONT, CODE_ALT = "Menlo", "Consolas,Courier New"
 PAGE_MARK = "9999"  # stands in for every contents page number while the first pass is measured
@@ -797,6 +803,13 @@ def _level(p):
     return int(m.group(1)) if m else None
 
 
+def _tail(doc) -> str:
+    """The closing section: the text after the last level 1 heading, or the last paragraph when there are none."""
+    ps = [p for p in doc.paragraphs if p.text.strip()]
+    at = max((i for i, p in enumerate(ps) if _level(p) == 1), default=-1)
+    return " ".join(p.text for p in ps[at + 1:]) if at >= 0 else (ps[-1].text if ps else "")
+
+
 def _pages(p, root, words):
     try:
         pdf = _render(p, root, pngs=False)["pdf"]
@@ -853,6 +866,11 @@ def check(path, root=None) -> dict:
                       if p_.text.strip() and _level(p_) is None), None)
         if first and not DECISION.search(first[1].text):
             issues.append(f"para {first[0]}: memo opens without the bottom line; put the recommendation or the ask in the first paragraph")
+        tail = _tail(doc)
+        if m := WEAK_ASK.search(tail):
+            issues.append(f"closing line: weak ask '{m.group(0)}'; ask for one thing by one date")
+        if any(_level(p_) == 1 for p_ in doc.paragraphs) and not WHEN.search(tail):  # a memo with no sections has no close to date
+            issues.append("closing section: no date or time; say when the reader has to decide")
     for j, t in enumerate(doc.tables, 1):
         if len(t.rows) < 2 or len(t.columns) < 2:
             continue  # callouts are one-cell tables

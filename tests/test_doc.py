@@ -263,6 +263,19 @@ def test_bluf_memo(tmp_path):
     assert doc.check("s.docx", tmp_path)["issues"] == []
 
 
+def test_weak_ask_close(tmp_path):
+    head = [{"type": "heading", "level": 1, "text": "Recommendation"}, text_block("Recommend expanding the pilot now.")]
+    steps = [{"type": "heading", "level": 1, "text": "Next steps"}, text_block("Let me know your thoughts.")]
+    d, _ = make(tmp_path, head + steps, title="Decision memo")
+    issues = doc.check("s.docx", tmp_path)["issues"]
+    assert any("weak ask" in i for i in issues) and any("no date" in i for i in issues)
+    d, _ = make(tmp_path, head + [{"type": "heading", "level": 1, "text": "Next steps"},
+                                  text_block("Approve by 20 March, CFO.")], title="Decision memo")
+    assert doc.check("s.docx", tmp_path)["issues"] == []
+    d, _ = make(tmp_path, head + steps, title="Quarterly update")
+    assert doc.check("s.docx", tmp_path)["issues"] == []
+
+
 def test_cover_default(tmp_path):
     heads = [{"type": "heading", "text": f"H{i}"} for i in range(4)]
     assert len(make(tmp_path, heads)[0].tables) == 1
