@@ -457,7 +457,7 @@ class Improver:
             sure = r.get("sure") if r.get("sure") in ("sure", "fairly sure", "unsure") else "unsure"
             if sure == "sure" and any(w in x for x in asks for w in ("removes", "takes checks out", "logins", "send things off", "runs text as a program")):
                 sure = "fairly sure"
-            return {"answer": r["answer"], "sure": sure, "why": why.strip()[:300], "risk": risk.strip()[:300], "facts": facts}
+            return {"answer": r["answer"], "sure": sure, "why": clip(why, 300), "risk": clip(risk, 300), "facts": facts}
         except Exception as e:
             log.warning("no advice for %r: %s", q.text[:60], e)
             return None
