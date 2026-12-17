@@ -92,3 +92,18 @@ def test_api(home, monkeypatch):
         finally:
             await c.close()
     asyncio.run(go())
+
+
+def test_skills_routes_live_in_skills_api(home, monkeypatch):
+    """The skills routes come from lumacode/skills_api.py, and its list still answers as it did."""
+    from lumacode.daemon import Daemon
+    from lumacode import skills_api
+    d = Daemon(token="t")
+    table = {(x.method, x.resource.canonical): x.handler for x in d.app().router.routes()}
+    assert table[("GET", "/skills")].__module__ == "lumacode.skills_api"
+    assert table[("POST", "/skills/{name}/{action}")].__module__ == "lumacode.skills_api"
+
+    orig = sk.discover
+    monkeypatch.setattr(sk, "discover", lambda *a, **k: orig(FIX, available=k.get("available", sk.HARNESS_TOOLS)))
+    ls = {x["name"]: x for x in skills_api.list_of(d)[0]}
+    assert ls["plain"]["installed"] is False and "desc_tokens" in ls["plain"] and ls["plain"]["source"]
