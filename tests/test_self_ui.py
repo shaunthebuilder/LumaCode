@@ -258,9 +258,12 @@ def test_the_report_says_what_came_of_it(opened):
 
 
 def test_any_time_shows_in_the_sidebar_and_the_palette_changes_it(ui):
-    ui.evaluate("beat({ mode: 'anytime', awake: true })")
+    ui.evaluate("beat({ mode: 'anytime', awake: true, state: 'waiting' })")
     link = ui.locator(".self-link")
-    assert "Any time" in link.inner_text() and link.get_attribute("aria-label") == "Self-Improvement, any time, working, 2 questions for you"
+    assert "Any time" in link.inner_text() and link.get_attribute("aria-label") == "Self-Improvement, any time, 2 questions for you"
+    assert link.evaluate("e => [e.scrollWidth <= e.clientWidth, e.clientHeight < 40]") == [True, True]  # on one line, with the badge inside
+    ui.evaluate("beat({ mode: 'anytime', awake: true })")
+    assert "Any time" not in link.inner_text() and link.get_attribute("aria-label") == "Self-Improvement, any time, working, 2 questions for you"
     assert ui.evaluate("selfPalette().map(x => x.label)") == ["Open Self-Improvement", "Set Self-Improvement to nights only", "Set Self-Improvement to off"]
     ui.evaluate("beat()")
     assert "Any time" not in link.inner_text()
