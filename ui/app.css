@@ -375,6 +375,7 @@ body { overflow: hidden; }
 .msg.user { width: fit-content; max-width: min(100%, var(--col)); margin-right: max(0px, (100% - var(--col)) / 2); margin-left: auto; padding: 10px 16px; background: var(--bubble); border-radius: 18px 18px 6px 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (min-width: 900px) { .msg.user { max-width: min(82%, calc(var(--col) * .82)); } }
 .msg.user:not(:first-of-type) { margin-top: var(--s1); }
+.msg.user .re-edit { display: block; margin: 8px 0 -2px auto; font-size: 12px; }
 .msg.assistant { line-height: 1.65; overflow-wrap: anywhere; }
 /* Long lines tire the eye: prose wraps at about 72 characters. Tables, code and pictures are not in the list, so they keep the full column. */
 :is(.msg.assistant, .dr-body) > :is(p, ul, ol, blockquote, h1, h2, h3, h4) { max-width: 72ch; }

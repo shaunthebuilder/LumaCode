@@ -1318,6 +1318,20 @@ function turnLine(ev, v) {
   d.append(s, el("div", "", `The model read ${fmtNum(v.turnTokensIn)} tokens${cached}, and wrote ${fmtNum(v.turnTokensOut)}.`));
   return d;
 }
+// A quiet button under your last message: its words go back in the box, and sending starts the next
+// turn again from before it, so the turn it started never reaches the model.
+function editLast() {
+  for (const n of document.querySelectorAll(".re-edit")) n.remove();
+  const m = [...document.querySelectorAll(".msg.user")].at(-1);
+  if (!m?.dataset.text || state.running) return;
+  const b = el("button", "btn quiet re-edit", "Edit and resend"); b.type = "button";
+  b.addEventListener("click", () => {
+    const box = att.box(state.current.id);
+    Object.assign(box, { text: m.dataset.text, rewind: true, note: "Sending starts the next turn again, from before this message." });
+    $("input").value = box.text; autosize(); renderChips(); $("input").focus();
+  });
+  m.append(b);
+}
 function stepsSummary(g) {
   const c = {}, files = new Set();
   for (const t of g.tools) {
@@ -1668,7 +1682,7 @@ function onEvent(ev) {
   switch (ev.type) {
     case "user":
       closeBlocks(); settleSteps();
-      { const m = el("div", "msg user", ev.text || "");
+      { const m = el("div", "msg user", ev.text || ""); m.dataset.text = ev.text || "";
         if (ev.attachments?.length) { const row = el("div", "chips sent"); for (const a of ev.attachments) row.append(sentChip(a)); m.append(row); }
         if (ev.run) { const row = el("div", "run-tags"); if (ev.run.goal) row.append(el("span", "", "Goal")); if (ev.run.minutes) row.append(el("span", "loop", `Loop, ${fmtMin(ev.run.minutes)}`)); m.append(row); }
         append(m); }
@@ -1734,6 +1748,7 @@ function onEvent(ev) {
       if (runLive() && ev.stopReason === "end_turn") break;  // the check comes next, and its line says how it went
       append(turnLine(ev, v));
       setRunning(false);
+      editLast();
       break;
     }
     case "artifact": onArtifact(ev); break;
@@ -2238,12 +2253,16 @@ async function sendFrom(id, opts = null) {
   if (run.goal || run.loop) text = stripRun(text) || "Keep going";  // "/loop 30m" on its own: more of the same
   const v = state.view, midway = isOpen(id) && state.running;
   if (midway && text) { v.queued.push(text); renderQueued(); }
-  Object.assign(b, { text: "", items: [], run: null });
+  const rw = b.rewind;
+  Object.assign(b, { text: "", items: [], run: null, rewind: false });
   if (isOpen(id)) { showBox(); setRunning(true); }
-  try { await api("POST", `/sessions/${id}/prompt`, { text, ...(attachments.length && { attachments }), ...run }); }
+  try {
+    await api("POST", `/sessions/${id}/prompt`, { text, ...(attachments.length && { attachments }), ...(rw && { rewind: true }), ...run });
+    if (rw && isOpen(id)) rejoin(id).catch(() => {});  // the dropped turn is gone from the log, so read the chat again
+  }
   catch (e) {
     if (isOpen(id)) keepBox();
-    b.text = [said, b.text].filter(Boolean).join("\n"); b.items = [...items, ...b.items]; b.run = { ...run, by };
+    b.text = [said, b.text].filter(Boolean).join("\n"); b.items = [...items, ...b.items]; b.run = { ...run, by }; b.rewind = rw;
     toast("Could not send", "error");
     if (midway && text) v.queued.splice(v.queued.lastIndexOf(text), 1);
     if (isOpen(id)) { renderQueued(); notice(`Could not send: ${e.message}`, "error"); setRunning(midway); showBox(); }

@@ -856,6 +856,30 @@ class Session:
             stop = res.get("stopReason")
         return stop
 
+    async def rewind(self) -> None:
+        """Drop the last message and everything after it, and the agent's view of it: the next turn starts from before
+        that message. Once its process is gone this log is the model's history, so cutting it is enough."""
+        self.flush()
+        lines = self._events.read_text().splitlines() if self._events.exists() else []
+        cut = max((i for i, l in enumerate(lines) if '"type": "user"' in l[:200] and (_event(l) or {}).get("type") == "user"),
+                  default=None)
+        if cut is None:
+            return
+        kept = lines[:cut]
+        tmp = self._events.with_suffix(".tmp")
+        tmp.write_text("\n".join(kept) + "\n" if kept else "")
+        os.replace(tmp, self._events)
+        if not any('"type": "user"' in l[:200] for l in kept):
+            self.meta.pop("goal", None)  # that was the first message, so the next one is the goal
+            self.meta.pop("latest", None)
+        old = (self.meta.get("acp_sessions") or [{}])[-1]
+        if not old.get("ended"):
+            old["ended"], old["end_reason"] = now(), "rewound"
+        self.save()
+        self.mcp_ready, self.mcp_waited = asyncio.Event(), False  # a new process has to list its tools again
+        await self.end_acp("rewound")
+        await self.emit("notice", {"text": "That turn was dropped, so this chat carries on from before your message."})
+
     async def end_acp(self, reason: str) -> None:
         if br := getattr(self.d, "browser", None):
             await br.close_chat(self.id)
@@ -1731,6 +1755,10 @@ class Daemon:
         async def prompt(req):
             s = sess(req)
             b = await req.json()
+            if b.get("rewind"):  # the message went back in the box: the turn after it is dropped, not answered
+                if s.busy or s.queue.qsize():
+                    return web.json_response({"error": "it's still working; wait for it to finish"}, status=409)
+                await s.rewind()
             atts = b.get("attachments") or []
             if not isinstance(atts, list):
                 return web.json_response({"error": "attachments must be a list"}, status=400)
