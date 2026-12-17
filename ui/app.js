@@ -24,7 +24,7 @@ async function api(method, path, body) {
   const r = await fetch(path, opts);
   if (r.status === 401) { showNoToken(); throw new Error("unauthorized"); }
   const data = r.headers.get("content-type")?.includes("json") ? await r.json() : await r.text();
-  if (!r.ok) throw new Error((data && data.error) || data || r.statusText);
+  if (!r.ok) throw Object.assign(new Error((data && data.error) || data || r.statusText), { data });
   return data;
 }
 
@@ -392,6 +392,7 @@ async function newProject(name) {
   const r = await api("POST", "/projects", { name });
   return r.dir;
 }
+let makeFolder = false;  // set by the "Create it" offer, so the next send asks for the folder to be made
 async function startFromHome() {
   const text = $("h-input").value.trim();
   let dir = $("h-dir").value.trim();
@@ -404,13 +405,21 @@ async function startFromHome() {
     if (dir.startsWith("~") && state.home) dir = state.home.replace(/\/+$/, "") + dir.slice(1);
     const pref = modelPref(), now = pickCur("h");  // what the button shows, when something was picked
     const s = await api("POST", "/sessions", { dir: dir || undefined, title: titleFrom(ask),
+                                               make: makeFolder || undefined,
                                                model: (pref.model && now.model) || undefined, effort: (pref.effort && now.effort) || undefined });
+    makeFolder = false;
     $("h-input").value = ""; clearRun("h");
     await refresh();
     await openSession(s.id);
     const queued = att.pending.splice(0); renderHomeChips();
     await firstMessage(s.id, ask, queued, opts);
   } catch (e) {
+    makeFolder = false;
+    if (e.data?.missing) {  // a folder that isn't there: say which, and offer to make it
+      err.textContent = e.message || "No folder there."; err.hidden = false;
+      toast(short(e.data.missing, 70), "error", { label: "Create it", run: () => { makeFolder = true; startFromHome(); } }, 8000);
+      return;
+    }
     err.textContent = `Could not start: ${e.message || e}`; err.hidden = false; toast("Could not start the task", "error");
   } finally { $("h-start").disabled = false; }
 }

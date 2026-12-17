@@ -20,7 +20,7 @@ def test_config_and_delete(tmp_path, monkeypatch):
         c = TestClient(TestServer(d.app()))
         await c.start_server()
         try:
-            r = await c.post("/sessions", json={"dir": str(proj), "title": "t", "effort": "low"}, headers=H)
+            r = await c.post("/sessions", json={"dir": str(proj), "title": "t", "effort": "low", "make": True}, headers=H)
             s = await r.json()
             assert r.status == 201 and s["effort"] == "low" and s["model"] == ""
             r = await c.post(f"/sessions/{s['id']}/config", json={"effort": "xhigh", "model": "qwen4-35b-a3b"}, headers=H)

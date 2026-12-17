@@ -1232,6 +1232,14 @@ def make_project_dir(name: str) -> Path:
             d, n = PROJECTS_ROOT / f"{base}-{n}", n + 1
 
 
+class MissingFolder(ValueError):
+    """A folder path that isn't a folder. Said, not made, unless the request asked for it."""
+
+    def __init__(self, d: str):
+        super().__init__(f"No folder at {d}. Pick another, or let LumaCode make it.")
+        self.dir = d
+
+
 class Daemon:
     def __init__(self, token: str | None = None):
         self.token = token
@@ -1296,11 +1304,14 @@ class Daemon:
         except OSError as e:
             log.warning("chat %s can't be read (%s) or moved (%s); skipped", folder.name, why, e)
 
-    def create(self, d: str, title: str = "") -> Session:
-        """A chat in folder `d`; without one it works in a folder of its own, which goes when the chat is deleted."""
+    def create(self, d: str, title: str = "", make: bool = True) -> Session:
+        """A chat in folder `d`; without one it works in a folder of its own, which goes when the chat is deleted.
+        A folder that isn't there is not made unless `make`: a misspelling should say so, not work in an empty place."""
         sid = time.strftime("%m%d") + "-" + uuid.uuid4().hex[:6]
         chat = not d
         d = os.path.realpath(os.path.expanduser(d or SESSIONS / sid / "work"))
+        if not chat and not make and not os.path.isdir(d):
+            raise MissingFolder(d)
         os.makedirs(d, exist_ok=True)
         memory.ensure_project(d, title)
         meta = {"id": sid, "dir": d, "title": title, "created": now(), "status": "idle", "turns": 0}
@@ -1561,7 +1572,9 @@ class Daemon:
         async def new_s(req):
             b = await req.json()
             try:
-                s = self.create(b.get("dir") or "", b.get("title", ""))
+                s = self.create(b.get("dir") or "", b.get("title", ""), make=bool(b.get("make")))
+            except MissingFolder as e:
+                return web.json_response({"error": str(e), "missing": e.dir}, status=400)
             except ValueError as e:
                 return web.json_response({"error": str(e)}, status=400)
             if err := apply_config(s, {k: b[k] for k in ("model", "effort") if k in b}):
