@@ -42,6 +42,8 @@ TINTS = {"info": ("tint_info", "info"), "accent": ("tint_info", "info"), "positi
          "negative": ("tint_negative", "negative"), "neutral": ("tint_neutral", "soft")}  # tone -> fill, strong
 TONES = {"info": "info", "note": "neutral", "success": "positive", "warn": "gold", "warning": "gold",
          "risk": "negative"}  # callout tone -> TINTS
+RAG = {"green": ("tint_positive", "positive"), "amber": ("tint_gold", "gold"), "red": ("tint_negative", "negative")}
+STATUS_LINES = ("Status", "Achieved", "Next", "Risks", "Need")  # the order a status reader asks their questions
 NUMERIC = re.compile(r"^[\s$€£₹%+\-.,:/0-9xX()kKmMbB]*\d[\s$€£₹%+\-.,:/0-9xX()kKmMbB]*$")
 PLACEHOLDER = re.compile(r"TODO|XXX|lorem|\[to confirm", re.I)
 MEMO_TAG = re.compile(r"\bmemo\b|\bproposal\b", re.I)
@@ -136,6 +138,19 @@ def _v_columns(b, where):
                   f"{side}: 'items' must be a non-empty list of text")
         else:
             _need(_is_text(d.get("text")), where, f"{side} needs 'text' or 'items'")
+
+
+def _v_status(b, where):
+    """The five lines are filled in, not described: every one is checked here, before any file is written."""
+    for k in ("status", "achieved", "risks", "need"):
+        _need(_is_text(b.get(k)) and "\n" not in b[k], where, f"'{k}' must be one line of text")
+    _need(b["status"].split()[0].strip(":,").casefold() in RAG, where, "'status' opens with Green, Amber or Red, then why")
+    items = b.get("next")
+    _need(isinstance(items, list) and 1 <= len(items) <= 3 and all(_is_text(x) for x in items), where,
+          "'next' must be 1 to 3 items, the priorities and nothing else")
+    need = b["need"].strip()
+    _need(need.casefold() in ("nothing", "none") or WHEN.search(need), where,
+          "'need' is the word 'nothing' or a dated ask, such as 'Approve by 20 March'")
 
 
 def _v_width(b, where):
@@ -607,6 +622,26 @@ def _columns(doc, c, b, i):
     _spacer(doc)
 
 
+def _status(doc, c, b, i):
+    """The five lines as one table: the label down the side, the words beside it, the status colour first."""
+    rag = RAG[b["status"].split()[0].strip(":,").casefold()]
+    ws = [int(c.usable * 0.22)]
+    ws.append(int(c.usable) - ws[0])
+    tb = _grid(doc, ws, len(STATUS_LINES), pad=(90, 120))
+    _table_look(tb, c.t["line"])
+    vals = {"status": [b["status"]], "achieved": [b["achieved"]], "next": list(b["next"]),
+            "risks": [b["risks"]], "need": [b["need"]]}
+    for row, (field, name) in zip(tb.rows, zip(vals, STATUS_LINES)):
+        _run(_space(row.cells[0].paragraphs[0], line=1.0), name, color=c.c("soft"), bold=True)
+        cell, first = row.cells[1], True
+        for text in vals[field]:
+            p = _next_para(cell, first)
+            first = False
+            _inline(p, text, bold=field == "status", color=c.c(rag[1]) if field == "status" else None)
+    _shade(tb.rows[0].cells[1], c.t[rag[0]])
+    _spacer(doc)
+
+
 def _code(doc, c, b, i):
     cell = _grid(doc, [c.usable], pad=(120, 160)).cell(0, 0)
     _shade(cell, c.t["tint_neutral"])
@@ -750,7 +785,8 @@ BLOCKS = {"heading": (_v_heading, _heading), "para": (_v_text, _para), "bullets"
           "numbered": (_v_list, _list), "table": (_v_table, _table), "callout": (_v_callout, _callout),
           "quote": (_v_text, _quote), "image": (_v_image, _image), "pagebreak": (lambda b, w: None, _pagebreak),
           "toc": (lambda b, w: None, _toc), "kpis": (_v_kpis, _kpis), "figure": (_v_figure, _figure),
-          "chart": (_v_figure, _figure), "columns": (_v_columns, _columns), "code": (_v_text, _code)}
+          "chart": (_v_figure, _figure), "columns": (_v_columns, _columns), "code": (_v_text, _code),
+          "status": (_v_status, _status)}
 
 
 def _compose(c):

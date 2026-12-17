@@ -276,6 +276,27 @@ def test_weak_ask_close(tmp_path):
     assert doc.check("s.docx", tmp_path)["issues"] == []
 
 
+def test_status_block(tmp_path, monkeypatch):
+    monkeypatch.setattr(doc, "_pages", lambda p, root, words: (1, "estimate"))  # no LibreOffice needed here
+    five = {"type": "status", "status": "Green: both entities closed on day six",
+            "achieved": "Cycle time down to 3 days in North.", "next": ["Ship the matcher", "Name approvers"],
+            "risks": "Supplier data is late; the old process stays on standby.", "need": "Approve by 20 March."}
+    d, r = make(tmp_path, [five])
+    assert r["warnings"] == [] and doc.check("s.docx", tmp_path)["issues"] == []
+    tb = d.tables[0]
+    assert [row.cells[0].text for row in tb.rows] == ["Status", "Achieved", "Next", "Risks", "Need"]
+    assert tb.rows[0].cells[1].text == five["status"] and fill(tb.rows[0].cells[1]) == role("tint_positive")
+    assert color(tb.rows[0].cells[1].paragraphs[0].runs[0]) == role("positive")
+    assert [p.text for p in tb.rows[2].cells[1].paragraphs] == five["next"]
+    for bad, why in (({"next": ["a", "b", "c", "d"]}, "1 to 3"), ({"need": "Legal sign-off when asked"}, "dated ask")):
+        (tmp_path / "s.json").write_text(json.dumps({"title": "Plan", "blocks": [{**five, **bad}]}))
+        with pytest.raises(ValueError, match=why):
+            doc.build("s.json", "s.docx", tmp_path)
+    (tmp_path / "s.json").write_text(json.dumps({"title": "Plan", "blocks": [{**five, "need": "Nothing"}]}))
+    assert doc.build("s.json", "s.docx", tmp_path)["warnings"] == []
+    assert doc.check("s.docx", tmp_path)["issues"] == []
+
+
 def test_cover_default(tmp_path):
     heads = [{"type": "heading", "text": f"H{i}"} for i in range(4)]
     assert len(make(tmp_path, heads)[0].tables) == 1

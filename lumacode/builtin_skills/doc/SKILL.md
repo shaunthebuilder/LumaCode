@@ -24,6 +24,7 @@ To edit a document you built, change `doc.json` and rebuild. If the build is ref
 - **Decision memo** (1 to 2 pages). `"cover": "band"`. The recommendation and the decision needed, in the first paragraph and a callout. Then background (short), options compared in a table, risks with mitigations, next steps with owners and dates.
 - **Proposal** (2 to 5 pages). The problem in the reader's terms, the proposed answer with one diagram of how it works, what it costs and returns, the plan, what you need from them.
 - **Report or update.** A summary with `kpis`, then sections by topic with charts where numbers move, then what's next. Over 6 pages: `"cover": "page"` and a `toc`.
+- **Status update** (half a page). One `status` block, no other blocks: `{"type": "status", "status": "Amber: the clean-up slipped a week", "achieved": "...", "next": ["up to three priorities"], "risks": "...", "need": "Approve by 20 March"}`. `status` opens with Green, Amber or Red; `need` is a dated ask or the word `nothing`.
 - **Letter or policy.** `"cover": "none"`. Purpose in the first line, the detail, the ask, a plain close. No figures.
 
 ## Show it when showing is quicker
