@@ -169,7 +169,7 @@ def _shoot(page_html: str, w: int, h: int, scale: float, clear: bool) -> bytes:
     def go():
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(channel="chrome", headless=True)
+            browser = pw.chromium.launch(headless=True)
             try:
                 page = browser.new_page(viewport={"width": w, "height": h}, device_scale_factor=scale)
                 page.set_content(page_html)

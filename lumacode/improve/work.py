@@ -20,7 +20,7 @@ from pathlib import Path
 from .. import checks, config, models
 from . import guard, live, signals, trial, when, words
 from .guard import git
-from .store import EFFORTS, MODES, Book, areas, clip
+from .store import EFFORTS, MODES, TRIES, Book, areas, clip
 
 log = logging.getLogger("lumacode.improve")
 
@@ -33,6 +33,7 @@ WIN, LOSE = 4, -1      # the lead at which a change is kept, or given up
 FASTER = 0.92          # what time or reading has to fall to
 BIG_LOOK = 0.33        # share of a picture that may change before it counts as a redesign
 KEEP_CHATS = 14 * 86400
+PARTLY = re.compile(r"^\W*(partly|partially|in part|only part|half)\b|\bbut\b", re.I)  # "Partly: X exists, but Y doesn't" is not "already done"
 STEPS = {"look": ("Reading the code", 1), "build": ("Building", 2), "check": ("Running the tests", 3), "prove": ("Comparing before and after", 4), "keep": ("Deciding", 5)}
 
 
@@ -309,6 +310,9 @@ class Improver:
             b.save()
             if not self.working and not self.others():  # at once if nothing has to be tested again, else tonight
                 self.landing = asyncio.create_task(self.land_now(c, idea))
+        elif q.get("retry"):
+            idea.update(status="open", next=True, tries=0)
+            b.save()
         else:
             idea.update(status="open", next=True, tries=0, approved=f"Yes. {note}".strip())
             b.save()
@@ -409,9 +413,20 @@ class Improver:
         except Ask as q:
             await self.ask(a, idea, q)
         except Drop as e:
-            self.finish(a, "dropped", str(e))
+            await self.give_up(a, idea, str(e))
         except Again as e:
-            self.finish(a, "open", str(e))
+            if idea.get("source") == "you" and idea["tries"] + 1 >= TRIES:
+                await self.give_up(a, idea, str(e))
+            else:
+                self.finish(a, "open", str(e))
+
+    async def give_up(self, a: dict, idea: dict, why: str) -> None:
+        """An idea ends here. The owner's own idea doesn't: it goes back to them with the reason, and they say whether to try again."""
+        if idea.get("source") != "you":
+            self.finish(a, "dropped", why)
+            return
+        await self.ask(a, idea, Ask(f"Your idea didn't get through this time: {clip(why, 300)} Try it again?", idea.get("why") or "You asked for it.",
+                                    "It's tried again the next time it works."), retry=True)
 
     def finish(self, a: dict, status: str, note: str) -> None:
         idea = self.book.find("ideas", a["idea"])
@@ -420,7 +435,7 @@ class Improver:
         if status in ("open", "dropped"):
             self.told(f"{'Dropped' if idea['status'] == 'dropped' else 'Not yet'}: {idea['title']}. {note}", "dropped")
 
-    async def ask(self, a: dict, idea: dict, q: Ask, change: dict | None = None) -> None:
+    async def ask(self, a: dict, idea: dict, q: Ask, change: dict | None = None, retry: bool = False) -> None:
         """Put it to the owner, with a recommendation, and go on with something else."""
         import uuid
         advice, halted = None, None
@@ -431,7 +446,7 @@ class Improver:
         row = {"id": uuid.uuid4().hex[:6], "idea": idea["id"], "title": idea["title"], "area": idea["area"], "text": clip(q.text, 500), "why": clip(q.why, 500),
                "yes": clip(q.yes, 300), "no": "It's dropped, and not suggested again.", "made": bool(change), "change": change["id"] if change else None,
                "shots": (change or {}).get("shots", []), "files": (change or {}).get("files", []), "lines": (change or {}).get("lines", 0),
-               "chat": a.get("chat"), "created": time.time(), **({"advice": advice} if advice else {})}
+               "chat": a.get("chat"), "created": time.time(), **({"advice": advice} if advice else {}), **({"retry": True} if retry else {})}
         self.book.d["questions"].append(row)
         self.book.d["attempt"] = None
         self.book.close(idea, "waiting", "Asked: " + q.text)
@@ -448,16 +463,30 @@ class Improver:
                 facts += ["Undo takes it out again.", f"It changes {change['lines']} lines in {len(change['files'])} files."]
             facts += [f"{r[0].upper()}{r[1:]}." for r in asks]
             what = "The change: " + (change.get("about") or "") + " " + (change.get("what") or "")[:1200] if change else q.why
-            taste = self.book.taste()
-            r = checks.parse_json(await self.judge(words.ADVISE.format(
-                text=q.text, why=q.why, yes=q.yes, facts=" ".join(facts), change=what, taste="What this person chose before:\n" + lines(taste) if taste else "")))
-            why, risk = r.get("why"), r.get("risk")
-            if r.get("answer") not in ("yes", "no") or not (isinstance(why, str) and why.strip() and isinstance(risk, str) and risk.strip()):
-                raise ValueError(f"unusable advice: {str(r)[:200]}")
+            taste, text, cut = self.book.taste(), "", False
+            if change and change.get("ref") and change.get("base"):
+                try:
+                    text = git(self.book.work, "diff", change["base"], change["ref"])
+                except Exception:
+                    facts.append("LumaCode couldn't read the change itself.")
+                if len(text) > 20000:
+                    text, cut = text[:20000] + "\n[the rest of the change is cut]", True
+            prompt = words.ADVISE.format(text=q.text, why=q.why, yes=q.yes, facts=" ".join(facts), change=what, diff="The change itself, as a diff:\n" + text if text else "",
+                                         taste="What this person chose before:\n" + lines(taste) if taste else "")
+            for tried in range(2):  # one more go when the first reply is unusable
+                try:
+                    r = checks.parse_json(await self.judge(prompt))
+                    said, why, risk = re.match(r"(yes|no)\b", str(r.get("answer", "")).strip().lower()), r.get("why"), r.get("risk")
+                    if said and isinstance(why, str) and why.strip() and isinstance(risk, str) and risk.strip():
+                        break
+                    raise ValueError(f"unusable advice: {str(r)[:200]}")
+                except ValueError:
+                    if tried:
+                        raise
             sure = r.get("sure") if r.get("sure") in ("sure", "fairly sure", "unsure") else "unsure"
-            if sure == "sure" and any(w in x for x in asks for w in ("removes", "takes checks out", "logins", "send things off", "runs text as a program")):
+            if sure == "sure" and (cut or any(w in x for x in asks for w in ("removes", "takes checks out", "logins", "send things off", "runs text as a program"))):
                 sure = "fairly sure"
-            return {"answer": r["answer"], "sure": sure, "why": clip(why, 300), "risk": clip(risk, 300), "facts": facts}
+            return {"answer": said[1], "sure": sure, "why": clip(why, 300), "risk": clip(risk, 300), "facts": facts}
         except Exception as e:
             log.warning("no advice for %r: %s", q.text[:60], e)
             return None
@@ -484,7 +513,8 @@ class Improver:
     async def look(self, a: dict, idea: dict) -> None:
         area, b = areas()[idea["area"]], self.book
         s = await self.new_chat(a, idea["title"], b.work)
-        proofs = {k: words.PROOFS[k].format(tasks=", ".join(area["tasks"])) for k in area["proof"]}
+        allowed = area["proof"] + (["test"] if idea.get("source") == "you" and "test" not in area["proof"] else [])
+        proofs = {k: words.PROOFS[k].format(tasks=", ".join(area["tasks"])) for k in allowed}
         use = await asyncio.to_thread(signals.real_use)
         said = await self.say(s, words.LOOK.format(
             title=idea["title"], why=idea["why"] or "not given", what=idea["what"] or idea["title"], area=area["name"], goal=area["goal"], hint=area["hint"],
@@ -495,18 +525,24 @@ class Improver:
         if git(b.work, "status", "--porcelain").strip():  # it was only to look
             git(b.work, "checkout", "-q", "-f", ".")
             git(b.work, "clean", "-fdq")
-        if plan.get("already_there"):
-            raise Drop(f"It's already there: {clip(plan['already_there'], 200)}")
+        there, gap = str(plan.get("already_there") or "").strip(), str(plan.get("gap") or "").strip()
+        if there and not gap and PARTLY.search(there):
+            raise Again(f"Part of it is already there, but the plan didn't say what's missing: {clip(there, 160)}")
+        if there and not gap:
+            raise Drop(f"It's already there: {clip(there, 200)}")
+        if there:
+            a["partly"] = f"part of it was already there ({clip(there, 120)}); this does the rest: {clip(gap, 160)}"  # check() replaces notes, so it has its own key
         files = [str(f).removeprefix(str(b.work)).lstrip("/") for f in plan.get("files") or []][:8]
         if not plan.get("change") or not files:
             raise Again("It couldn't make a concrete plan for it.")
-        plan["files"], plan["proof"] = files, plan.get("proof") if plan.get("proof") in area["proof"] else area["proof"][0]
+        plan["files"], plan["proof"] = files, plan.get("proof") if plan.get("proof") in allowed else area["proof"][0]
         a["plan"] = plan
         if not idea.get("approved"):
             mine = [f for f in files if f.startswith(guard.PROTECTED)]
             if plan.get("ask_owner") or mine:
+                yes = "It's built and tested the next time it works."
                 raise Ask(str(plan.get("ask_owner") or f"This would change LumaCode's own safety rules or tests ({', '.join(mine)}). May it?"),
-                          f"{idea['why']} Plan: {plan['change']}", str(plan.get("if_yes") or "It's built and tested the next time it works."))
+                          f"{idea['why']} Plan: {plan['change']}", yes[:-1] + ", then comes back to you before it goes live." if mine else str(plan.get("if_yes") or yes))
         self.stage(a, "build")
 
     # -- 2. make the change
@@ -747,7 +783,7 @@ class Improver:
     async def keep(self, a: dict, idea: dict) -> bool:
         b, s = self.book, idea.get("setting")
         asks = list(dict.fromkeys(a.get("asks", [])))
-        proof = ((a.get("proof") or "") + "".join(f" {n[0].upper()}{n[1:]}." for n in a.get("notes", []))).strip()
+        proof = ((a.get("proof") or "") + "".join(f" {n[0].upper()}{n[1:]}." for n in [*a.get("notes", []), *([a["partly"]] if a.get("partly") else [])])).strip()
         c = {"id": a["idea"], "idea": a["idea"], "title": idea["title"], "area": idea["area"], "what": a.get("said") or idea["what"], "proof": proof, "asks": asks,
              "about": a.get("about") or idea["why"], "measures": a.get("measures", []), "shots": a.get("shots", []), "files": a.get("files", []), "lines": a.get("lines", 0), "chat": a.get("chat"),
              "base": a["base"], "state": "waiting", "landed": 0, **({"setting": s} if s else {"ref": f"refs/heads/ready/{a['idea']}"})}
@@ -756,7 +792,7 @@ class Improver:
         b.d["changes"] = [x for x in b.d["changes"] if x["id"] != c["id"]] + [c]
         if asks and idea.get("approved") != "made":
             await self.ask(a, idea, Ask("It's built and passed every check. It needs your yes, because " + "; ".join(asks[:3]) + ".",
-                                  f"{idea['why']} {c['proof']}", "It goes live within a few minutes, with an Undo."), c)
+                                  f"{idea['why']} {c['proof']}", "It goes live within a few minutes, or tonight if LumaCode has changed since and it has to be tested again. Undo takes it out."), c)
             return True
         b.d["attempt"] = None
         b.close(idea, "live", c["proof"] or "It passed.")

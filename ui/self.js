@@ -337,7 +337,8 @@ function selfQuestions(d) {
     v && lead.append(el("b", "", `Recommended: ${v.answer === "yes" ? "Yes" : "No"}${v.sure && v.sure !== "sure" ? ", " + v.sure : ""}.`), " " + v.why);
     const advice = v && selfBox("self-advice", lead,
       el("p", "muted", "If you say yes, the worst case: " + v.risk), v.facts?.length && el("p", "muted self-small", v.facts.join(" ")));
-    const card = selfCard("approval self-q", q, selfTitle(q), el("p", "", q.text), q.shots?.length && selfShots(q.shots), advice,
+    const card = selfCard("approval self-q", q, selfTitle(q), el("p", "", q.text), q.shots?.length && selfShots(q.shots),
+      advice || el("p", "muted self-noadvice", "LumaCode couldn't form a recommendation for this one. It tries again when LumaCode next starts."),
       selfBox("self-answers", setBtn("Yes", "btn primary", () => answer("yes")), rec("yes", q.yes), setBtn("No", "btn", () => answer("no")), rec("no", q.no)),
       acts, field, si.open.has(plan) && selfBox("self-more", q.why && el("p", "", q.why), size && el("p", "muted", size + (n ? ": " + q.files.join(", ") : ""))));
     return card;

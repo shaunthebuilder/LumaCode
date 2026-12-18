@@ -45,7 +45,8 @@ TONES = {"info": "info", "note": "neutral", "success": "positive", "warn": "gold
 RAG = {"green": ("tint_positive", "positive"), "amber": ("tint_gold", "gold"), "red": ("tint_negative", "negative")}
 STATUS_LINES = ("Status", "Achieved", "Next", "Risks", "Need")  # the order a status reader asks their questions
 NUMERIC = re.compile(r"^[\s$€£₹%+\-.,:/0-9xX()kKmMbB]*\d[\s$€£₹%+\-.,:/0-9xX()kKmMbB]*$")
-PLACEHOLDER = re.compile(r"TODO|XXX|lorem|\[to confirm", re.I)
+PLACEHOLDER = re.compile(r"TODO|XXX|lorem", re.I)
+TO_CONFIRM = re.compile(r"\[to confirm[^\]]*\]", re.I)
 MEMO_TAG = re.compile(r"\bmemo\b|\bproposal\b", re.I)
 DECISION = re.compile(r"\b(recommend|approv|propos|decis|adopt|fund|sign|hire|proceed|allocat|defer|declin|reject|authoriz|ask)", re.I)
 MON = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec"
@@ -867,7 +868,7 @@ def check(path, root=None) -> dict:
         doc = Document(str(p))
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "pages": 0, "issues": [f"file does not open: {e}"]}
-    issues, empties, prev, words = [], 0, 0, 0
+    issues, empties, prev, words, to_confirm = [], 0, 0, 0, []
     for i, p_ in enumerate(doc.paragraphs, 1):
         txt = p_.text
         words += len(txt.split())
@@ -894,6 +895,7 @@ def check(path, root=None) -> dict:
         m = PLACEHOLDER.search(p_.text)
         if m:
             issues.append(f"{where}: placeholder '{m.group(0)}' in '{p_.text[:50]}'")
+        to_confirm += [c.group(0) for c in TO_CONFIRM.finditer(p_.text)]  # asked for by the doc skill: not an issue
     tag = [p_.text for p_ in doc.paragraphs[:4] if p_.style.name in ("Title", "Subtitle")]
     tag += [c.text for t in doc.tables[:1] for row in t.rows for c in row.cells]
     tag += next((p_.text for p_ in doc.paragraphs if _level(p_) == 1), "")
@@ -916,7 +918,7 @@ def check(path, root=None) -> dict:
         if not hdr and not bold:
             issues.append(f"table {j}: no header row")
     pages, how = _pages(p, root, words)
-    return {"ok": not issues, "pages": pages, "pages_from": how, "issues": issues}
+    return {"ok": not issues, "pages": pages, "pages_from": how, "issues": issues, "to_confirm": to_confirm[:20]}
 
 
 def render(path, root=None, timeout=120) -> dict:

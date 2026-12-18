@@ -456,3 +456,13 @@ def test_bad_theme_and_cover(tmp_path):
     for bad in ({"theme": "ink"}, {"cover": "huge"}):
         with pytest.raises(ValueError, match="spec: "):
             make(tmp_path, [text_block()], **bad)
+
+
+def test_to_confirm_is_listed_not_flagged(tmp_path):
+    d = Document()
+    d.add_paragraph("Budget: [to confirm: finance owner]")
+    d.add_paragraph("TODO later")
+    d.save(str(tmp_path / "c.docx"))
+    r = doc.check("c.docx", tmp_path)
+    assert any("TODO" in i for i in r["issues"]) and not any("to confirm" in i for i in r["issues"])
+    assert r["to_confirm"] == ["[to confirm: finance owner]"]

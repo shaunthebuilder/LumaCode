@@ -73,7 +73,7 @@ def _open(p: Path, base_dir: Path, size: tuple[int, int]):
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(channel="chrome", headless=True)
+            browser = pw.chromium.launch(headless=True)
             try:
                 page = browser.new_page(viewport={"width": size[0], "height": size[1]})
                 page.set_default_timeout(15_000)

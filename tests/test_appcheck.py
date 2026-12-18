@@ -69,7 +69,7 @@ def test_settle_waits_on_a_real_page(tmp_path):
     fade = "<style>@keyframes a{from{opacity:0}to{opacity:1}}div{animation:a 2s}</style><div>x</div>"
     endless = "<style>@keyframes s{to{transform:rotate(1turn)}}div{animation:s 1s infinite}</style><div>x</div>"
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel="chrome", headless=True)
+        browser = pw.chromium.launch(headless=True)
         page = browser.new_page()
         page.set_content(fade)
         t0 = time.monotonic()

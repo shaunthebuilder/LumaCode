@@ -317,3 +317,4 @@ def test_a_question_shows_its_recommendation_next_to_the_answer(opened):
     rows = cards.nth(0).locator(".self-answers p")
     assert rows.nth(0).inner_text().startswith("Recommended") and rows.nth(1).inner_text() == "It goes."
     assert cards.nth(1).locator(".self-advice, .self-rec").count() == 0
+    assert cards.nth(1).locator(".self-noadvice").count() == 1 and cards.nth(0).locator(".self-noadvice").count() == 0

@@ -19,7 +19,7 @@ def page():
     sync = pytest.importorskip("playwright.sync_api")
     with sync.sync_playwright() as p:
         try:
-            b = p.chromium.launch(channel="chrome")
+            b = p.chromium.launch()
         except sync.Error:
             pytest.skip("needs Google Chrome")
         g = b.new_page(viewport={"width": 1200, "height": 800})

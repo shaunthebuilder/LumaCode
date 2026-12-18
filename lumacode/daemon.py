@@ -547,7 +547,7 @@ class Session:
                 if u["status"] == "failed" and not getattr(self, "shell_hint", None):
                     # One at a time: the model reads the newest, on the call after the failure (gateway.fold).
                     if ((u.get("_meta") or {}).get("toolName") or "") == "run_shell_command" or t.get("kind") == "execute":
-                        self.shell_hint = outputs.shell_hint(outputs.tool_text(u), self.meta["dir"])
+                        self.shell_hint = outputs.shell_hint(outputs.tool_text(u), self.meta["dir"], str(raw.get("command") or ""))
                 if u["status"] == "completed" and t.get("kind") == "edit":
                     paths = [l.get("path") for l in t.get("locations") or [] if l.get("path")]
                     paths = paths or [raw.get(k) for k in ("file_path", "absolute_path", "path") if raw.get(k)][:1]

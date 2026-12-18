@@ -33,14 +33,15 @@ def test_a_missing_file_names_the_nearest_names(tmp_path):
 
 
 def test_a_refused_path_points_at_the_project_folder(tmp_path):
-    private = tmp_path / "Desktop"
+    private = tmp_path / "Desktop"  # beside the project, not in it
     private.mkdir()
-    s, _ = _session(tmp_path)
+    (tmp_path / "proj").mkdir()
+    s, _ = _session(tmp_path / "proj")
     _update(s, f"cp: {private}/plan.md: Operation not permitted")
-    assert "Desktop" in s.shell_hint and str(tmp_path) in s.shell_hint and "user" in s.shell_hint
-    other, _ = _session(tmp_path)
-    _update(other, "sed: rewriting notes.txt in place: Operation not permitted")
-    assert "project folder" in other.shell_hint and str(tmp_path) in other.shell_hint
+    assert "Desktop" in s.shell_hint and str(tmp_path / "proj") in s.shell_hint and "user" in s.shell_hint
+    other, _ = _session(tmp_path / "proj")
+    _update(other, "sed: rewriting /etc/hosts in place: Operation not permitted")
+    assert "project folder" in other.shell_hint and str(tmp_path / "proj") in other.shell_hint
 
 
 def test_the_hint_rides_one_call_and_a_command_that_worked_says_nothing(tmp_path):
@@ -58,3 +59,19 @@ def test_the_hint_rides_one_call_and_a_command_that_worked_says_nothing(tmp_path
         quiet, _ = _session(tmp_path)
         _update(quiet, text, status=status, name=name)
         assert not getattr(quiet, "shell_hint", None)
+
+def test_a_script_in_the_project_that_is_not_executable(tmp_path):
+    from lumacode.outputs import shell_hint
+    (tmp_path / "run.sh").write_text("echo hi")
+    (tmp_path / "run.sh").chmod(0o644)
+    for text in ("bash: ./run.sh: Permission denied", "zsh: permission denied: ./run.sh"):
+        h = shell_hint(text, str(tmp_path), "./run.sh")
+        assert "isn't executable" in h and "macOS" not in h
+
+
+def test_a_read_only_file_in_the_project_is_not_macos(tmp_path):
+    from lumacode.outputs import shell_hint
+    (tmp_path / "out.txt").write_text("x")
+    (tmp_path / "out.txt").chmod(0o444)
+    h = shell_hint("bash: out.txt: Permission denied", str(tmp_path), "echo x > out.txt")
+    assert "inside the project" in h and "isn't executable" not in h

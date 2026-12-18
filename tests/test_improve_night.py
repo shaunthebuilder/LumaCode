@@ -158,6 +158,13 @@ def test_what_the_owner_typed_stays_out_of_the_commit(me):
     assert "Maya" not in said and "owner asked for" in said and me.book.d["changes"][0]["title"].startswith("Count Maya")
 
 
+def test_a_plan_for_a_protected_file_says_it_comes_back_before_it_goes_live(me):
+    me.d.scripts = [[plan(files=["policy.toml"])]]
+    one(me)
+    q = me.book.d["questions"][0]
+    assert "safety rules" in q["text"] and "comes back to you before it goes live" in q["yes"]
+
+
 def test_a_controversial_plan_becomes_a_question_and_the_yes_is_built(me):
     me.d.scripts = [[plan(ask_owner="Should blank rows be dropped for good?")], [plan(ask_owner="Should blank rows be dropped for good?"), change]]
     one(me)
@@ -746,3 +753,106 @@ def test_questions_asked_before_advice_existed_get_it_and_the_page_shows_it(me, 
     assert me.book.d["questions"][0]["advice"]["answer"] == "yes"
     me.d.self_work, me.left = me, lambda: 0
     assert api.view(me)["questions"][0]["advice"]["why"] == GOOD["why"]
+
+
+def test_an_answer_with_words_after_the_yes_still_counts(me, monkeypatch):
+    v = asyncio.run(ask_with(me, monkeypatch, {**GOOD, "answer": "yes: let it go live"}))
+    assert v["answer"] == "yes"
+
+
+def test_an_unusable_first_reply_is_asked_again_once(me, monkeypatch):
+    replies, seen = ["not json", json.dumps(GOOD)], []
+
+    async def judge(prompt, images=()):
+        seen.append(prompt)
+        return replies.pop(0)
+    monkeypatch.setattr(me, "judge", judge)
+    v = asyncio.run(me.advise(work.Ask("Keep it?", "Because.", "It stays."), None))
+    assert v["answer"] == "yes" and len(seen) == 2
+
+
+def test_the_advice_is_given_the_change_itself_and_a_long_one_is_cut(me, monkeypatch):
+    seen = []
+
+    async def judge(prompt, images=()):
+        seen.append(prompt)
+        return json.dumps(GOOD)
+    monkeypatch.setattr(me, "judge", judge)
+    c = {"id": "k", "lines": 4, "files": ["a"], "asks": [], "base": "b", "ref": "r"}
+    monkeypatch.setattr(work, "git", lambda repo, *a: "+print('hello')\n")
+    v = asyncio.run(me.advise(work.Ask("Keep it?", "Because.", "It stays."), c))
+    assert "+print('hello')" in seen[-1] and v["sure"] == "sure"
+    monkeypatch.setattr(work, "git", lambda repo, *a: "+x\n" * 10000)
+    v = asyncio.run(me.advise(work.Ask("Keep it?", "Because.", "It stays."), c))
+    assert "[the rest of the change is cut]" in seen[-1] and "+x\n" * 7000 not in seen[-1] and v["sure"] == "fairly sure"
+
+
+def stop_at_build(me, monkeypatch):
+    """Let the attempt read and plan, then stop where building would start; what the attempt held at that point is returned."""
+    seen = {}
+
+    async def build(a, idea):
+        seen.update(stage=a["stage"], notes=list(a.get("notes", [])), partly=a.get("partly", ""), proof=a["plan"]["proof"])
+        raise work.Again("stopped for the test")
+    monkeypatch.setattr(me, "build", build)
+    return seen
+
+
+def test_a_partly_existing_idea_without_a_gap_is_tried_again_not_dropped(me):
+    me.d.scripts = [[plan(already_there="Partly: checks exist, but live chats have no check")]]
+    one(me)
+    assert me.idea["status"] == "open" and me.idea["tries"] == 1 and "Part of it is already there" in me.idea["notes"][-1]
+
+
+def test_a_partly_existing_idea_is_narrowed_to_the_gap(me, monkeypatch):
+    seen = stop_at_build(me, monkeypatch)
+    me.d.scripts = [[plan(already_there="count() exists in scripts/count.py", gap="it counts empty rows")]]
+    one(me)
+    assert seen["stage"] == "build" and "already there" in seen["partly"] and "it counts empty rows" in seen["partly"]
+    assert me.idea["status"] == "open"
+
+
+def test_an_idea_that_is_fully_there_is_dropped(me):
+    me.d.scripts = [[plan(already_there="fully done in foo.py")]]
+    one(me)
+    assert me.idea["status"] == "dropped"
+
+
+def test_the_owners_own_idea_goes_back_to_them_instead_of_being_dropped(me):
+    me.idea["source"] = "you"
+    me.d.scripts = [[plan(already_there="fully done in foo.py")]]
+    one(me)
+    q = me.book.d["questions"][0]
+    assert q["retry"] is True and me.idea["status"] == "waiting" and "fully done in foo.py" in q["text"]
+    asyncio.run(me.answer(q, True, ""))
+    assert me.idea["status"] == "open" and me.idea["tries"] == 0 and not me.idea.get("approved") and not me.book.d["questions"]
+
+
+def test_the_owners_idea_that_fails_its_last_try_goes_back_too(me):
+    me.idea["source"], me.idea["tries"] = "you", work.TRIES - 1
+    me.d.scripts = [[plan(files=[])]]
+    one(me)
+    assert me.idea["status"] == "waiting" and me.book.d["questions"][0]["retry"]
+
+
+def test_a_model_idea_that_is_dropped_stays_dropped(me):
+    me.d.scripts = [[plan(already_there="fully done in foo.py")]]
+    one(me)
+    assert me.idea["status"] == "dropped" and not me.book.d["questions"]
+
+
+def test_the_owners_idea_may_be_proved_by_a_test_in_any_area(me, monkeypatch):
+    assert "test" not in store.areas()["cache"]["proof"]
+    seen = stop_at_build(me, monkeypatch)
+    me.idea["area"], me.idea["source"] = "cache", "you"
+    me.d.scripts = [[plan(proof="test")]]
+    one(me)
+    assert seen["proof"] == "test"
+
+
+def test_another_idea_in_that_area_falls_back_to_the_areas_own_proof(me, monkeypatch):
+    seen = stop_at_build(me, monkeypatch)
+    me.idea["area"] = "cache"
+    me.d.scripts = [[plan(proof="test")]]
+    one(me)
+    assert seen["proof"] == "tokens"

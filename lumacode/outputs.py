@@ -109,7 +109,7 @@ def look_note(files: dict[str, str]) -> str:
 
 
 MISSING = re.compile(r"No such file or directory")
-REFUSED = re.compile(r"Operation not permitted|Permission denied")
+REFUSED = re.compile(r"Operation not permitted|Permission denied", re.I)
 WORD = re.compile(r"[\w./~+-]*\w")
 PRIVATE = {"Desktop", "Documents", "Downloads", "Movies", "Pictures", "Library"}  # macOS keeps these behind a yes
 
@@ -140,13 +140,22 @@ def _private(p: Path) -> str:
     return ""
 
 
-def shell_hint(text: str, cwd: str) -> str:
+def shell_hint(text: str, cwd: str, cmd: str = "") -> str:
     """One line for the model after a command failed for a reason it can act on: a path that isn't there, with the names
-    that are, or a refusal from macOS, which no command of its own can win."""
+    that are, a file in the project that isn't executable, or a refusal from macOS, which no command of its own can win."""
     if not text or not cwd:
         return ""
     if REFUSED.search(text):
-        place = _private(next(_said(text, cwd), Path("")))
+        p = next(_said(text, cwd), None)
+        if p is not None and p.resolve().is_relative_to(Path(cwd).resolve()):
+            first = cmd.split()[0] if cmd.split() else ""
+            same = not first or (Path(cwd) / os.path.expanduser(first)).resolve() == p.resolve()
+            if p.is_file() and not os.access(p, os.X_OK) and same:
+                return (f"[Harness] {p.name} isn't executable. Run it with its interpreter (bash {p.name}, "
+                        f"python3 {p.name}) or chmod +x it first.")
+            return (f"[Harness] {p} is inside the project, so this isn't macOS privacy: its own permissions refuse it. "
+                    f"Check them with ls -l and change them with chmod if that's what you meant to do.")
+        place = _private(p or Path(""))
         return (f"[Harness] macOS refused {place}: it sits behind a permission the sandbox doesn't have. Work inside the "
                 f"project folder ({cwd}) and tell the user what you couldn't do." if place else
                 f"[Harness] macOS refused that: a command only works inside the project folder ({cwd}), and anything "

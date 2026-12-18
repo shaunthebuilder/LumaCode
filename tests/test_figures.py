@@ -76,7 +76,7 @@ def test_chrome_text_stays_in_its_box():
     js = """() => [...document.querySelectorAll('.t')].filter(e => e.scrollHeight > e.clientHeight + 3
             || e.scrollWidth > e.clientWidth + 2).map(e => e.innerText)"""
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel="chrome", headless=True)
+        browser = pw.chromium.launch(headless=True)
         page = browser.new_page()
         for name in theme.PRIMARY:
             for w, h in SIZES:

@@ -25,12 +25,13 @@ WHAT WAS LEARNED ON THE WEB
 WHAT LUMACODE IS TRYING TO BECOME
 {charter}
 
-Find the exact functions with grep_search, read them, and decide on the smallest change that fully does it: at most 5 files and 250 lines, better far fewer. Check first whether it's already there.
+Find the exact functions with grep_search, read them, and decide on the smallest change that fully does it: at most 5 files and 250 lines, better far fewer. Check first whether it's already there. If only part of it is, say where in already_there, say what's still missing in gap, and plan only the gap.
 
 How it will be proved: {proofs}
 
 When you've read enough, end with only this JSON:
-{{"already_there": "where, if the idea is already done, else empty",
+{{"already_there": "where, if the idea is already done in full or in part, else empty",
+ "gap": "only if part of it is already there: what is still missing, which this plan does; else empty",
  "files": ["paths you'll change, without tests"],
  "change": "what you'll change, in 2 to 5 sentences, naming functions",
  "proof": "one of: {proof_names}",
@@ -55,11 +56,14 @@ If yes: {yes}
 If no: It's dropped, and not suggested again.
 What LumaCode knows: {facts}
 {change}
+{diff}
 {taste}
+Work it out from what the change itself does (the diff when there is one, otherwise the plan), not from how it is described, and say in real terms what a yes means for the owner: what LumaCode will do differently afterwards, or that nothing they'd notice changes.
+The answer must be exactly the word yes or no.
 Answer only with JSON:
-{{"answer": "yes or no: what you recommend",
+{{"answer": "yes" or "no",
  "sure": "sure, fairly sure or unsure",
- "why": "one sentence: why, in words for someone who isn't a programmer: no file, function or test names, no jargon",
+ "why": "one or two sentences: what saying yes means in real terms and why that's your answer, from what the change actually does; words for someone who isn't a programmer: no file, function or test names, no jargon",
  "risk": "one sentence: the worst that could happen for the owner if they say yes, and how likely; say so plainly if it's nothing they'd notice"}}"""
 
 JSON_ONLY = "Answer again with only the JSON object, nothing before or after it."

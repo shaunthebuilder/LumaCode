@@ -20,10 +20,16 @@ DATE = re.compile(rf"\b(?:\d{{1,2}}\s+(?:{MONTHS}|{SHORT})(?:\s*,?\s*(?:20\d{{2}
 
 
 def corpus(root, sess, skip=None) -> str:
-    """What the model can point a figure back to: what the user wrote, the text files in the folder, the pages it read.
+    """What the model can point a figure back to: what the user wrote (the latest message, the goal, every message in the chat),
+    the text files in the folder, the pages it read.
     `skip` is the spec being built: it must not ground its own figures."""
     meta = getattr(sess, "meta", {}) or {}
-    parts = [str(meta.get("latest") or ""), str(meta.get("goal") or ""),
+    try:
+        from . import pursue
+        said = pursue.asks(sess)
+    except Exception:  # a stand-in session has no events file
+        said = []
+    parts = [str(meta.get("latest") or ""), str(meta.get("goal") or ""), " ".join(str(x) for x in said)[-CAP_PAGES:],
              " ".join(str(x) for x in (getattr(sess, "ground", None) or []))[:CAP_PAGES]]
     away = os.path.realpath(skip) if skip else ""
     files, seen, taken = [], 0, 0
@@ -39,8 +45,9 @@ def corpus(root, sess, skip=None) -> str:
         if room < 200:
             break
         try:
-            parts.append(p.read_bytes()[:room].decode("utf-8", "replace"))
-            seen += room
+            chunk = p.read_bytes()[:room]
+            parts.append(chunk.decode("utf-8", "replace"))
+            seen += len(chunk)
         except OSError:
             continue
     return "\n".join(parts)
@@ -95,7 +102,7 @@ def ungrounded(text: str, corpus: str) -> list[str]:
         return []
     blob = corpus.lower()
     got = _vals(corpus)
-    nums = [v for k, v in got if k == "num"][:80]
+    nums = [v for k, v in got if k == "num"]
     pcts = [v for k, v in got if k == "pct"]
     out = []
     for kind, v, raw in figures(text):
@@ -104,7 +111,8 @@ def ungrounded(text: str, corpus: str) -> list[str]:
                 continue
         elif kind == "pct":
             near = any(abs(v - c) <= 1.0 for c in pcts + nums)
-            near = near or any(abs(v - d) <= 1.5 for a in nums for b in nums if a
+            pairs = nums[:80]  # capped because this loop is quadratic
+            near = near or any(abs(v - d) <= 1.5 for a in pairs for b in pairs if a
                                for d in (100 * (b - a) / a, 100 * b / a))
             if near:
                 continue
@@ -126,5 +134,6 @@ def check(root, sess, spec, r: dict) -> dict:
     if bad:
         r["ungrounded"] = bad
         r["note"] = ("These figures are in nothing the user gave and no file or page you read: " + ", ".join(bad)
-                     + ". Fix the spec and rebuild, or word them as a proposal and mark them '[to confirm]'.")
+                     + ". Correct them from the sources and rebuild. If only the owner can give a figure, write "
+                     "'[to confirm: what is needed]' in its place and list it in your reply.")
     return r

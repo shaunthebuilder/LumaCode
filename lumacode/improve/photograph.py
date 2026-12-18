@@ -14,7 +14,7 @@ def photograph(out: Path, tag: str) -> None:
              ("draft", "A draft", "light", 1280, "1201-demo02"), ("failed", "A failed task", "light", 1280, "1201-demo03"),
              ("settings", "Settings", "light", 1280, "settings"), ("narrow", "Narrow window", "light", 420, "1201-demo01")]
     with sync_playwright() as pw:
-        b = pw.chromium.launch(channel="chrome", headless=True)
+        b = pw.chromium.launch(headless=True)
         for slug, label, scheme, width, show in views:
             page = b.new_page(viewport={"width": width, "height": 800}, color_scheme=scheme, reduced_motion="reduce")
             page.goto(base)

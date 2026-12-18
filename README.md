@@ -37,6 +37,7 @@ git clone https://github.com/shaunthebuilder/LumaCode.git
 cd LumaCode
 uv venv --python 3.12
 uv pip install -e '.[test]'
+.venv/bin/python -m playwright install --only-shell chromium   # page checks and pictures; keeps them off your own Chrome
 (cd vendor && npm install)
 ```
 

@@ -76,3 +76,24 @@ def test_a_build_with_no_sources_is_left_alone(tmp_path):
     (tmp_path / "notes.md").unlink()
     r = call(Sess(tmp_path), "doc_build", {"spec_path": name, "out_path": "memo.docx"})
     assert "ungrounded" not in r and r["blocks"] == 2
+
+def test_every_source_file_is_read_not_just_the_newest(tmp_path):
+    import os
+    (tmp_path / "a_sales.csv").write_text("region,revenue\nnorth,48500\n")
+    (tmp_path / "b_brief.md").write_text("Write a memo.")
+    os.utime(tmp_path / "b_brief.md", (4_000_000_000, 4_000_000_000))
+    s = Sess(tmp_path)
+    s.meta["goal"] = ""
+    assert ground.ungrounded("North revenue was 48,500 last year.", ground.corpus(tmp_path, s)) == []
+
+
+def test_a_long_list_of_source_numbers_is_all_matched():
+    corpus = " ".join(str(10000 + i * 7) for i in range(200))
+    assert ground.ungrounded("We saw 10700 units.", corpus) == []
+
+
+def test_what_the_owner_said_earlier_grounds_a_figure(tmp_path, monkeypatch):
+    from lumacode import pursue
+    monkeypatch.setattr(pursue, "asks", lambda sess: ["Revenue was 61,200 in March"])
+    c = ground.corpus(tmp_path, Sess(tmp_path))
+    assert "61,200" in c and ground.ungrounded("We made 61,200.", c) == []
