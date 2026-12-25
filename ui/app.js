@@ -2430,8 +2430,8 @@ async function renderSettings() {
   try { list = await api("GET", "/skills"); }
   catch (e) { holder.append(el("p", "error-text", `Could not load skills: ${e.message}`)); return; }
   if (state.panel !== "settings") return;
-  const bySrc = new Map();
-  for (const sk of list) { const k = sk.source || "other"; if (!bySrc.has(k)) bySrc.set(k, []); bySrc.get(k).push(sk); }
+  const bySrc = new Map(), hidden = list.filter((sk) => sk.hidden);
+  for (const sk of list.filter((s) => !s.hidden)) { const k = sk.source || "other"; if (!bySrc.has(k)) bySrc.set(k, []); bySrc.get(k).push(sk); }
   const SRC = { builtin: "Built into LumaCode", user: "From Claude Code", plugin: "From Claude Code plugins", project: "From this project" };
   for (const src of ["builtin", "user", "plugin", "project", ...[...bySrc.keys()].filter((k) => !(k in SRC))]) {
     const items = bySrc.get(src);
@@ -2440,6 +2440,12 @@ async function renderSettings() {
     for (const sk of items) holder.append(skillCard(sk));
   }
   if (!list.length) holder.append(el("p", "muted", "No skills found."));
+  if (hidden.length) {
+    const box = el("details", "hidden-skills");
+    box.append(el("summary", "muted", `Hidden (${hidden.length})`));
+    for (const sk of hidden) box.append(skillCard(sk));
+    holder.append(box);
+  }
 }
 
 // ---- settings: cloud models, web search, browser ----------------------------
@@ -2744,8 +2750,10 @@ function skillCard(sk) {
     });
     row.append(b);
   };
-  if (!sk.installed) act("Install", "install", "btn primary");
-  else {
+  if (!sk.installed) {
+    act("Install", "install", "btn primary");
+    act(sk.hidden ? "Show in list" : "Hide", sk.hidden ? "show" : "hide", "btn quiet");
+  } else {
     if (sk.update_available) act("Update", "update", "btn primary");
     if (sk.source !== "builtin") act("Remove", "remove", "btn quiet");
   }

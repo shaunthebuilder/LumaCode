@@ -16,7 +16,7 @@ It has eight parts:
 - **Drafts**: an email, message, post or letter comes back as a card in the chat, with its subject line and a Copy button that keeps the formatting and takes nothing but the text. Ask for a change and the card shows a new version.
 - **Chats without a folder**: a new task starts with no folder, for questions and writing. Pick a folder when the result should be files, or hover over a project in the sidebar and press `+`.
 - **Goal and Loop**: two switches on any message. Goal keeps working until everything you asked for is there; Loop keeps improving the result for as long as you say.
-- **Eyes**: the agent sees what it makes, and checks it against what you asked for and any design picture you attached. Checking a page returns a picture of all of it, not just the first screen; `pdf_build` makes a PDF and shows its pages; a Mac app is opened out of sight and shown in light and dark. Goal and Loop judge the same pictures.
+- **Eyes**: the agent sees what it makes, and checks it against what you asked for and any design picture you attached. Checking a page returns a picture of all of it, not just the first screen; `pdf_build` makes a PDF and shows its pages; `picture_build` (there when the visual-assets skill is on) turns a drawing into a sharp .png and lists text that's too small, cut off or overlapping; a Mac app is opened out of sight and shown in light and dark. Goal and Loop judge the same pictures.
 
 The design is in [docs/DESIGN.md](docs/DESIGN.md) and the build plan in [docs/PLAN.md](docs/PLAN.md).
 

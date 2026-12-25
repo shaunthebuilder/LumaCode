@@ -46,7 +46,7 @@ DOC_TOOLS = ["doc_build", "doc_check", "doc_render", "doc_import", "doc_revise",
 SHEET_TOOLS = ["sheet_build", "sheet_check", "sheet_render", "sheet_read", "sheet_edit"]
 DRAFT_TOOLS = ["draft"]
 WEB_TOOLS = ["web_search", "fetch_page"]
-MAKE_TOOLS = ["study_build", "app_check", "pdf_build"]
+MAKE_TOOLS = ["study_build", "app_check", "pdf_build", "picture_build"]
 VISION_TOOLS = ["visual_review"]
 IMAGE_TOOLS = ["ocr_images", "ingest_photos"]
 MCP_TOOLS = (_BASE_MCP + DECK_TOOLS + DOC_TOOLS + SHEET_TOOLS + DRAFT_TOOLS + WEB_TOOLS + MAKE_TOOLS
@@ -79,6 +79,8 @@ HINTS = {
     "pdf_build": "make a PDF and see its pages, with problems listed. path is a project .html page (A4, or its @page "
                  "size; backgrounds print) or a .docx, .pptx or .xlsx. The only way to make a PDF here: Chrome, "
                  "LibreOffice and PDF libraries don't run in the shell.",
+    "picture_build": "turn a project .html or .svg you drew into a sharp .png and see it, with problems listed. The "
+                     "visual-assets skill says how to draw one; its fonts and colours are put in for you.",
     "read_file": "read a file (absolute path); read before you edit.",
     "write_file": "create or overwrite a whole file (absolute path).",
     "edit": "replace an exact old_string with new_string in a file; copy old_string exactly.",
@@ -132,7 +134,7 @@ PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 
 
 def render_tools() -> str:
-    return "\n".join(f"- {t}: {HINTS[t]}" for t in ALLOW + MCP_TOOLS + BROWSER_TOOLS)
+    return "\n".join(f"- {t}: {HINTS[t]}" for t in ALLOW + mcp_tools() + BROWSER_TOOLS)
 
 
 def render_prompt() -> str:
@@ -236,6 +238,15 @@ TOOL_DEFS = [
      "inputSchema": {"type": "object", "required": ["path", "out_path"], "properties": {
          "path": {"type": "string", "description": ".html, .docx, .pptx or .xlsx inside the project"},
          "out_path": {"type": "string", "description": "output .pdf inside the project"}}}},
+    {"name": "picture_build", "description": HINTS["picture_build"],
+     "inputSchema": {"type": "object", "required": ["path", "out_path"], "properties": {
+         "path": {"type": "string", "description": ".html or .svg inside the project"},
+         "out_path": {"type": "string", "description": "output .png inside the project"},
+         "theme": {"type": "string", "description": "default: the one the file names"},
+         "width": {"type": "integer", "description": "of the drawing; default 1200 for .html, its own size for .svg"},
+         "height": {"type": "integer", "description": "default: as tall as the content"},
+         "scale": {"type": "number", "description": "pixels per unit, default 2"},
+         "transparent": {"type": "boolean"}}}},
 ] + [{"name": n, "description": HINTS[n], "inputSchema": {"type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}}
      for n in ("doc_check", "doc_render", "doc_import", "deck_import", "sheet_check", "sheet_render")] + [
     {"name": "doc_revise", "description": HINTS["doc_revise"],
@@ -261,9 +272,22 @@ TOOL_DEFS = [
 ]
 
 
+def mcp_tools() -> list[str]:
+    """The luma tools a chat gets: two of them belong to a skill, and are only there when it is."""
+    off = {n for n, there in (("ingest_photos", lm_ingest_script()), ("picture_build", drawing_styles())) if not there}
+    return [n for n in MCP_TOOLS if n not in off]
+
+
 def tool_defs() -> list[dict]:
-    names = [n for n in MCP_TOOLS if n != "ingest_photos" or lm_ingest_script()]
+    names = mcp_tools()
     return [d for d in TOOL_DEFS if d["name"] in names]
+
+
+def drawing_styles() -> list[Path]:
+    """The fonts and colours of the visual-assets skill, when it's on."""
+    from . import config, skills
+    t = config.DATA / "skills" / "visual-assets" / "templates"
+    return [f for f in (t / "fonts" / "fonts.css", t / "tokens.css") if f.is_file()] if skills.enabled("visual-assets") else []
 
 
 def lm_ingest_script() -> Path | None:
@@ -629,6 +653,29 @@ async def _make(sess, name: str, args: dict) -> str | list[dict]:
         await sess.emit("artifact", {"path": r["path"], "kind": "pdf"})
         _looked(sess, r["path"], appcheck.safe(s("path"), root))
         return _seen(sess, r, r["screenshot"])
+    elif name == "picture_build":
+        from . import appcheck
+        def num(k, default=0):
+            v = args.get(k)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))):
+                raise ValueError(f"{k} must be a number")
+            return v or default
+        css, theme = "\n".join(f.read_text() for f in drawing_styles()), args.get("theme")
+        if theme and theme != "warm" and css and f'data-theme="{theme}"' not in css:
+            raise ValueError(f"no theme {theme}. There are: warm, " + ", ".join(sorted(set(re.findall(r'\[data-theme="([\w-]+)"\]', css)))))
+        try:
+            r = await asyncio.wait_for(asyncio.to_thread(
+                appcheck.to_picture, s("path"), s("out_path"), root, css, theme, int(num("width")), int(num("height")),
+                num("scale", 2), args.get("transparent") is True), appcheck.TOTAL_S + 30)
+        except asyncio.TimeoutError:
+            raise ValueError("picture_build timed out")
+        except ValueError:
+            raise
+        except Exception as e:
+            raise ValueError(f"picture_build failed: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+        await sess.emit("artifact", {"path": r["path"], "kind": "png"})
+        _looked(sess, r["path"], appcheck.safe(s("path"), root))
+        return _seen(sess, r, r["path"])
     else:
         from . import appcheck, macshot
         path = s("path")

@@ -1,15 +1,15 @@
-"""The Skills screen's routes: what is installed, what it can turn on, and the install, update, kinds and remove clicks."""
+"""The Skills screen's routes: what is installed, what it can turn on, and the install, update, kinds, remove and hide clicks."""
 from __future__ import annotations
 
 from aiohttp import web
 
-from . import mcp_http, skills
+from . import crafts, mcp_http, skills
 
 
 def list_of(daemon) -> tuple[list[dict], dict]:
     """Every skill LumaCode found or has installed: what it needs, whether it is on, and what it costs in tokens.
     Also the found skills by name, so a caller can install one by hand."""
-    reg = skills.load_registry()
+    reg, hidden = skills.load_registry(), set(crafts.load_settings().get("hidden_skills") or [])
     found = {s.name: s for s in skills.discover(available=daemon.tools)}
     out = []
     for name in sorted(set(found) | set(reg)):
@@ -19,6 +19,7 @@ def list_of(daemon) -> tuple[list[dict], dict]:
                     "description": s.description if s else e.get("description", ""),
                     "verdict": s.verdict if s else "unknown", "missing": s.missing if s else [],
                     "kinds": e.get("kinds", []), "installed": name in reg,
+                    "hidden": name in hidden and name not in reg,
                     "enabled": name in reg and bool(e.get("kinds")),
                     "allowed_kinds": [k for k in mcp_http.KINDS if not skills.kind_refusal(req, k, daemon.tools)],
                     "update_available": bool(s and e and e.get("source_hash") != s.hash),
@@ -29,7 +30,7 @@ def list_of(daemon) -> tuple[list[dict], dict]:
 
 
 def add_routes(r: web.RouteTableDef, daemon) -> None:
-    """GET /skills, and POST /skills/{name}/{action} for install, update, kinds and remove."""
+    """GET /skills, and POST /skills/{name}/{action} for install, update, kinds, remove, hide and show."""
 
     @r.get("/skills")
     async def skills_ls(req):
@@ -46,6 +47,11 @@ def add_routes(r: web.RouteTableDef, daemon) -> None:
             if action == "remove":
                 t = skills.remove(name)
                 return web.json_response({"name": name, "trash": str(t) if t else None})
+            if action in ("hide", "show"):  # the skill stays in Claude Code; it only leaves this list
+                cur = crafts.load_settings()
+                gone = set(cur.get("hidden_skills") or []) - {name} | ({name} if action == "hide" else set())
+                crafts.save_settings({**cur, "hidden_skills": sorted(gone)})
+                return web.json_response({"name": name, "hidden": action == "hide"})
             if action not in ("install", "update"):
                 raise web.HTTPNotFound(text=f"unknown action {action}")
             if name not in found:

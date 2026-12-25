@@ -1,17 +1,20 @@
 """app_check: open a project .html page in headless Chrome (offline), report errors, run actions, photograph all of it.
 play(): use the page the way a person would (press Start, steer, keep going) and report what was seen and measured.
-look(): pictures for a reviewer, on a desktop window and a phone. to_pdf(): print a page as a PDF and check its pages."""
+look(): pictures for a reviewer, on a desktop window and a phone. to_pdf(): print a page as a PDF and check its pages.
+to_picture(): a drawing or a page as one .png of exactly the size asked for."""
 from __future__ import annotations
 
 import contextlib
 import functools
 import http.server
 import math
+import os
 import re
 import shutil
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from .office.deck import safe
 
@@ -24,6 +27,11 @@ GAME = 0.12  # a canvas this big a share of the window makes the page a game or 
 class _Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def translate_path(self, path):
+        """A link inside the project must not open a file outside it: this server runs outside the sandbox."""
+        p, root = os.path.realpath(super().translate_path(path)), os.path.realpath(self.directory)
+        return p if p == root or p.startswith(root + os.sep) else os.path.join(root, ".outside-the-project")
 
 
 def _step(page, a: dict, deadline: float) -> dict:
@@ -60,7 +68,7 @@ def _target(path: str, root) -> tuple[Path, Path]:
 
 
 @contextlib.contextmanager
-def _open(p: Path, base_dir: Path, size: tuple[int, int]):
+def _open(p: Path, base_dir: Path, size: tuple[int, int], scale: float = 1):
     """Serve base_dir on a throwaway local port and open p offline. Yields (page, seen): seen collects the errors."""
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=str(base_dir)))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -75,7 +83,7 @@ def _open(p: Path, base_dir: Path, size: tuple[int, int]):
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True)
             try:
-                page = browser.new_page(viewport={"width": size[0], "height": size[1]})
+                page = browser.new_page(viewport={"width": size[0], "height": size[1]}, device_scale_factor=scale)
                 page.set_default_timeout(15_000)
 
                 def route(r):
@@ -246,6 +254,98 @@ def drawing(p: Path, root) -> Path:
     return out
 
 
+# ---- a picture file of it ------------------------------------------------------
+MIN_PX = 12  # smaller than this is hard to read in a figure
+
+# Puts a skill's fonts and colours in first, so that the page's own rules win. A lone drawing fills the page; returns its own size.
+_DRESS = """([css, theme, lone]) => {
+  if (theme) document.documentElement.setAttribute('data-theme', theme);
+  const s = document.createElement('style');
+  s.textContent = css; document.head.prepend(s);
+  const r = lone && document.querySelector('svg');
+  if (!r) return {};
+  const v = r.viewBox.baseVal, own = k => /^[\\d.]+(px)?$/.test(r.getAttribute(k) || '') ? parseFloat(r.getAttribute(k)) : v ? v[k] : 0;
+  const w = own('width'), h = own('height');
+  if (!r.hasAttribute('viewBox')) r.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  r.setAttribute('width', '100%'); r.setAttribute('height', '100%');
+  return {w, h};
+}"""
+_READY = "() => new Promise(r => requestAnimationFrame(() => document.fonts.ready.then(() => requestAnimationFrame(() => r()))))"
+
+# What a reader would trip over: text that's too small, runs off the picture or lies on other text.
+_FAULTS = """min => {
+  // A line's box is about twice as tall as its letters, so two texts clash when the middle halves of their boxes do.
+  const small = new Set(), off = new Set(), over = new Set(), seen = [], say = t => t.slice(0, 40);
+  for (const e of document.querySelectorAll('body *, svg *')) {
+    if (/^(script|style|title|desc|noscript|option)$/i.test(e.localName)) continue;
+    const nodes = [...e.childNodes].filter(n => n.nodeType === 3 && n.textContent.trim());
+    const s = getComputedStyle(e);
+    if (!nodes.length || s.visibility === 'hidden' || +s.opacity === 0) continue;
+    const t = nodes.map(n => n.textContent.trim()).join(' ').replace(/\\s+/g, ' '), g = document.createRange();
+    g.setStartBefore(nodes[0]); g.setEndAfter(nodes[nodes.length - 1]);
+    const b = g.getBoundingClientRect(), m = e.getScreenCTM ? e.getScreenCTM() : null;
+    if (b.width < 1 || b.height < 1) continue;
+    const px = parseFloat(s.fontSize) * (m ? Math.hypot(m.a, m.b) : 1);
+    if (px < min - 0.05) small.add(`${say(t)} (${px.toFixed(1)} px)`);
+    if (b.left < -1 || b.top < -1 || b.right > innerWidth + 1 || b.bottom > innerHeight + 1) off.add(say(t));
+    for (const o of seen) if (!o.e.contains(e) && !e.contains(o.e)
+      && Math.min(b.right, o.b.right) - Math.max(b.left, o.b.left) > 4
+      && Math.min(b.bottom - b.height / 4, o.b.bottom - o.b.height / 4) - Math.max(b.top + b.height / 4, o.b.top + o.b.height / 4) > 1) over.add(`${say(o.t)} / ${say(t)}`);
+    seen.push({e, b, t});
+  }
+  return {small: [...small], off: [...off], over: [...over]};
+}"""
+
+
+def to_picture(path: str, out_path: str, root, css: str = "", theme: str | None = None, width: int = 0, height: int = 0,
+               scale: float = 2, transparent: bool = False) -> dict:
+    """An .html or .svg of the project as one .png: a drawing at its own size, a page 1200 wide and as tall as its
+    content, unless width or height say otherwise. The file has scale times as many pixels."""
+    dst, p = safe(out_path, root), safe(path, root)
+    if dst.suffix.lower() != ".png":
+        raise ValueError("out_path must end in .png")
+    if p.suffix.lower() not in (".html", ".htm", ".svg") or not p.is_file():
+        raise ValueError(f"{path} must be an existing .html or .svg file in the project")
+    if not (0 <= width <= 4000 and 0 <= height <= 8000 and 1 <= scale <= 4):
+        raise ValueError("width goes up to 4000, height up to 8000 and scale from 1 to 4")
+    base_dir, lone, shown = Path(root).resolve() if root is not None else p.parent, p.suffix.lower() == ".svg", p
+    if lone:  # inside a page the browser forgives small XML slips, and draws the rest of it
+        svg = p.read_text(errors="replace")
+        named = re.search(r"<svg\b[^>]*\bdata-theme\s*=\s*[\"']([\w-]+)", svg)
+        theme = theme or (named and named[1])
+        shown = base_dir / ".luma" / "render" / p.name / "drawing.html"
+        shown.parent.mkdir(parents=True, exist_ok=True)
+        shown.write_text("<!doctype html><meta charset=utf-8>"
+                         f"<base href=\"/{quote('/'.join(p.parent.relative_to(base_dir).parts))}/\">".replace('"//"', '"/"')
+                         + "<style>html,body{margin:0;height:100%}svg{display:block}</style><body>" + re.sub(r"<\?xml.*?\?>|<!DOCTYPE[^>]*>", "", svg))
+    with _open(shown, base_dir, (width or 1200, height or 400), scale) as (page, seen):
+        own = page.evaluate(_DRESS, [css, theme, lone])
+        w, h = width or 1200, height
+        if lone:
+            if not (own.get("w") and own.get("h")):
+                raise ValueError(f"{path} has no size: give its <svg> a viewBox")
+            w = width or round(height * own["w"] / own["h"]) or math.ceil(own["w"])
+            h = height or round(w * own["h"] / own["w"])
+        page.evaluate(_READY)
+        _settle(page)
+        h = h or page.evaluate("() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)")
+        if w > 4000 or h > 8000:
+            raise ValueError(f"the picture would be {w} by {h}; keep it within 4000 by 8000")
+        page.set_viewport_size({"width": w, "height": h})
+        page.evaluate(_READY)
+        f = page.evaluate(_FAULTS, MIN_PX)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(dst), omit_background=transparent)
+    # A drawing copied from a skill's example still names that skill's style files, which css has already put in.
+    bad = [f"{x['url'].split('/', 3)[-1]} didn't load ({'only files in the project can be used' if x.get('blocked') else x['error']})"
+           for x in seen["failed"] if not (css and re.search(r"/(tokens|fonts)\.css$", x["url"]))][:5]
+    for key, what in (("off", "Text runs off the picture"), ("over", "Texts lie on each other"),
+                      ("small", f"Text is under {MIN_PX} px, too small to read")):
+        if f[key]:
+            bad.append(f"{what}: " + "; ".join(f[key][:8]) + (f" and {len(f[key]) - 8} more" if len(f[key]) > 8 else ""))
+    return {"path": str(dst), "pixels": f"{round(w * scale)}x{round(h * scale)}", "problems": bad}
+
+
 # ---- printing it --------------------------------------------------------------
 MIN_PT = 8  # smaller than this is hard to read on paper
 
@@ -291,7 +391,7 @@ def to_pdf(path: str, out_path: str, root) -> dict:
         dst.parent.mkdir(parents=True, exist_ok=True)
         page.pdf(path=str(dst), format="A4", print_background=True, prefer_css_page_size=True,
                  margin={k: gap for k in ("top", "right", "bottom", "left")})
-    bad = [f"{x['url'].split('/', 3)[-1]} didn't load ({'only files in the project can be used' if x['blocked'] else x['error']})"
+    bad = [f"{x['url'].split('/', 3)[-1]} didn't load ({'only files in the project can be used' if x.get('blocked') else x['error']})"
            for x in seen["failed"][:5]]
     bad += [f"{c['what']!r} cuts off {c['px']} px of its content at the bottom: make it fit." for c in m["cut"]]
     if m["small"]:

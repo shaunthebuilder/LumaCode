@@ -50,7 +50,7 @@ def test_mcp_endpoint(proj):
             assert init["result"]["protocolVersion"] == "2025-03-26"
             assert (await post({"jsonrpc": "2.0", "method": "notifications/initialized"}))[0] == 202
             _, lst = await post(rpc(2, "tools/list"))
-            assert {t["name"] for t in lst["result"]["tools"]} == (set(mcp_http.MCP_TOOLS) - (set() if mcp_http.lm_ingest_script() else {"ingest_photos"}))
+            assert {t["name"] for t in lst["result"]["tools"]} == set(mcp_http.mcp_tools())
             _, ok = await post(rpc(3, "tools/call", {"name": "update_plan", "arguments": {"items": [
                 {"step": "write app.py", "status": "in_progress"}, {"step": "run it", "status": "pending"}]}}))
             assert not ok["result"]["isError"]
@@ -82,7 +82,7 @@ def test_mcp_endpoint(proj):
 def test_render_tools():
     p, lines = mcp_http.render_prompt(), mcp_http.render_tools().splitlines()
     assert "{{TOOLS}}" not in p and all(l in p for l in lines)
-    assert [l[2:].split(":")[0] for l in lines] == mcp_http.ALLOW + mcp_http.MCP_TOOLS + mcp_http.BROWSER_TOOLS
+    assert [l[2:].split(":")[0] for l in lines] == mcp_http.ALLOW + mcp_http.mcp_tools() + mcp_http.BROWSER_TOOLS
     assert "list_directory" in mcp_http.render_tools()  # excluding it blocked plain `ls`
     assert "run_shell_command" in mcp_http.render_tools()  # without it a skill that runs a script can't work
 

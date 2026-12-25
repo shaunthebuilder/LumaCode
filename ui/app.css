@@ -752,3 +752,5 @@ h3 + .self-day { margin-top: 0; }
   .self-areas td:has(.self-bar) { width: 22%; }
   .self-bar { grid-template-columns: minmax(0, 1fr); gap: 2px; padding-block: 4px; }
 }
+.hidden-skills { margin-top: 14px; }
+.hidden-skills > summary { cursor: pointer; font-size: 13px; padding: 6px 0; }
