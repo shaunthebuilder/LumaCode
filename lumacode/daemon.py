@@ -1483,6 +1483,9 @@ class Daemon:
             else:
                 d = decide_tool(s.ctx, tc)
                 if d.verdict in ("ask", "gray") and (job := outside.plan(s.ctx, tc)):
+                    if job.look and (nothing := await job.look()):  # no use asking about it
+                        s.ran, s.follow_ups = nothing, getattr(s, "follow_ups", 0) + 1
+                        return pick("reject_once")
                     d = Decision("ask", job.reason, job.action)
                 elif d.verdict in ("ask", "gray") and getattr(s, "follow_ups", 0) < MAX_FOLLOW_UPS and (alone := outside.joined(tc)):
                     s.ran, s.follow_ups = alone, getattr(s, "follow_ups", 0) + 1
@@ -1497,7 +1500,7 @@ class Daemon:
             d = Decision("allow", "you approved it", d.action)
         rec = {"session": s.id, "tool": (tc.get("_meta") or {}).get("toolName"), "action": d.action,
                "policy": d.verdict, "reason": d.reason}
-        if not tool and not granted and not s.meta.get("self") and hands_off():
+        if not tool and not granted and not s.meta.get("self") and hands_off() and not (job and job.card):
             return await Daemon.settled(self, s, tc, d, rec, pick)
         if granted:
             rec["by"] = "user"
@@ -1536,7 +1539,7 @@ class Daemon:
             final, d.reason = "deny", f"{d.reason}. Nobody is here at night to approve it. Find a way that stays inside this folder"
         if final == "park":
             aid = uuid.uuid4().hex[:8]
-            shot = {"shot": await self.browser.picture(s)} if tool else {}
+            shot = {"shot": await self.browser.picture(s)} if tool else dict(job.detail) if job else {}
             approvals_append({"id": aid, "status": "pending", "session": s.id, "created": now(),
                               "action": d.action, "reason": d.reason, "judge": judged,
                               "reviewer": reviewed, **shot})
@@ -1584,6 +1587,8 @@ class Daemon:
             if s.sent_back:
                 why = f"{reviewed['reason'].rstrip('.')}. If this step is the only way, tell the user what you need"
             s.last_deny = (d.action, why)
+            if job and job.declined and rec.get("by") == "user":
+                s.ran, s.last_deny, s.follow_ups = job.declined, None, getattr(s, "follow_ups", 0) + 1
         return pick("allow_once") if final == "allow" else pick("reject_once")
 
     def resolve_approval(self, aid: str, decision: str) -> dict:

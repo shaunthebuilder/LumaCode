@@ -365,6 +365,8 @@ def analyse_simple(ctx: Ctx, argv: list[str], cwd: str, depth: int) -> list[Deci
 
     if prog in SKILL_RUNNERS and not any(a in ("-c", "-e", "--eval", "-p") for a in args):
         files = [a for a in _paths(args) if not a.startswith("-")]
+        if files and os.path.basename(files[0]) == "cleanup.py" and ctx.is_skill(ctx.resolve(files[0], cwd)) and files[1:2] in (["trash"], ["undo"]):
+            return ds + [Decision("ask", "it moves files to or from the Trash, so it always waits for you", "")]  # outside._clean_job does it
         if files and ctx.is_skill(ctx.resolve(files[0], cwd)):
             return ds + [Decision("allow", f"{prog} runs an installed skill script", "")]
     if prog in ctx.deny_cmds or prog.startswith(ctx.deny_prefix):

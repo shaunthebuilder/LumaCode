@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lumacode import config, skills
 
-ORDER = ("deck", "doc", "sheet", "study", "email", "game", "webapp", "macapp", "research")
+ORDER = ("CleanUp", "deck", "doc", "sheet", "study", "email", "game", "webapp", "macapp", "research")
 MAX_PER_PROMPT = 2
 VOICE_CRAFTS = {"deck", "doc", "email"}
 
@@ -22,6 +22,9 @@ _WORDS = {
     "webapp": r"web app|webpage|html|artifact|dashboard",
     "macapp": r"swiftui|mac app|menu-bar|menubar|macos app",
     "research": r"research|cite|sources|latest|what changed",
+    # Only words about the Mac itself: "clean up this function" and "clear the cache on logout" are about code.
+    "CleanUp": r"clean(?:ing)?[ -]?up (?:(?:my|the|this) )?(?:mac(?:book)?|computer|laptop|disk|hard drive|storage)|(?:free|clear|reclaim|get back)(?: up)? (?:(?:some|more|disk|storage|mac) )*space"
+               r"|(?:disk|storage|mac|macbook|hard drive) is (?:almost |nearly |getting )?full|(?:running )?(?:out of|low on) (?:disk |storage )?space|junk files",
 }
 PATTERNS = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in _WORDS.items()}
 WORD_FILE = re.compile(r"\b(?:docx|word doc(?:ument)?|word file)\b", re.I)  # surely a file; "report" and "proposal" may be text
@@ -66,7 +69,7 @@ def body(name: str, home: Path | None = None, project: str | None = None) -> str
     if not src.is_file():
         src = (home or config.DATA) / "skills" / name / "SKILL.md"
     _, b = skills.parse_frontmatter(src.read_text())
-    b = b.strip()
+    b = skills.rewrite_paths(b.strip(), name, (home or config.DATA) / "skills" / name)
     kit = src.parent / "kit"
     if project and kit.is_dir():  # tested starter files the guide tells the model to copy
         shutil.copytree(kit, Path(project) / ".luma" / "kit", dirs_exist_ok=True)
@@ -103,9 +106,10 @@ def named_skills(text: str, home: Path | None = None) -> list[str]:
     """Installed skill names the text calls out as /name or @name, in order."""
     home = home or config.DATA
     reg = skills.load_registry(home)
-    out = []
+    out, cased = [], {n.lower(): n for n in reg}
     for m in NAMED.finditer(text or ""):
         n = m.group(1).rstrip(".")
+        n = cased.get(n.lower(), n)  # /cleanup is CleanUp
         if n in reg and n not in out and (home / "skills" / n / "SKILL.md").is_file():
             out.append(n)
     # A hyphenated skill name is distinctive enough to count bare ("make learning-material for ...").

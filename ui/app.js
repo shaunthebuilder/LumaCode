@@ -1643,11 +1643,24 @@ function bootAttachments() {
   main.addEventListener("drop", (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth = 0; $("drop-overlay").hidden = true; addFiles(e.dataTransfer.files); });
 }
 
+// Everything a yes covers, one line each (the CleanUp skill): never shortened, so nothing is approved unseen.
+function itemList(items) {
+  const ul = el("ul", "act-items");
+  for (const i of items) {
+    const li = el("li");
+    li.append(el("span", "ai-label", i.label + (i.note ? ` (${i.note})` : "")), el("span", "ai-size", i.size));
+    ul.append(li);
+  }
+  return ul;
+}
+
 function approvalCard(ev) {
   closeBlocks();
   const id = ev.approval;
   const card = el("div", "msg approval");
-  card.append(el("div", "head", "Approval needed"), el("div", "act", short(ev.action, 400)), el("div", "why", ev.reason || ""));
+  card.append(el("div", "head", "Approval needed"), el("div", "act", ev.items ? ev.title : short(ev.action, 400)));
+  if (ev.items) card.append(itemList(ev.items));
+  card.append(el("div", "why", ev.reason || ""));
   if (ev.reviewer && ev.reviewer.reason) card.append(el("div", "why", "Reviewer: " + ev.reviewer.reason));
   const pic = pageShot(ev);
   if (pic) card.append(pic);

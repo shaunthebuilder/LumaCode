@@ -422,6 +422,11 @@ body { overflow: hidden; }
 .approval .head { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .approval .head::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--wait); }
 .act { font: 13px/1.5 var(--mono); word-break: break-word; margin: 8px 0; padding: 8px 10px; background: var(--sunk); border-radius: 8px; }
+.act-items { list-style: none; margin: 8px 0; padding: 0; max-height: 320px; overflow-y: auto; }
+.act-items li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.act-items li:last-child { border-bottom: 0; }
+.ai-label { min-width: 0; overflow-wrap: anywhere; }
+.ai-size { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .approval .why { color: var(--muted); font-size: 13.5px; }
 .approval .buttons { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 .memory-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
