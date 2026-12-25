@@ -98,7 +98,9 @@ def test_settings_and_remove_api(home):
         c = TestClient(TestServer(daemon.Daemon(token="t").app()))
         await c.start_server()
         try:
-            assert await (await c.get("/settings", headers=H)).json() == {"voice_skill": None}
+            assert await (await c.get("/settings", headers=H)).json() == {"voice_skill": None, "approvals": "auto", "second_look": True}
+            assert (await (await c.post("/settings", headers=H, json={"approvals": "ask", "second_look": False})).json())["approvals"] == "ask"
+            assert (await c.post("/settings", headers=H, json={"approvals": "always"})).status == 400
             r = await c.post("/settings", headers=H, json={"voice_skill": "myvoice"})
             assert (await r.json())["voice_skill"] == "myvoice"
             assert (await (await c.get("/settings", headers=H)).json())["voice_skill"] == "myvoice"

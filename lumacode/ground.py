@@ -85,7 +85,7 @@ def _forms(raw: str) -> list[str]:
     month = next((i for i, m in enumerate(MONTHS.split("|"), 1) if full.startswith(m[:3])), 0)
     short = MONTHS.split("|")[month - 1][:3] if month else ""
     year = next((m.group(0) for m in re.finditer(r"\b(?:20\d{2}|\d{2})\b", raw)), "")
-    day = raw[:2] if re.match(r"\d{1,2}\s", raw) else ""
+    day = m[1] if (m := re.match(r"(\d{1,2})\s", raw)) else ""
     out = []
     if month and year:
         out += [f"{MONTHS.split('|')[month - 1]} {year}", f"{short} {year}"]
@@ -134,6 +134,6 @@ def check(root, sess, spec, r: dict) -> dict:
     if bad:
         r["ungrounded"] = bad
         r["note"] = ("These figures are in nothing the user gave and no file or page you read: " + ", ".join(bad)
-                     + ". Correct them from the sources and rebuild. If only the owner can give a figure, write "
+                     + ". One you worked out from their figures or dates is fine: check the sum with a shell command and keep it. Correct the rest from the sources and rebuild. If only the owner can give a figure, write "
                      "'[to confirm: what is needed]' in its place and list it in your reply.")
     return r

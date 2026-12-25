@@ -23,18 +23,19 @@ import threading
 import time
 import urllib.parse
 import uuid
+from datetime import datetime
 from types import SimpleNamespace
 from pathlib import Path
 
 import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import apps, browser, clones, crafts, memory, models, outputs, settings_api, skills, skills_api, upkeep
+from . import apps, browser, clones, crafts, gate, memory, models, outputs, settings_api, skills, skills_api, upkeep
 from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, LOG_FILE, PORT, PYTHON, QWEN_HOME_TEMPLATE,
                      QWEN_SH, SESSIONS, SRT)
-from . import drafts, mcp_http, outside, pursue, search, undo, webproxy
+from . import drafts, mcp_http, outside, pursue, search, second, undo, webproxy
 from .improve import api as self_api, work as self_work
 CONTEXT_WINDOW = 131072  # the model's real limit
 VISION_MODELS = {"qwen4-35b-a3b"}  # Splash /v1/models: vision true, input text+image+pdf
@@ -55,6 +56,8 @@ STANDBY_AFTER = 180
 IDLE_CLOSE, IDLE_CLOSE_SHORT = 2 * 3600, 20 * 60  # a chat's helper processes (150 to 350 MB) close after this; short of memory: sooner
 log = logging.getLogger("lumad")
 RUN_WAIT = 180  # seconds a goal or loop waits for an approval before it carries on without; the user may well be looking
+HOLD = 60  # characters; second.STANDS is shorter
+MAX_DENIED = 6  # refused steps a turn may work round before they count as follow-ups
 MAX_FOLLOW_UPS = 3  # notes the harness may send to keep one turn going
 EFFORTS = ("low", "medium", "high", "xhigh")  # Splash maps medium to high
 
@@ -526,6 +529,8 @@ class Session:
             return
         if k == "tool_call" or (k == "agent_message_chunk" and (u.get("content") or {}).get("text", "").strip()):
             self.last_deny = None  # the model moved on after a refusal, so the turn didn't end on it
+        if getattr(self, "held", None) is not None and not await self._hold(k, u):
+            return
         if k == "tool_call":
             self.reply = ""  # keep only the text after the last tool call: the turn's answer
         elif k == "agent_message_chunk":
@@ -553,6 +558,26 @@ class Session:
                     paths = paths or [raw.get(k) for k in ("file_path", "absolute_path", "path") if raw.get(k)][:1]
                     self.turn_files = getattr(self, "turn_files", []) + paths
         await self.emit("update", {"update": u})
+
+    async def _hold(self, k: str, u: dict) -> bool:
+        """While the agent answers the second reader. "The answer above stands." is for LumaCode, not for you, so words wait
+        until they're clearly something else. False: this update isn't shown (yet)."""
+        if k == "tool_call" and self.held:
+            words, self.held = self.held, ""  # it said what it's about to look up
+            await self.emit("update", {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": words}}})
+        if k != "agent_message_chunk":
+            return True
+        self.held += (u.get("content") or {}).get("text") or ""
+        if len(self.held.strip()) > HOLD or "\n" in self.held.strip():
+            await self._release()
+        return False
+
+    async def _release(self) -> None:
+        """The held words are the corrected answer: they take the first one's place."""
+        words, self.held = self.held, None
+        await self.emit("second", {"state": "changed"})
+        self.reply = words
+        await self.emit("update", {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": words}}})
 
     async def on_request(self, method: str, params: dict) -> dict:
         if method == "session/request_permission":
@@ -780,7 +805,7 @@ class Session:
         self.plan_call = 0
         self.repeats = None  # asking for the same thing again in a new turn is fine
         self.last_deny = None
-        self.refused, self.follow_ups, self.sent_back = 0, 0, False
+        self.refused, self.follow_ups, self.sent_back, self.denied = 0, 0, False, 0
         asked = pursue.asks(self) if self._fresh() and self.meta.get("acp_sessions") else []
         said = (await asyncio.to_thread(pursue.history, self, self.last_request if text else "")
                 if self._fresh() and self.meta.get("acp_sessions") else "")
@@ -793,6 +818,8 @@ class Session:
             prompt = undone + prompt
         prompt = pursue.recap(said) + (drafts.recap(self.meta) if said else "") + prompt
         memory.log(self.meta["dir"], f"[{self.id}] prompt: {(text or prompt)[:200]}")
+        # What the last reply offered to do, so that "yes" can stand for it (wanted).
+        self.offer = " ".join(re.findall(r"[^.?!\n]+\?", (getattr(self, "reply", "") or "")[-600:])[-2:]).strip() if text else getattr(self, "offer", "")
         self.reply, self.turn_files, self.spec_files, wall0 = "", [], [], time.time() - 1
         self.turn_since = wall0
         t0 = time.monotonic()
@@ -825,7 +852,7 @@ class Session:
     async def _follow_up(self, text: str, stop):
         """Keep a turn going when it ended on a refused tool call (Qwen Code ends the turn on any refusal), and remind
         the model once about files the user asked for that it didn't write, and once to look at what it made."""
-        reminded = looked = False
+        reminded = looked = checked = False
         self.follow_ups = 0
         while self.follow_ups < MAX_FOLLOW_UPS:
             if stop != "end_turn":
@@ -840,6 +867,9 @@ class Session:
                 if not getattr(self, "sent_back", False):  # a reviewer refusal already has its own line
                     await self.emit("notice", {"text": "Told the model why a step was blocked so it can carry on"})
                 self.sent_back = False
+                self.denied = getattr(self, "denied", 0) + 1
+                if hands_off() and self.denied <= MAX_DENIED:
+                    self.follow_ups -= 1  # nobody was asked, so the agent gets more tries at another way
             else:
                 missing = [] if reminded else outputs.missing_outputs(text, Path(self.meta["dir"]))
                 if missing:
@@ -849,16 +879,67 @@ class Session:
                 else:
                     # a goal or loop looks at the work itself after each pass
                     blind = {} if looked or pursue.live(self) else await asyncio.to_thread(not_looked_at, self)
-                    if not blind:
-                        return stop
-                    looked, note = True, outputs.look_note(blind)
-                    await self.emit("notice", {"text": f"Asked the model to look at {', '.join(Path(f).name for f in blind)}"})
+                    if blind:
+                        looked, note = True, outputs.look_note(blind)
+                        await self.emit("notice", {"text": f"Asked the model to look at {', '.join(Path(f).name for f in blind)}"})
+                    else:
+                        note = "" if checked else await Session._second_look(self, text)
+                        if not note:
+                            return stop
+                        checked, first, self.held = True, getattr(self, "reply", ""), ""
             self.follow_ups += 1
             memory.log(self.meta["dir"], f"[{self.id}] follow-up: {note[:160]}")
             res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
                                                             "prompt": [{"type": "text", "text": note}]})
             stop = res.get("stopReason")
+            if getattr(self, "held", None) is not None:  # nothing longer came: it stands, or the new answer is one line
+                if self.held.strip() and not second.stands(self.held):
+                    await self._release()
+                else:
+                    self.held, self.reply = None, first
+                    await self.emit("second", {"state": "same"})
         return stop
+
+    async def _second_look(self, text: str) -> str:
+        """What a second reader found wrong with the answer, as a note for the agent; "" when there's nothing."""
+        reply = getattr(self, "reply", "")
+        if not text or not second.on() or self.meta.get("self") or pursue.live(self) or self.stop_asked or not self.queue.empty():
+            return ""
+        since = getattr(self, "turn_since", 0)
+        drafted = next((d["text"] for d in reversed(self.meta.get("drafts") or []) if d.get("at", 0) >= since), "")
+        files = await asyncio.to_thread(outputs.to_open, self.meta["dir"], since, reply, drop=getattr(self, "spec_files", []))
+        if not second.worth_it(text, drafted or reply, self.meta.get("crafts"), files):
+            return ""
+        await self.emit("second", {"state": "reading"})
+        self.flush()
+        root, asked = self.meta["dir"], self.meta.get("model")
+        earlier = await asyncio.to_thread(pursue.history, self, text, 8_000) if self.meta.get("turns", 0) > 1 else ""
+        events = await asyncio.to_thread(second.tail, self._events) if self._events.exists() else []
+        self.aside = asyncio.create_task(second.look(text, events, root, reply, drafted, model=asked, earlier=earlier, files=files))
+        waiting = asyncio.create_task(self._next_message())
+        try:
+            await asyncio.wait({self.aside, waiting}, return_when=asyncio.FIRST_COMPLETED)
+            if not self.aside.done():  # you've moved on, so this answer is no longer worth the wait
+                self.aside.cancel()
+                note, found = "", {}
+            else:
+                note, found = self.aside.result()
+        except asyncio.CancelledError:
+            if not self.stop_asked:
+                raise
+            note, found = "", {}
+        except Exception:  # the answer is there already; losing its check mustn't lose it
+            log.exception("chat %s: the second reader failed", self.id)
+            note, found = "", {}
+        finally:
+            waiting.cancel()
+            self.aside = None
+        await self.emit("second", {"state": "fixing" if note else "same", **{k: found[k] for k in ("limits", "problems", "found", "read_s", "search_s") if found.get(k)}})
+        return note
+
+    async def _next_message(self) -> None:
+        while self.queue.empty():
+            await asyncio.sleep(0.5)
 
     async def rewind(self) -> None:
         """Drop the last message and everything after it, and the agent's view of it: the next turn starts from before
@@ -1240,6 +1321,28 @@ class MissingFolder(ValueError):
         self.dir = d
 
 
+def hands_off() -> bool:
+    """Whether LumaCode settles permissions itself. "approvals": "ask" in settings.json brings the questions back."""
+    return (os.environ.get("LUMA_APPROVALS") or crafts.load_settings().get("approvals", "auto")) != "ask"
+
+
+def wanted(s) -> list[str]:
+    """The user's own words, newest last. A bare yes stands for the question it answers."""
+    asks, last = pursue.asks(s), s.last_request or ""
+    if last.strip() and not go_ahead(last) and (not asks or asks[-1] != last.strip()):
+        asks.append(last.strip())
+    if last.strip() and go_ahead(last) and getattr(s, "offer", ""):
+        asks.append(s.offer)
+    return asks
+
+
+def born(s) -> float | None:
+    try:
+        return datetime.fromisoformat(s.meta["created"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 class Daemon:
     def __init__(self, token: str | None = None):
         self.token = token
@@ -1332,6 +1435,27 @@ class Daemon:
         return (getattr(s, "refused", 0) == 0 and getattr(s, "follow_ups", 0) < MAX_FOLLOW_UPS
                 and len((s.last_request or "").split()) > 5)
 
+    async def settled(self, s: Session, tc: dict, d: Decision, rec: dict, pick) -> dict:
+        """Hands-off approvals: gate.py says yes or no and nobody is asked. A no goes back to the agent with its reason."""
+        m = s.meta.get("model")
+        g = await gate.settle(s.ctx, tc, d, wanted(s), await models.route(self.policy["judge"], m), await models.route(self.policy.get("reviewer") or {}, m), born(s))
+        rec.update({k: g[k] for k in ("judge", "reviewer") if g.get(k)}, **({"by": g["by"]} if g["by"] else {}), settled=g["reason"])
+        audit({**rec, "final": g["final"]})
+        judged = {"judge": g.get("judge")}
+        await s.emit("permission", {"action": d.action, "policy": d.verdict, "reason": g["reason"], **judged, "final": g["final"], **({"by": g["by"]} if g["by"] else {})})
+        memory.log(s.meta["dir"], f"[{s.id}] permission {g['final']}: {d.action[:160]} ({g['reason'][:80]})")
+        if g["final"] == "allow" and g.get("job"):  # the sandbox would stop it, so LumaCode does it: your message asked for it
+            worked, said = await g["job"].run()
+            audit({**rec, "final": "ran outside", "worked": worked})
+            await s.emit("ran_for_you", {"call": tc.get("toolCallId"), "action": g["job"].action, "ok": worked, "by": g["by"] or "rule", "said": said[-600:]})
+            s.ran, s.last_deny = outside.note(g["job"], worked, said), None
+            return pick("reject_once")
+        if g["final"] == "allow":
+            return pick("allow_once")
+        await s.emit("sent_back", {"action": d.action, "reason": g["reason"], "seconds": (g.get("reviewer") or {}).get("seconds", 0)})
+        s.sent_back, s.last_deny = True, (d.action, g["reason"])
+        return pick("reject_once")
+
     async def gateway(self, s: Session, params: dict) -> dict:
         def _what(tc: dict) -> str:
             raw = tc.get("rawInput") if isinstance(tc.get("rawInput"), dict) else {}
@@ -1373,6 +1497,8 @@ class Daemon:
             d = Decision("allow", "you approved it", d.action)
         rec = {"session": s.id, "tool": (tc.get("_meta") or {}).get("toolName"), "action": d.action,
                "policy": d.verdict, "reason": d.reason}
+        if not tool and not granted and not s.meta.get("self") and hands_off():
+            return await Daemon.settled(self, s, tc, d, rec, pick)
         if granted:
             rec["by"] = "user"
         final, judged = d.verdict, None
@@ -1964,7 +2090,11 @@ class Daemon:
 
         @r.get("/settings")
         async def settings_get(req):
-            return web.json_response({"voice_skill": crafts.load_settings().get("voice_skill")})
+            return web.json_response(prefs(crafts.load_settings()))
+
+        def prefs(cur: dict) -> dict:
+            return {"voice_skill": cur.get("voice_skill"), "approvals": "ask" if cur.get("approvals") == "ask" else "auto",
+                    "second_look": cur.get("second_look", True) is not False}
 
         @r.post("/settings")
         async def settings_set(req):
@@ -1974,7 +2104,7 @@ class Daemon:
                 b = None
             if not isinstance(b, dict):
                 return web.json_response({"error": "body must be a JSON object"}, status=400)
-            unknown = set(b) - {"voice_skill"}
+            unknown = set(b) - {"voice_skill", "approvals", "second_look"}
             if unknown:
                 return web.json_response({"error": f"unknown keys: {', '.join(sorted(unknown))}"}, status=400)
             cur = crafts.load_settings()
@@ -1983,8 +2113,13 @@ class Daemon:
                 if v is not None and not isinstance(v, str):
                     return web.json_response({"error": "voice_skill must be a string or null"}, status=400)
                 cur["voice_skill"] = v or None
+            if b.get("approvals", "auto") not in ("auto", "ask"):
+                return web.json_response({"error": "approvals must be auto or ask"}, status=400)
+            if not isinstance(b.get("second_look", True), bool):
+                return web.json_response({"error": "second_look must be true or false"}, status=400)
+            cur.update({k: b[k] for k in ("approvals", "second_look") if k in b})
             crafts.save_settings(cur)
-            return web.json_response({"voice_skill": cur.get("voice_skill")})
+            return web.json_response(prefs(cur))
 
         @r.get("/loops")
         async def loop_list(req):

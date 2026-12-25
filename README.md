@@ -6,11 +6,12 @@ LumaCode is a local-first agent harness for Qwen4 on Apple Silicon. It runs codi
 
 [LumaCode-0.9.zip](LumaCode-0.9.zip) is the native Mac app: a window onto the LumaCode UI with a menu-bar item, approval notifications you can answer in place, a Dock badge for pending approvals, and Option+Cmd+L to bring it forward. It isn't notarized by Apple, so macOS blocks the first launch: try to open it once, then go to System Settings > Privacy & Security and click Open Anyway ([why](https://developer.apple.com/news/?id=saqachfa)).
 
-It has seven parts:
+It has eight parts:
 
 - **Daemon** (`lumad`): runs Qwen Code sessions over ACP and exposes a local HTTP + WebSocket API.
 - **Model gateway**: sits between the agent and the model server. It keeps every prompt growing only at its end, so the server's cache is reused: 92 to 98% of prompt tokens in testing, shown under each reply. It adds a short focus reminder to every model call, stops runaway or repeating thinking, tells an agent that keeps making the same calls to move on and ends the turn if it doesn't, retries empty or malformed replies, waits out a model-server restart, and logs tokens and speed.
-- **Permission gateway**: every tool call is allowed, denied, or sent to a judge and then to you.
+- **Permission gateway**: every tool call is allowed or refused without stopping to ask you. Safe steps the task needs go ahead; risky steps, and ones you didn't ask for, are refused with a reason the agent can act on. "Decide permissions for me" in Settings turns the questions back on.
+- **Second reader**: when an answer or a text is done, code counts the limits you gave, a fresh model call reads it against its sources, and LumaCode looks up claims that came from memory. If something is wrong, the agent corrects it and the corrected answer takes the first one's place. You can turn it off in Settings.
 - **Memory**: a global profile plus per-project notes in `<project>/.luma/`, which the harness writes itself; changes the agent proposes wait for your review.
 - **Drafts**: an email, message, post or letter comes back as a card in the chat, with its subject line and a Copy button that keeps the formatting and takes nothing but the text. Ask for a change and the card shows a new version.
 - **Chats without a folder**: a new task starts with no folder, for questions and writing. Pick a folder when the result should be files, or hover over a project in the sidebar and press `+`.
@@ -191,9 +192,9 @@ It never touches your chats, project folders, models, settings, keys, the audit 
 
 1. The API binds 127.0.0.1 only, checks Host and Origin, and needs the `X-Luma-Token` from the data home on every call except `GET /health`.
 2. Agent shell commands run inside a Seatbelt sandbox (`srt`) with a network allow-list. They can't read your logins and keys (the list in `policy.toml`), browser data, shell histories, Mail, Messages or your other chats, and can write only in the project, temp folders and LumaCode's package cache (emptied when it passes 500 MB). They can read the rest of your files. Each chat's tools need a key that its scripts don't get.
-3. Every tool call passes `lumacode/policy.py` and `policy.toml`: allow, deny, ask or gray. Anything that sends or publishes off this Mac (`git push`, changes on GitHub, package publishing, `ssh`, deploys) is ask: it always waits for you, and no model can approve it.
-   When you approve a `git push`, a `gh` command, `brew install`, or a file saved to another folder, LumaCode runs it itself outside the sandbox, exactly as the card shows it. Only simple, whole commands qualify. It refuses a push from a repository whose own settings could start another program.
-4. Gray calls go to a model judge, which can only allow or park them for your approval.
+3. Every tool call passes `lumacode/policy.py` and `policy.toml`: allow, deny, ask or gray. Anything that sends or publishes off this Mac (`git push`, changes on GitHub, package publishing, `ssh`, deploys) runs only when your own message asks for that exact kind of step, and a reviewer model has to agree that it matches; otherwise it's refused. With "Decide permissions for me" off, it waits for you, and no model can approve it.
+   When you ask for or approve a `git push`, a `gh` command, `brew install`, or a file saved to another folder, LumaCode runs it itself outside the sandbox, exactly as the card shows it. Only simple, whole commands qualify. It refuses a push from a repository whose own settings could start another program.
+4. Gray calls go to `lumacode/gate.py`: fixed rules first (secrets, private folders, code piped from the web, wiping work, deleting files you had before the chat), then the model judge and the reviewer. A step neither approves is refused, not parked. With "Decide permissions for me" off, the judge can only allow or park.
 5. Every decision is written to an append-only audit log. What LumaCode wants to remember about you, or as a decision, waits for your yes on a card in the chat. See, add or remove it in Settings, under Memory.
 
 ## Folder layout

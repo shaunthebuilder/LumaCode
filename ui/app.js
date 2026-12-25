@@ -1282,6 +1282,27 @@ function closeBlocks() {
   v.thinking = null; v.thinkText = "";
 }
 
+// A second reader goes over the answer you're already reading. If it finds a mistake, the corrected answer takes this one's
+// place and this one folds away; if it doesn't, the line goes and nothing else moves.
+function secondLook(ev) {
+  const v = state.view;
+  if (ev.state === "reading") {
+    closeBlocks();
+    v.first = v.lastMsg; v.checking = el("div", "msg notice muted checking", "Checking the answer");
+    v.checking.setAttribute("role", "status");
+    return append(v.checking);
+  }
+  if (ev.state === "fixing") { if (v.checking) v.checking.textContent = "The check found something. Going over it"; return; }
+  closeBlocks(); v.checking?.remove(); v.checking = null;
+  if (ev.state === "same") v.lastMsg = v.first || v.lastMsg;
+  else if (v.first?.isConnected) {
+    const d = el("details", "msg draft-old");
+    v.first.replaceWith(d); d.append(el("summary", "", "First answer, corrected below"), v.first);
+    v.lastMsg = null;
+  }
+  v.first = null;
+}
+
 function notice(text, cls = "") { append(el("div", "msg notice " + cls, text)); }
 
 // ---- steps: a run of thinking and tool calls folds into one row ---------------
@@ -1731,6 +1752,7 @@ function onEvent(ev) {
     case "plan": setPlan(ev.entries); break;
     case "parked": approvalCard(ev); break;
     case "memory": memoryCard(ev); break;
+    case "second": secondLook(ev); break;
     case "auto_approved": notice(`Auto-approved: ${ev.reason || short(ev.action)}`, "muted"); break;
     case "sent_back": notice(`Refused, and the model was told why: ${ev.reason || short(ev.action)}`, "muted"); break;
     case "permission":
@@ -1771,7 +1793,7 @@ function onEvent(ev) {
       const t = v.tools.get(ev.call);
       if (t) { t.ran = ev.ok ? "completed" : "failed"; onToolCall({ toolCallId: ev.call }); t.output.textContent = ev.said || ""; }
       const a = String(ev.action || "");
-      notice(ev.ok ? `Done, as you approved: ${short(a)}` : `You approved this, but it didn't work: ${short(a)}. ${short(ev.said || "", 300)}`, ev.ok ? "muted" : "error");
+      notice(ev.ok ? `Done, as you ${ev.by ? "asked" : "approved"}: ${short(a)}` : `You ${ev.by ? "asked for" : "approved"} this, but it didn't work: ${short(a)}. ${short(ev.said || "", 300)}`, ev.ok ? "muted" : "error");
       break;
     }
     case "acp_ended":  // routine, unless it cut a task short
@@ -2401,7 +2423,7 @@ async function renderSettings() {
   }
   p.append(th, el("h3", "", "Model"));
   const mb = el("div", "item"); mb.id = "model-box"; p.append(mb); renderModel();
-  p.append(cloudSettings(), searchSettings(), browserSettings(), memorySettings(), upkeepSettings());
+  p.append(aloneSettings(), cloudSettings(), searchSettings(), browserSettings(), memorySettings(), upkeepSettings());
   p.append(el("h3", "", "Skills"), el("p", "muted", "Skills that are on are used automatically when a task fits them. Type / in a prompt to pick one yourself. Changes apply to new tasks."));
   const holder = el("div"); p.append(holder);
   let list;
@@ -2635,6 +2657,27 @@ function memorySettings() {
       c.append(m);
     }
     return out;
+  });
+}
+
+function aloneSettings() {
+  return setSection("Working by itself", "What LumaCode settles without stopping to ask you.", "/settings", (d, show) => {
+    const row = (name, about, key, on, value) => {
+      const c = el("div", "item"), h = el("div", "row"), msg = el("div", "error-text"); msg.setAttribute("role", "alert");
+      const sw = setBtn("", "switch", async () => {
+        msg.textContent = "";
+        try { show(await api("POST", "/settings", { [key]: value(!on) })); } catch (e) { msg.textContent = String(e.message || e); }
+      });
+      sw.setAttribute("role", "switch"); sw.setAttribute("aria-checked", String(on)); sw.setAttribute("aria-label", name);
+      h.append(el("span", "name", name), el("span", "spacer"), sw); c.append(h, el("div", "muted", about), msg);
+      return c;
+    };
+    return [
+      row("Decide permissions for me", "Safe steps the task needs go ahead. Risky steps, and ones you didn't ask for, are refused, and the model is told why so it finds another way. Sending, paying and publishing in the browser still wait for you. Off: unclear steps wait for your answer.",
+        "approvals", d.approvals !== "ask", (on) => on ? "auto" : "ask"),
+      row("Check answers before you rely on them", "A second reader goes over each longer answer, counts the limits you gave and looks up claims made from memory. You see the first answer at once; a corrected one takes its place about a minute later.",
+        "second_look", d.second_look !== false, (on) => on),
+    ];
   });
 }
 

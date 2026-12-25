@@ -185,6 +185,8 @@ def fmt(ev: dict) -> str | None:
             (f"; judge p_allow={j.get('p_allow')}" if j else "") + ")"
     if t == "auto_approved":
         return f"\n[auto-approved {ev.get('seconds')}s] {ev['action'][:120]} ({ev.get('reason', '')[:80]})"
+    if t == "second":
+        return {"reading": "\n[checking the answer]", "changed": "\n\n[corrected answer]\n"}.get(ev.get("state"))
     if t == "sent_back":
         return f"\n[refused, told the model why] {ev['action'][:120]} ({ev.get('reason', '')[:160]})"
     if t == "parked":

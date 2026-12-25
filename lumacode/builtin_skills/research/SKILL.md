@@ -5,6 +5,8 @@ description: Answer a question that needs current or outside facts, with every c
 
 # Research you can trust
 
+**Size it first.** A practical question somebody wants answered now (a price, a rule, what to buy, who to call) needs 2 to 4 searches, the best 2 or 3 pages, no plan, no notes file, and an answer in the chat of at most about 350 words. When pages give different figures for a rule, one is often the proposal or the old version: use the final, newest text and check its date. The steps below are for research the user wants written up.
+
 1. **Restate the question** in one line and list the 3 to 6 sub-questions that would settle it.
 2. **Search** with `web_search`, one sub-question per query, short and specific, with the year when recency matters.
 3. **Fetch** the best 1 to 3 results per sub-question with `fetch_page`. Prefer primary sources (the maker's own page, the paper, the filing, official data) over write-ups of them. Note each page's date.

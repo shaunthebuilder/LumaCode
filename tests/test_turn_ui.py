@@ -83,3 +83,25 @@ def test_undo_from_the_window(chat):
     chat.evaluate("e => onEvent(e)", {"type": "undo", "turn": 4, "undone": True, "done": 1, "left": ["b.txt"]})
     assert row.get_by_role("button", name="Redo").is_visible() and "Undone: changed 1 file" in row.inner_text()
     assert chat.evaluate("asked[0]") == "GET /sessions/x/changes/4" and "POST /sessions/x/changes/4/undo" in chat.evaluate("asked")
+
+def words(t):
+    return {"type": "update", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}}}
+
+
+def test_a_corrected_answer_takes_the_first_ones_place(chat):
+    """The second reader: you see the first answer at once, then only the corrected one."""
+    seen = lambda: chat.locator("#transcript").evaluate("n => n.innerText")  # noqa: E731
+    go = lambda *evs: [chat.evaluate("e => onEvent(e)", e) for e in evs]  # noqa: E731
+    go({"type": "user", "text": "When?"}, words("It opened in 2012. " * 40), {"type": "second", "state": "reading"})
+    assert "Checking the answer" in seen() and "It opened in 2012." in seen()
+    go({"type": "second", "state": "fixing"}, {"type": "second", "state": "changed"}, words("It opened in 2011."), {"type": "turn_end", "stopReason": "end_turn", "seconds": 60})
+    t = seen()
+    assert "It opened in 2011." in t and "First answer, corrected below" in t and "2012" not in t and "Checking" not in t and "check found" not in t
+
+
+def test_an_answer_that_stands_stays_as_it_was(chat):
+    for e in ({"type": "user", "text": "When?"}, words("It opened in 2011."), {"type": "second", "state": "reading"}, {"type": "second", "state": "same"},
+              {"type": "turn_end", "stopReason": "end_turn", "seconds": 60}):
+        chat.evaluate("e => onEvent(e)", e)
+    t = chat.locator("#transcript").evaluate("n => n.innerText")
+    assert "It opened in 2011." in t and "Checking" not in t and "corrected" not in t

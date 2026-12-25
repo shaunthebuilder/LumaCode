@@ -210,7 +210,7 @@ def test_settings_screen_and_picker(kit, page, serve):  # noqa: F811
         localStorage.setItem('luma-model', '{"model":"qwen"}'); const got = pickCur('h').model; m.models = all; return got; }""") == "qwen"
     # add a service, with a refused key first
     page.locator("#settings-btn").click()
-    sec = page.locator(".set-section")
+    sec = page.locator(".set-section", has_not=page.get_by_role("heading", name="Working by itself"))
     cloud, find, web_ = sec.nth(0), sec.nth(1), sec.nth(2)
     key = cloud.locator('input[type="password"]')
     assert key.get_attribute("autocomplete") == "off"

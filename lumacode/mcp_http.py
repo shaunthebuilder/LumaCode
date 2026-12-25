@@ -478,7 +478,44 @@ def md_to_html(md: str) -> str:
     return "\n".join(out)
 
 
+_SMALL = set("a an the of in on at to for by and or is was did does do what when who how which with from about news official latest".split())
+SAME_TOPIC = 4  # searches on one point before the model is told to stop
+
+
+def _circling(sess, query) -> str:
+    """A note once a turn's searches keep asking the same thing in other words: usually the question assumes something untrue."""
+    turn = getattr(sess, "turn_since", 0)
+    if getattr(sess, "searched", (None,))[0] != turn:
+        sess.searched = (turn, [])
+    past = sess.searched[1]
+    words = {w for w in re.findall(r"\w+", str(query or "").lower()) if w not in _SMALL and not re.fullmatch(r"(?:19|20)\d\d", w)}
+    alike = sum(1 for p in past if words and len(words & p) / min(len(words), len(p)) >= 0.6)
+    if words:
+        past.append(words)
+    if alike < SAME_TOPIC - 1:
+        return ""
+    return (f"\n\n[LumaCode] That's {alike + 1} searches on the same point. Don't search it again. If the pages don't show what the question takes for granted, "
+            "it probably isn't so: answer with what they do show, say plainly what you couldn't confirm, and go on to the next part.")
+
+
+ENOUGH = 8  # searches and pages for an everyday question
+_DEEP = re.compile(r"\b(?:research|report|thorough\w*|in[- ]depth|deep|detailed|compare all|landscape|survey|literature)\b", re.I)
+
+
+def _enough(sess) -> str:
+    """An everyday question is settled by a few pages. One about home Wi-Fi took 31 calls and ten minutes. Said at 8, 12, 16..."""
+    turn = getattr(sess, "turn_since", 0)
+    n = sess.looked_up = (turn, (getattr(sess, "looked_up", None) or (turn, 0))[1] + 1 if (getattr(sess, "looked_up", None) or (turn, 0))[0] == turn else 1)
+    if n[1] < ENOUGH or n[1] % 4 or _DEEP.search(getattr(sess, "last_request", "") or ""):
+        return ""
+    return f"\n\n[LumaCode] That's {n[1]} searches and pages for this question. Answer now from what you have, and say in a line what you couldn't confirm."
+
+
 async def _web(sess, name: str, args: dict) -> str:
+    return await _web_call(sess, name, args) + _enough(sess)
+
+
+async def _web_call(sess, name: str, args: dict) -> str:
     from . import web
     if name == "web_search":
         try:
@@ -494,10 +531,11 @@ async def _web(sess, name: str, args: dict) -> str:
             raise
         except Exception as e:
             raise ValueError(f"search failed: {e}")
+        circling = _circling(sess, args.get("query"))
         if not r:
             return ("No results. Try a shorter query with different words, or fetch_page a page you already "
-                    "know (the maker's site, docs, release notes). Say in your answer what you could not find.")
-        return json.dumps(r, separators=(",", ":"), ensure_ascii=False)
+                    "know (the maker's site, docs, release notes). Say in your answer what you could not find.") + circling
+        return json.dumps(r, separators=(",", ":"), ensure_ascii=False) + circling
     q = args.get("query") if isinstance(args.get("query"), str) and args["query"].strip() else None
     try:
         r = await asyncio.to_thread(web.fetch, args.get("url"), q)

@@ -620,7 +620,7 @@ button.chip:hover { border-color: var(--muted); }
 .dr-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 10px 10px 18px; font-size: 13px; }
 :is(.dr-copy, .dr-plain) { display: inline-flex; align-items: center; gap: 6px; }
 .draft-old > summary { font-size: 13px; color: var(--muted); cursor: pointer; padding: 4px 0; }
-.draft-old > .draft-card { margin-top: 8px; opacity: .8; }
+.draft-old > .draft-card, .draft-old > .assistant { margin-top: 8px; opacity: .8; }
 .msg-acts { display: flex; width: 100%; max-width: var(--col); margin: -6px auto 4px; opacity: .55; transition: opacity var(--ease); }
 .msg-acts:is(:hover, :focus-within), .msg.assistant:hover + .msg-acts { opacity: 1; }
 .msg-acts .icon-btn { width: 28px; height: 28px; margin-left: -7px; color: var(--muted); }

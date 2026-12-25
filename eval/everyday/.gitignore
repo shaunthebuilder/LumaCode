@@ -1,0 +1,5 @@
+/runs/
+# The tasks are modelled on real work and home life, so they stay on this Mac.
+dev/
+sealed/
+make_dev.py

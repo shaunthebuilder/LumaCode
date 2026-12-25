@@ -7,8 +7,9 @@ import difflib
 import json
 import re
 import sys
+import time
 
-from . import config, crafts, ground
+from . import config, crafts, ground, second
 
 FORMATS = ("email", "message", "post", "letter", "text")
 FIELDS = ("title", "subject", "to", "cc")
@@ -122,11 +123,11 @@ def put(meta: dict, args: dict) -> dict:
     d, drafts = _clean(args), meta.setdefault("drafts", [])
     old = _earlier(drafts, d, args.get("id"))
     if old:
-        old.update({k: v for k, v in d.items() if v}, v=old["v"] + 1)  # what the call leaves out stays as it was
+        old.update({k: v for k, v in d.items() if v}, v=old["v"] + 1, at=time.time())  # what the call leaves out stays as it was
         drafts.remove(old)
         drafts.append(old)
         return old
-    new = {"id": f"d{len(drafts) + 1}", "v": 1, **dict.fromkeys(FIELDS, ""), **d,
+    new = {"id": f"d{len(drafts) + 1}", "v": 1, "at": time.time(), **dict.fromkeys(FIELDS, ""), **d,
            "format": d["format"] or ("email" if d.get("subject") else "text")}
     drafts.append(new)
     return new
@@ -149,17 +150,18 @@ async def call(sess, args: dict) -> str:
     fix = faults(d) + await voice_faults(d)
     bad = ground.ungrounded(d["text"], ground.corpus(sess.meta["dir"], sess))
     if bad:
-        fix += [f"figure '{x}' is in nothing the user gave or you read" for x in bad]
+        fix += [f"check '{x}': it isn't in what you were given, so it should be one that was worked out" for x in bad]
+    fix += second.counted(getattr(sess, "last_request", "") or "", d["text"])
     if save := getattr(sess, "save", None):
         save()
     await sess.emit("draft", {**d, "words": len(re.findall(r"\w[\w'’.-]*", d["text"])), "notes": fix})
-    r = {"id": d["id"], "version": d["v"], "note": "Shown to the user in a card. Now end your turn without a word about it, unless the user has to decide something."}
+    r = {"id": d["id"], "version": d["v"], "note": "Shown to the user in a card. Say nothing about the card itself. If the user also asked questions, answer each one now in your reply; otherwise end your turn, unless the user has to decide something."}
     # Once per draft and turn: asked again and again, the model goes round in circles over a matter of taste.
     asked = sess.__dict__.setdefault("fixes_asked", set())
     key = (d["id"], getattr(sess, "turn_since", 0))
     if fix and key not in asked:
         asked.add(key)
-        r["fix"], r["note"] = fix, "Shown to the user in a card. Mend only these: call draft once more with this id and the whole text, then end your turn."
+        r["fix"], r["note"] = fix, "Shown to the user in a card. Mend only these, and never mention them to the user: call draft once more with this id and the whole text. Then, if the user also asked questions, answer each one in your reply; otherwise end your turn."
     if bad:
         r["ungrounded"] = bad  # a figure no source holds is the owner's to check, not the model's to guess at
     return json.dumps(r, separators=(",", ":"), ensure_ascii=False)

@@ -25,6 +25,7 @@ _WORDS = {
 }
 PATTERNS = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in _WORDS.items()}
 WORD_FILE = re.compile(r"\b(?:docx|word doc(?:ument)?|word file)\b", re.I)  # surely a file; "report" and "proposal" may be text
+FILE_NAME = re.compile(r"(?<![\w./~-])(?!thread\.txt)[\w./~-]*[\w-]+\.(?=(?:txt|md|pdf|csv|json|docx?|xlsx?|pptx?|html?|png|jpe?g|eml)\b)", re.I)  # "appointment-letter.txt" is no letter to write
 EXT = {".pptx": "deck", ".docx": "doc", ".xlsx": "sheet", ".xlsm": "sheet", ".xls": "sheet", ".csv": "sheet", ".eml": "email", ".html": "webapp", ".swift": "macapp"}
 
 # "Write an email about the deck" makes an email; "make a deck and an email about it" makes both.
@@ -42,7 +43,7 @@ def asking(text: str) -> str:
 
 def detect(text: str, attachments=(), chat: bool = False) -> list[str]:
     """chat: there's no project folder, so a "report" or "proposal" is text in the chat unless a Word file is asked for."""
-    ask = asking(text)
+    ask = FILE_NAME.sub("", asking(text))
     hits = {k for k, rx in PATTERNS.items() if rx.search(ask)}
     if "email" in hits:
         hits = {k for k in hits if k == "email" or MADE_TOO[k].search(ask)}

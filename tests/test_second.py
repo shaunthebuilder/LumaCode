@@ -1,0 +1,166 @@
+"""The second reader: what code counts, what it reads from, and how its note reaches the agent and the chat."""
+import asyncio
+import json
+import types
+import zipfile
+
+import pytest
+
+from lumacode import daemon, second
+
+
+@pytest.mark.parametrize("ask,text,bad", [
+    ("Write a LinkedIn post, 1,300 to 1,600 characters.", "x" * 1450, False),
+    ("Write a LinkedIn post, 1,300 to 1,600 characters.", "x" * 1700, True),
+    ("Keep it under 50 words.", "word " * 49, False),
+    ("Keep it under 50 words.", "word " * 60, True),
+    ("Reply in two sentences or at most 2 sentences", "One. Two. Three.", True),
+    ("Between 5 and 10 words please", "one two three", True),
+    ("A rental under 30,000 for 2 people", "word " * 90, False),
+    ("Don't use I, we or you.", "The team ships on Friday.", False),
+    ("Don't use I, we or you.", "The team ships and we celebrate.", True),
+    ("Tell me about the US and me", "We think you should go", False),
+])
+def test_counted(ask, text, bad):
+    assert bool(second.counted(ask, text)) is bad
+
+
+def ev(name, text, tid):
+    return {"type": "update", "update": {"sessionUpdate": "tool_call_update", "toolCallId": tid, "_meta": {"toolName": name}, "content": [{"type": "content", "content": {"type": "text", "text": text}}]}}
+
+
+def test_sources_keep_the_newest_and_leave_out_its_own_work():
+    s = second.sources([ev("read_file", "old " * 20_000, "a"), ev("mcp__luma__draft", "my text", "b"), ev("mcp__luma__web_search", "the page", "c")], "/")
+    assert "the page" in s and "my text" not in s and len(s) < second.ALL_CAP + 100
+
+
+def test_reads_a_word_file(tmp_path):
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    with zipfile.ZipFile(tmp_path / "m.docx", "w") as z:
+        z.writestr("word/document.xml", f"<w:document {w}><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>"
+                                        f"<w:tc><w:p><w:r><w:t>4</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>")
+    assert second.inside(str(tmp_path / "m.docx"), str(tmp_path)) == "Hello\nA | 4"
+    assert second.inside(str(tmp_path / "gone.docx"), str(tmp_path)) == ""
+
+
+def test_worth_it():
+    assert not second.worth_it("hi", "Hello! What are we doing today?")
+    assert not second.worth_it("make a snake game", "word " * 200, ["game"])
+    assert second.worth_it("When was the first Metro line in Bengaluru opened and how long was it?", "It opened on 20 October 2011 and was 7 km long.")
+
+
+# ---- in the chat ---------------------------------------------------------------------------------------------------
+class Chat:
+    """A session with a scripted agent: each prompt gets the next list of updates."""
+    def __init__(self, tmp_path, monkeypatch, note, *turns):
+        self.s = s = daemon.Session.__new__(daemon.Session)
+        self.out, self.sent, turns = [], [], list(turns)
+        s.meta, s.queue, s.stop_asked, s.acp_sid, s.reply = {"id": "t", "dir": str(tmp_path), "turns": 1}, asyncio.Queue(), False, "a", ""
+        s.tools, s.aside, s._events = {}, None, tmp_path / "none.jsonl"
+
+        async def emit(kind, data):
+            self.out.append({"type": kind, **data})
+
+        async def request(method, params):
+            self.sent.append(params["prompt"][0]["text"])
+            for u in turns.pop(0):
+                await s.on_notify("session/update", {"update": u})
+            return {"stopReason": "end_turn"}
+
+        async def look(*a, **k):
+            return note, {"problems": [{"wrong": "x"}]} if note else {}
+        s.emit, s.flush, s.acp = emit, lambda: None, types.SimpleNamespace(request=request)
+        monkeypatch.setattr(second, "look", look)
+        monkeypatch.setattr(second, "on", lambda: True)
+        monkeypatch.setattr(daemon, "not_looked_at", lambda s: {})
+
+    def run(self, answer):
+        self.s.reply = answer
+        stop = asyncio.run(self.s._follow_up("When did it open, where was it built and how long is it in km?", "end_turn"))
+        return stop, [e["state"] for e in self.out if e["type"] == "second"], "".join(
+            e["update"]["content"]["text"] for e in self.out if e["type"] == "update" and e["update"]["sessionUpdate"] == "agent_message_chunk")
+
+
+def say(*words):
+    return [{"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": w}} for w in words]
+
+
+FIRST = "It opened on 20 October 2011, was built in Bengaluru, and is 7 km long. " + "More words about it. " * 20
+
+
+def test_nothing_wrong_leaves_the_answer(tmp_path, monkeypatch):
+    c = Chat(tmp_path, monkeypatch, "")
+    assert c.run(FIRST) == ("end_turn", ["reading", "same"], "") and c.sent == [] and c.s.reply == FIRST
+
+
+def test_the_agent_can_disagree(tmp_path, monkeypatch):
+    c = Chat(tmp_path, monkeypatch, "fix it", say("The answer ", "above stands."))
+    assert c.run(FIRST) == ("end_turn", ["reading", "fixing", "same"], "") and c.s.reply == FIRST
+
+
+def test_a_corrected_answer_takes_its_place(tmp_path, monkeypatch):
+    new = "It opened on 20 October 2011, was built in Bengaluru, and is 6.7 km long, not counting the depot."
+    tool = {"sessionUpdate": "tool_call", "toolCallId": "1", "title": "web_search"}
+    c = Chat(tmp_path, monkeypatch, "fix it", [*say("Let me check."), tool, *say(new[:20], new[20:])])
+    stop, states, words = c.run(FIRST)
+    assert states == ["reading", "fixing", "changed"] and words == "Let me check." + new and c.s.reply == new
+
+
+def test_a_short_correction_still_shows(tmp_path, monkeypatch):
+    c = Chat(tmp_path, monkeypatch, "fix it", say("It opened in 2012."))
+    assert c.run(FIRST)[1:] == (["reading", "fixing", "changed"], "It opened in 2012.") and c.s.reply == "It opened in 2012."
+
+
+def test_it_reads_the_files_the_turn_made(tmp_path, monkeypatch):
+    (tmp_path / "plan.md").write_text("Total 7")
+    seen = []
+
+    async def ask(prompt, **k):
+        seen.append(prompt)
+        return '{"problems": [], "lookup": []}'
+    monkeypatch.setattr(second.checks, "ask", ask)
+    note, r = asyncio.run(second.look("Make the plan", [], str(tmp_path), "Done.", files=[str(tmp_path / "plan.md")]))
+    assert note == "" and "[The file it made: plan.md]\nTotal 7" in seen[0]
+
+
+def test_a_failed_check_keeps_the_answer(tmp_path, monkeypatch):
+    c = Chat(tmp_path, monkeypatch, "")
+
+    async def broken(*a, **k):
+        raise RuntimeError("no")
+    monkeypatch.setattr(second, "look", broken)
+    assert c.run(FIRST) == ("end_turn", ["reading", "same"], "") and c.s.reply == FIRST
+
+
+def test_searching_one_point_over_and_over_gets_a_word():
+    from lumacode.mcp_http import _circling
+    s = types.SimpleNamespace(turn_since=1)
+    qs = ["Nordline sale Hamburg Sud MSC price", "Nordline sells Hamburg Sud to MSC 2020", "MSC acquires Hamburg Sud from Nordline", "Hamburg Sud MSC Nordline deal closed"]
+    assert [bool(_circling(s, q)) for q in qs] == [False, False, False, True]
+    assert not _circling(s, "second women's world chess champion")
+    s.turn_since = 2
+    assert not _circling(s, qs[0])
+
+
+def test_links():
+    evs = [ev("mcp__luma__web_search", '[{"url":"https://www.rbi.org.in/a","snippet":"x"}]', "a")]
+    assert second.links("q", "It is 6% ([RBI](https://rbi.org.in/a)).", evs) == []
+    assert "may not exist" in second.links("q", "See https://made.up/page.", evs)[0]
+    assert "links none" in second.links("q", "It is 6%, says the RBI.", evs)[0]
+    assert second.links("q", "It is 6%.", [ev("read_file", "6%", "b")]) == []
+
+
+def test_a_single_digit_day_is_found_in_the_source():
+    from lumacode import ground
+    assert ground.ungrounded("Due 4 December.", "promised for 4 December") == []
+    assert ground.ungrounded("Due 4 December.", "promised for 5 December") == ["4 December"]
+
+
+def test_an_everyday_question_gets_a_word_when_it_has_read_enough():
+    from lumacode.mcp_http import _enough
+    s = types.SimpleNamespace(turn_since=1, last_request="Which router should I buy?")
+    assert [bool(_enough(s)) for _ in range(12)] == [False] * 7 + [True] + [False] * 3 + [True]
+    s.turn_since = 2
+    assert not _enough(s)
+    d = types.SimpleNamespace(turn_since=1, last_request="Write a research report on routers")
+    assert not any(_enough(d) for _ in range(12))
