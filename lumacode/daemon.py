@@ -937,7 +937,7 @@ class Session:
         earlier = await asyncio.to_thread(pursue.history, self, text, 8_000) if self.meta.get("turns", 0) > 1 else ""
         events = await asyncio.to_thread(second.tail, self._events) if self._events.exists() else []
         self.aside = asyncio.create_task(proof.compare(self, seen) if seen is not None else
-                                         second.look(text, events, root, reply, drafted, model=asked, earlier=earlier, files=files))
+                                         second.look(text, events, root, reply, drafted, model=asked, earlier=earlier, files=files, crafts=self.meta.get("crafts")))
         waiting = asyncio.create_task(self._next_message())
         try:
             await asyncio.wait({self.aside, waiting}, return_when=asyncio.FIRST_COMPLETED)

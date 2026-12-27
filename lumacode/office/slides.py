@@ -811,9 +811,10 @@ def l_photo(c, cv, s):
         wh = need_h(s["wonder"], text_pt + 1, w - 0.3) if s.get("wonder") else 0
         fw = (w - 0.2 * (len(facts) - 1)) / len(facts) if facts else 0
         vs = min((fit_size(str(f["value"]), fw, 0.5, 16, 30, True)[0] for f in facts), default=0)
-        lh = max((need_h(str(f["label"]), 13, fw) for f in facts), default=0)
+        lh = max((need_h(str(f["label"]), 14, fw) for f in facts), default=0)
         fh = 0.12 + vs * 1.25 / 72 + lh + 0.05 if facts else 0
-        ih = 1.25 + (0.3 if any(i.get("caption") for i in insets) else 0) if insets else 0
+        tall = 1.25 if len(insets) > 1 or lo < 16 else 1.6
+        ih = tall + (0.3 if len(insets) > 1 and any(i.get("caption") for i in insets) else 0) if insets else 0
         parts = [v for v in (0.3 if s.get("kicker") else 0, th, hh, bh, fh, ih, wh) if v]
         need = sum(parts) + gap * (len(parts) - 1)
         if need <= low - 0.45:
@@ -838,19 +839,21 @@ def l_photo(c, cv, s):
         for k, f in enumerate(facts):
             fx = x + k * (fw + 0.2)
             cv.text(fx, y + 0.12, fw, vs * 1.25 / 72 + 0.03, str(f["value"]), lo=vs, hi=vs, color="on_dark", font="num", bold=True, name="number")
-            body(cv, fx, y + 0.14 + vs * 1.25 / 72, fw, lh + 0.05, str(f["label"]), 13, 13, color="muted", name="unit")
+            body(cv, fx, y + 0.14 + vs * 1.25 / 72, fw, lh + 0.05, str(f["label"]), 14, 14, color="soft", name="unit")
         y += fh + gap
     if insets:
         import io
-        iw = min(1.9, (w - 0.2 * (len(insets) - 1)) / len(insets))
+        iw = tall * 1.6 if len(insets) == 1 else min(2.2, (w - 0.2 * (len(insets) - 1)) / len(insets))
         for k, i in enumerate(insets):
             q, ix = _picture(c, i), x + k * (iw + 0.2)
-            pic = cv.slide.shapes.add_picture(io.BytesIO(scene.inset(q, 480, iw / 1.25)), Inches(ix), Inches(y), Inches(iw), Inches(1.25))
+            pic = cv.slide.shapes.add_picture(io.BytesIO(scene.inset(q, 480, iw / tall)), Inches(ix), Inches(y), Inches(iw), Inches(tall))
             pic.name = "picture"
             describe(pic, str(i.get("alt") or i.get("caption") or q.stem))
             pic.line.color.rgb, pic.line.width = cv._rgb(mix(col, cv.theme["dark"], .4)), Pt(1)
-            if i.get("caption"):
-                body(cv, ix, y + 1.28, iw, 0.27, i["caption"], 12, 13, color="muted", name="unit")
+            if i.get("caption") and len(insets) == 1:   # beside it, where there is room to read
+                body(cv, ix + iw + 0.2, y, w - iw - 0.2, tall, i["caption"], 15, 16, color="soft", anchor="m", name="unit")
+            elif i.get("caption"):
+                body(cv, ix, y + tall + 0.03, iw, 0.27, i["caption"], 13, 13, color="soft", name="unit")
         y += ih + gap
     if wh:
         cv.box(x, y + 0.02, 0.05, wh, fill=col, name="marker")

@@ -42,7 +42,7 @@ Big real pictures, few words, one surprise a slide. You write a JSON spec. `find
 }
 ```
 
-- `photo` needs `path`, `title` (the subject's name, a few words at most) and `hook`. `kicker`, `text`, `facts` (up to 4), `insets` (up to 3 close-ups, each with a `caption` of 1 to 4 words), `wonder`, `side` (where the words go: left or right) and `frame` are optional. A slide holds about 70 words in all.
+- `photo` needs `path`, `title` (the subject's name, a few words at most) and `hook`. `kicker`, `text`, `facts` (up to 4), `insets` (up to 3 close-ups, each with a `caption` of 2 to 8 words that says what to notice), `wonder`, `side` (where the words go: left or right) and `frame` are optional. A slide holds about 70 words in all.
 - `frame`: `whole` (default) shows the entire subject; `close` fills half the slide with it; `horizon` lets a round subject rise from the bottom edge, for covers; `full` fills the slide with the photo. A subject photographed on black is cut out and set on a glow of its own colour. Any other photo fills the slide.
 - `"backdrop": "stars"` beside `theme` puts stars behind every slide. Only for space, sky and night subjects.
 - Themes: `night` (dark, best for pictures).

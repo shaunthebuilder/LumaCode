@@ -24,7 +24,7 @@ MOST, EACH = 16, 5         # subjects a call, candidates a subject
 SMALL, READY = 500, (1920, 1280, 960)   # widths Commons keeps ready. Others, and the originals, are refused after a few
 PAUSE = 8                  # the longest wait, in seconds, that a busy answer gets
 MIN_SIDE, CAP = 640, 30 * 1024 * 1024
-_TAGS = re.compile(r"<[^>]+>")
+_TAGS = re.compile(r"<style\b.*?</style>|<[^>]+>", re.S)
 
 
 def _get(url: str, tries: int = 3) -> bytes:

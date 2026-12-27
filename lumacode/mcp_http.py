@@ -558,6 +558,8 @@ async def _web(sess, name: str, args: dict) -> str:
 async def _pictures(sess, args: dict) -> list[dict]:
     from . import pictures
     use = args["for"][:200] if isinstance(args.get("for"), str) and args["for"].strip() else "a presentation or page"
+    if isinstance(args.get("pictures"), list) and args.get("article"):   # put beside the list instead of in it
+        args["pictures"] = [{"article": args["article"], **p} if isinstance(p, dict) else p for p in args["pictures"]]
     r = await pictures.find(args.get("pictures"), sess.meta["dir"], use, model=sess.meta.get("model"))
     look = r.pop("look")
     return _seen(sess, r, look)

@@ -168,3 +168,19 @@ def test_an_everyday_question_gets_a_word_when_it_has_read_enough():
     assert not _enough(s)
     d = types.SimpleNamespace(turn_since=1, last_request="Write a research report on routers")
     assert not any(_enough(d) for _ in range(12))
+
+
+def test_a_picture_decks_and_a_pages_own_words_are_read_and_mended(tmp_path, monkeypatch):
+    from pptx import Presentation
+    p = Presentation(); p.slides.add_slide(p.slide_layouts[5]).shapes.title.text = "Saturn has 274 moons"; p.save(tmp_path / "d.pptx")
+    (tmp_path / "p.html").write_text("<head><title>x</title></head><style>a{}</style><p>Open 6 &amp; 7</p><script>let hidden = 1</script>")
+    assert second.inside(str(tmp_path / "d.pptx"), str(tmp_path)) == "[slide 1] Saturn has 274 moons"
+    assert second.inside(str(tmp_path / "p.html"), str(tmp_path)) == "Open 6 & 7"
+    assert second.worth_it("deck please", "Done.", ["showcase"], ["d.pptx"]) and not second.worth_it("game please", "Done.", ["game"], ["p.html"])
+    seen = {}
+    async def read(ask, src, answer, *a):
+        seen["answer"] = answer
+        return {"problems": [{"quote": "274", "wrong": "it is 293"}], "lookup": []}
+    monkeypatch.setattr(second, "read", read)
+    said = asyncio.run(second.look("a deck", [ev("mcp__luma__web_search", "293 moons", "a")], str(tmp_path), "Done.", files=[str(tmp_path / "d.pptx")], crafts=["showcase"]))[0]
+    assert "274 moons" in seen["answer"] and "mend the file itself" in said and "links none" not in said
