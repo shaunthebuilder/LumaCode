@@ -42,6 +42,21 @@ _NIGHT = dict(  # picture-led decks: the photographs bring the colour, the page 
     accents=["#F2C14E", "#6FA8FF", "#FF8E7A"], fonts=dict(head="Georgia", body="Calibri", num="Georgia"), head_bold=False)
 
 
+# The light side of picture-led decks: one soft ground colour through the whole deck, chosen for the subject. The first
+# colour is the paper, the second the dark tone of the same family for small words on it. They match the drawn scenes' tints.
+GROUNDS = {"sand": ("#F8E9CF", "#7F5022"), "ice": ("#DDF0F8", "#22607A"), "blush": ("#FCE4DA", "#8C3F27"), "mint": ("#DFF3E1", "#276845"),
+           "butter": ("#FFF2C6", "#785510"), "lilac": ("#ECE5FA", "#53408A")}
+
+
+def _day(ground: str = "sand") -> dict:
+    bg, deep = GROUNDS[ground]
+    return dict(_NIGHT, bg=bg, panel="#FFFDF9", card="#FFFDF9", ink="#2A2118", soft="#4E443A", muted="#6B6157", line="#D9CDBB",
+                accent=deep, accent2="#E2571E", positive="#276845", negative="#A3342A", info=deep, gold="#785510",
+                dark=bg, on_dark="#2A2118", on_dark_muted="#6B6157", dark_accent=deep,
+                tint_accent="#FFFDF9", tint_positive="#E1EEDD", tint_negative="#F6DDD6", tint_info="#FFFDF9", tint_neutral="#FFFDF9", tint_gold="#FBEFC6",
+                cats=[deep, "#E2571E", "#22607A", "#785510", "#53408A", "#276845"], cat_tints=["#FFFDF9"] * 6, accents=[deep, "#E2571E", "#22607A"])
+
+
 def _old(base: dict, **kw) -> dict:
     """An older theme: its own colours over a full set of roles."""
     t = {**base, **kw}
@@ -55,6 +70,7 @@ THEMES = {
     "blue": _BLUE,
     "warm": _WARM,
     "night": _NIGHT,
+    "day": _day(),
     "cool": _old(_BLUE, bg="#FFFFFF", card="#F4F7FA", ink="#1F2A37", muted="#5B6B7B", line="#DCE3EA",
                  accents=["#2F6FB0", "#2E8B7A", "#C27B2F"]),
     "mono": _old(_BLUE, bg="#FFFFFF", card="#F5F5F5", ink="#222222", muted="#666666", line="#DDDDDD", dark="#222222",
@@ -68,12 +84,12 @@ THEMES = {
 }
 
 
-def get(name: str | None = None) -> dict:
-    """The theme's roles as a fresh dict, with this machine's fonts applied."""
+def get(name: str | None = None, ground: str | None = None) -> dict:
+    """The theme's roles as a fresh dict, with this machine's fonts applied. ground: the paper colour of a day deck."""
     name = name or DEFAULT
     if name not in THEMES:
         raise ValueError(f"theme must be one of {', '.join(THEMES)}")
-    t = {**THEMES[name], "name": name}
+    t = {**(_day(ground) if name == "day" and ground else THEMES[name]), "name": name, "ground": ground or "sand"}
     t["fonts"] = {**t["fonts"], **_local_fonts(name)}
     return t
 

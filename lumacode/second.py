@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import unquote
 from xml.etree import ElementTree
 
-from . import checks, crafts, web
+from . import checks, crafts, explain, web
 
 log = logging.getLogger("lumad.second")
 FILE_CAP, TOOL_CAP, ALL_CAP = 16_000, 5_000, 44_000
@@ -58,7 +58,7 @@ SOURCES>>>
 ANSWER>>>
 
 A cautious sentence isn't an error, and don't replace a likely outcome with "not necessarily".
-
+{more}
 Reply with only this JSON. "asks" comes first: every single thing the ask wants or forbids, in a few words, and whether the answer does it. Each one that isn't met is also a problem.
 {{"asks": [{{"want": "...", "met": true}}], "problems": [{{"quote": "the exact words in the answer, or \\"missing\\"", "wrong": "what is wrong and how you know", "right": "what it should say"}}], "lookup": [{{"claim": "the claim as the answer makes it", "search": "web search words"}}]}}"""
 
@@ -219,6 +219,8 @@ def inside(path: str, root: str) -> str:
             from pptx import Presentation
             return "\n".join(f"[slide {n}] " + " | ".join(" ".join(q.text_frame.text.split()) for q in s.shapes if q.has_text_frame and q.text_frame.text.strip())
                              for n, s in enumerate(Presentation(str(p)).slides, 1))[:FILE_CAP]
+        if ext == ".html" and (said := Path(root) / ".luma" / "render" / p.stem / "words.txt").is_file() and explain.is_one(p):
+            return said.read_text(encoding="utf-8")[:FILE_CAP]
         if ext == ".html":
             t = re.sub(r"(?is)<(script|style|svg|head)\b.*?</\1>", " ", p.read_text(errors="replace"))
             return "\n".join(x for x in (" ".join(q.split()) for q in html.unescape(re.sub(r"<[^>]+>", "\n", t)).splitlines()) if x)[:FILE_CAP]
@@ -233,9 +235,17 @@ def inside(path: str, root: str) -> str:
 
 
 # ---- the reader ---------------------------------------------------------------------------------------------------------
-async def read(ask: str, src: str, answer: str, model: str | None = None, effort: str = "low", earlier: str = "") -> dict:
+TEACHES = """The file teaches children, so wrong science is its worst fault. Check every line against what you know for certain:
+- Would the story on the cover really happen, by the science the page then explains?
+- Is each live line and meter right at the start and at the end of its control, units included?
+- Does one chapter contradict another? Does a comparison ("as heavy as...") hold when you work it out?
+- Is exactly one option of each quiz question right, and does its "why" explain it?
+Quote the line that is wrong. A simplification that stays true isn't an error."""
+
+
+async def read(ask: str, src: str, answer: str, model: str | None = None, effort: str = "low", earlier: str = "", more: str = "") -> dict:
     """{"problems": [...], "lookup": [...]}; empty when the reader found nothing or couldn't be understood."""
-    text = await checks.ask(PROMPT.format(today=time.strftime("%A %-d %B %Y"), ask=ask[:8000], sources=src, earlier=f"<<<EARLIER IN THIS CHAT\n{earlier}\nEARLIER IN THIS CHAT>>>\n\n" if earlier.strip() else "", answer=answer[:24000]), max_tokens=9000, model=model, effort=effort, timeout=150)
+    text = await checks.ask(PROMPT.format(today=time.strftime("%A %-d %B %Y"), ask=ask[:8000], sources=src, earlier=f"<<<EARLIER IN THIS CHAT\n{earlier}\nEARLIER IN THIS CHAT>>>\n\n" if earlier.strip() else "", answer=answer[:24000], more=f"\n{more}\n" if more else ""), max_tokens=9000, model=model, effort=effort, timeout=150)
     try:
         r = checks.parse_json(text)
     except ValueError:
@@ -276,7 +286,7 @@ def note(limits: list[str], problems: list[dict], found: list[str], drafted: boo
 
 def made(crafts=(), files=()) -> bool:
     """The turn's work is a file whose words matter, not the message beside it."""
-    kinds = PAPERS | (SHOWN if {"showcase", "page"} & set(crafts or ()) else set())
+    kinds = PAPERS | (SHOWN if {"showcase", "page", "explainer"} & set(crafts or ()) else set())
     return any(Path(f).suffix.lower() in kinds for f in files)
 
 
@@ -304,7 +314,7 @@ async def look(ask: str, events: list[dict], root: str, answer: str, drafted: st
             whole += f"\n\n[The file it made: {Path(f).name}]\n{t}"
     t0 = time.monotonic()
     try:
-        r = await read(ask, sources(events, root), whole, model, effort, earlier)
+        r = await read(ask, sources(events, root), whole, model, effort, earlier, TEACHES if own and "explainer" in (crafts or ()) else "")
     except Exception as e:  # no second reader is no reason to lose the first answer
         log.warning("second reader failed: %s", e)
         r = {"problems": [], "lookup": []}

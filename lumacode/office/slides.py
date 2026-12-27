@@ -769,27 +769,166 @@ def _credit(c, cv, s, p, side) -> None:
     who = "Picture: " + who
     while text_width(who, 12) > 5.2:
         who = who[:-6].rstrip(" ,/") + "…"
+    if c.t["name"] == "day":  # under the words, on the paper: over a photo nobody can read it
+        body(cv, 0.75 if side != "right" else W - 0.75 - 5.4, 7.08, 5.4, 0.28, who, 12, 12, color="muted", anchor="m", name="footer")
+        return
     x = 0.5 if side == "right" else W - 5.9
     body(cv, x, 7.08, 5.4, 0.28, who, 12, 12, color="muted", align="l" if side == "right" else "r", anchor="m", name="footer")
 
 
+# ---------- scenes drawn for the deck (explain.stills): the picture behind, the words and every label real text ----------
+
+def _fact_size(value, w: float, h: float, lo: int, hi: int) -> int:
+    """The largest size that keeps a number on one line. Georgia Bold, the numbers' face, runs a fifth wider than the estimate."""
+    size = hi
+    while size > lo and (text_width(str(value), size, True) * 1.2 > w or size * 1.25 / 72 > h + 0.1):
+        size -= 1
+    return size
+
+
+def _quiet(jpg: bytes, side: str, tone: str) -> bytes:
+    """The picture with its words' side calmed towards one colour, so stars and sparks never sit under text."""
+    import io
+    from PIL import Image
+    im = Image.open(io.BytesIO(jpg)).convert("RGB")
+    wide, tall = im.size
+    row = [round(255 * 0.72 * (1 - max(0.0, min(1.0, (i / wide - 0.34) / 0.16)))) for i in range(wide)]
+    mask = Image.new("L", (wide, 1))
+    mask.putdata(row if side == "left" else row[::-1])
+    im.paste(Image.new("RGB", im.size, tuple(int(tone[i:i + 2], 16) for i in (1, 3, 5))), (0, 0), mask.resize(im.size))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+def _side(c, s, n: int) -> str:
+    """Where the words go. Left, then right, by turns, so the deck doesn't read as one template; the cover starts left."""
+    return s.get("side") or ("left" if s["layout"] == "cover" or n % 2 else "right")
+
+
+def drawn(c) -> dict[int, dict]:
+    """{slide number: its drawn scene}, all drawn in one go before the slides are laid out."""
+    todo = [(n, s) for n, s in enumerate(c.spec["slides"], 1) if s.get("draw")]
+    if not todo:
+        return {}
+    from .. import explain
+    from .deck import safe
+    src = safe(c.spec["scenes"], c.root)
+    if not src.is_file():
+        raise ValueError(f"scenes file not found: {c.spec['scenes']}")
+    if bad := explain.syntax(src):
+        raise ValueError(f"{src.name} doesn't run. {bad}")
+    k, wants = 0, []
+    for n, s in todo:
+        k += s["layout"] == "scene"
+        s["side"] = _side(c, s, k)
+        big = s["layout"] == "cover"
+        x, w = (0.46, 0.53) if big else (0.45, 0.525)
+        wants.append({"name": s["draw"], "room": [x if s["side"] == "left" else 1 - x - w, 0.05 if big else 0.07, w, 0.88 if big else 0.85],
+                      "tint": c.t["ground"], "dark": c.t["name"] != "day"})
+    got = explain.stills(src.read_text(encoding="utf-8"), wants, name=src.name)
+    if errors := list(dict.fromkeys(e for r in got for e in r["errors"])):
+        raise ValueError(f"{src.name}: " + " / ".join(errors[:4]))
+    for (n, s), r, w in zip(todo, got, wants):
+        where, sub = f"slide {n} ({s['layout']})", r["subject"]
+        if r["dark"] != (c.t["name"] != "day"):
+            c.warnings.append(f"{where}: this scene's look is {'dark' if r['dark'] else 'light'} and the deck is {'dark' if c.t['name'] != 'day' else 'light'}. "
+                              f"Use a {'light look (studio, sky)' if c.t['name'] == 'day' else 'dark look (lab, space, dusk, sea)'}")
+        if not sub:
+            c.warnings.append(f"{where}: the scene is empty")
+        elif max((sub["x1"] - sub["x0"]) / (w["room"][2] * 1920), (sub["y1"] - sub["y0"]) / (w["room"][3] * 1080)) < 0.45:
+            c.warnings.append(f"{where}: the scene is small in its space; bring things closer together, or view: {{ zoom: 1.4 }}")
+        if len([x for x in r["labels"] if not x["pin"]]) > 4:
+            c.warnings.append(f"{where}: more than 4 labels; keep the ones the words talk about")
+    return {n: r for (n, _), r in zip(todo, got)}
+
+
+def _set_scene(c, cv, s) -> dict:
+    """The drawn picture behind everything, its labels as real text boxes with a line to what they name. Returns its colours."""
+    r = c.stills[c.n]
+    look = {"ink": r["colors"]["--ink"], "accent": r["colors"]["--accent"]} if r["dark"] else {"ink": cv.theme["ink"], "accent": cv.theme["accent"]}
+    look["soft"] = mix(look["ink"], r["bottom"].upper(), 0.14) if r["dark"] else cv.theme["soft"]
+    said = ", ".join(x["text"] for x in r["labels"])
+    _behind(cv, _quiet(r["jpg"], s["side"], r["bottom"].upper()) if r.get("stars") else r["jpg"], str(s.get("alt") or f"Illustration for: {s['title']}" + (f". It shows {said}" if said else "")))
+    card, ink = r["colors"]["--card"].upper(), r["colors"]["--ink"].upper()
+    at = lambda x: (x["x0"] * W, x["y0"] * H, (x["x1"] - x["x0"]) * W, (x["y1"] - x["y0"]) * H)
+    for x in r["labels"]:
+        if not x["pin"]:
+            bx, by, bw, bh = at(x)
+            ax, ay = x["ax"] * W, x["ay"] * H
+            cv.line(ax, ay, min(max(ax, bx), bx + bw), min(max(ay, by), by + bh), color=x["color"].upper(), weight=2)
+            cv.box(ax - 0.06, ay - 0.06, 0.12, 0.12, fill=x["color"].upper(), line=card, weight=1.5, shape="ellipse", name="figure dot")
+    for x in r["labels"]:
+        bx, by, bw, bh = at(x)
+        cv.box(bx, by, bw, bh, fill=x["color"].upper() if x["pin"] else card, line=None if x["pin"] else mix(card, x["color"].upper(), 0.5), radius=bh / 2 if x["pin"] else 0.13, weight=1.25, name="figure label")
+        cv.text(bx - 0.1, by, bw + 0.2, bh, x["text"], lo=12, hi=16, color=card if x["pin"] else ink, bold=True, align="c", anchor="m", name="figure label text")
+    return look
+
+
+def l_scene(c, cv, s):
+    """One idea, drawn: a sentence for a title, two or three to explain it, and a scene that shows it."""
+    look = _set_scene(c, cv, s)
+    w = 5.0
+    x, facts = 0.75 if s["side"] == "left" else W - 0.75 - w, s.get("facts") or []
+    for k in range(5):  # smaller words before a crowded slide
+        tp, bp = 44 - 3 * k, 21 - k
+        ts, th, _ = fit_size(s["title"], w, 2.9 - 0.2 * k, 26, tp, cv.theme["head_bold"])
+        bh = need_h(s["text"], bp, w) if s.get("text") else 0
+        fw = (w - 0.3 * (len(facts) - 1)) / len(facts) if facts else 0
+        vs = min((_fact_size(f["value"], fw, 0.62, 18, 40 - 2 * k) for f in facts), default=0)
+        lh = max((need_h(str(f["label"]), 15, fw) for f in facts), default=0)
+        fh = vs * 1.25 / 72 + lh + 0.08 if facts else 0
+        wh = need_h(s["wonder"], bp - 1, w - 0.1) if s.get("wonder") else 0
+        parts = [v for v in (0.3 if s.get("kicker") else 0, th, bh, fh, wh + 0.22 if wh else 0) if v]
+        gap = 0.3
+        if sum(parts) + gap * (len(parts) - 1) <= 6.3:
+            break
+    else:
+        cv.warn("too much on this slide: shorten the text, or drop the facts or the wonder line")
+    y = max(0.55, (H - sum(parts) - gap * (len(parts) - 1)) / 2 - 0.05)
+    if s.get("kicker"):
+        body(cv, x, y, w, 0.3, s["kicker"].upper(), 14, 14, color=look["accent"], bold=True, anchor="m", name="unit")
+        y += 0.3 + gap * .4
+    title(cv, s["title"], "scene", x, y, w, th + 0.05, ts, ts, look["ink"])
+    y += th + gap
+    if bh:
+        body(cv, x, y, w, bh + 0.05, s["text"], bp, bp, color=look["soft"])
+        y += bh + gap
+    for k, f in enumerate(facts):
+        fx = x + k * (fw + 0.3)
+        cv.text(fx, y, fw, vs * 1.25 / 72 + 0.03, str(f["value"]), lo=vs, hi=vs, color=look["accent"], font="num", bold=True, name="number")
+        body(cv, fx, y + 0.04 + vs * 1.25 / 72, fw, lh + 0.05, str(f["label"]), 15, 15, color=look["soft"], name="unit")
+    y += fh + gap if facts else 0
+    if wh:
+        cv.box(x, y, 0.6, 0.05, fill=look["accent"], name="marker")
+        cv.text(x, y + 0.2, w, wh + 0.05, s["wonder"], lo=bp - 1, hi=bp - 1, color=look["ink"], font="head", italic=True, name="body")
+
+
 def s_cover(c, cv, s):
     from . import scene
-    p = _picture(c, s)
     side = s.get("side") or "left"
-    data, col, _ = scene.bake(p, side, s.get("frame") or "horizon", cv.theme["dark"], c.stars, c.n)
-    _behind(cv, data, str(s.get("alt") or s["title"]))
-    x, w = (0.8, 7.6) if side != "right" else (W - 8.4, 7.6)
+    if s.get("draw"):
+        look, p = _set_scene(c, cv, s), None
+        col, x, w = look["accent"], 0.8 if side == "left" else W - 0.8 - 5.9, 5.9
+    else:
+        look, p = {"ink": "on_dark", "soft": "soft"}, _picture(c, s)
+        data, col, _ = scene.bake(p, side, s.get("frame") or "horizon", cv.theme["dark"], c.stars, c.n, day=c.t["name"] == "day")
+        _behind(cv, data, str(s.get("alt") or s["title"]))
+        x, w = (0.8, 7.6) if side != "right" else (W - 8.4, 7.6)
+        if c.t["name"] == "day":
+            col, w = cv.theme["accent"], 5.6
+            x = 0.8 if side != "right" else W - 0.8 - w
     size, used, _ = fit_size(s["title"], w, 3.3, 40, 80, cv.theme["head_bold"])
-    sub = need_h(s["subtitle"], 22, w - 0.8) if s.get("subtitle") else 0
+    sub = need_h(s["subtitle"], 22, w - 0.4) if s.get("subtitle") else 0
     y = max(0.9, (H - used - sub - 1.0) / 2) if side != "bottom" else H - 0.9 - used - sub - 0.4
     if s.get("kicker"):
         body(cv, x, y - 0.5, w, 0.36, s["kicker"].upper(), 14, 14, color=col, bold=True, anchor="m", name="unit")
-    title(cv, s["title"], "cover", x, y, w, used + 0.1, size, size, "on_dark")
+    title(cv, s["title"], "cover", x, y, w, used + 0.1, size, size, look["ink"])
     if sub:
         cv.box(x, y + used + 0.28, 0.9, 0.05, fill=col, name="marker")
-        body(cv, x, y + used + 0.5, w - 0.8, sub + 0.1, s["subtitle"], 18, 22, color="soft")
-    _credit(c, cv, s, p, side)
+        body(cv, x, y + used + 0.5, w - 0.4, sub + 0.1, s["subtitle"], 18, 22, color=look["soft"])
+    if p:
+        _credit(c, cv, s, p, side)
 
 
 def l_photo(c, cv, s):
@@ -798,7 +937,8 @@ def l_photo(c, cv, s):
     p = _picture(c, s)
     c.photos += 1
     side = s.get("side") or ("left" if c.photos % 2 else "right")
-    data, col, _ = scene.bake(p, side, s.get("frame") or "whole", cv.theme["dark"], c.stars, c.n)
+    data, col, _ = scene.bake(p, side, s.get("frame") or "whole", cv.theme["dark"], c.stars, c.n, day=c.t["name"] == "day")
+    col = cv.theme["accent"] if c.t["name"] == "day" else col
     _behind(cv, data, str(s.get("alt") or s["title"]))
     x, w = (0.75 if side != "right" else W - 0.75 - 5.9), 5.9
     facts, insets, gap = s.get("facts") or [], s.get("insets") or [], 0.2
@@ -810,7 +950,7 @@ def l_photo(c, cv, s):
         bh = need_h(s["text"], text_pt, w) if s.get("text") else 0
         wh = need_h(s["wonder"], text_pt + 1, w - 0.3) if s.get("wonder") else 0
         fw = (w - 0.2 * (len(facts) - 1)) / len(facts) if facts else 0
-        vs = min((fit_size(str(f["value"]), fw, 0.5, 16, 30, True)[0] for f in facts), default=0)
+        vs = min((_fact_size(f["value"], fw, 0.5, 16, 30) for f in facts), default=0)
         lh = max((need_h(str(f["label"]), 14, fw) for f in facts), default=0)
         fh = 0.12 + vs * 1.25 / 72 + lh + 0.05 if facts else 0
         tall = 1.25 if len(insets) > 1 or lo < 16 else 1.6
@@ -869,7 +1009,7 @@ def fade(slide) -> None:
     (after if after is not None else el.find(qn("p:cSld"))).addnext(t)
 
 
-FULL = {"cover": s_cover, "photo": l_photo, "title": s_title, "section": s_section, "statement": s_statement, "quote": s_quote, "closing": s_closing}
+FULL = {"cover": s_cover, "photo": l_photo, "scene": l_scene, "title": s_title, "section": s_section, "statement": s_statement, "quote": s_quote, "closing": s_closing}
 CONTENT = {"summary": l_summary, "bullets": l_bullets, "two_col": l_two_col, "compare": l_compare, "kpis": l_kpis,
            "chart": l_chart, "table": l_table, "scorecard": l_scorecard, "image": l_image, "timeline": l_timeline}
 FIGURES = tuple(k for k in figures.KINDS if k != "chart")
@@ -911,7 +1051,7 @@ def draw(c, slide, s: dict) -> None:
         c.section = s["title"]
     if lay in FULL:
         FULL[lay](c, cv, s)
-        if c.stars and lay not in ("cover", "photo", "quote", "section"):
+        if c.stars and lay not in ("cover", "photo", "scene", "quote", "section"):
             import io
             from . import scene
             buf = io.BytesIO()
@@ -934,7 +1074,7 @@ def draw(c, slide, s: dict) -> None:
         else:
             CONTENT[lay](c, cv, s, M, top, CW, low - top)
         footer(c, cv, s)
-    if c.t["name"] == "night":
+    if c.t["name"] in ("night", "day"):
         fade(slide)
     if s.get("notes"):
         slide.notes_slide.notes_text_frame.text = s["notes"]

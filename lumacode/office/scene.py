@@ -106,8 +106,17 @@ def _ramp(side: str, reach: float) -> Image.Image:
     return m.resize(SIZE, Image.BICUBIC)
 
 
-def bake(path, words: str = "left", frame: str | None = None, base: str = "#05070F", stars: bool = False, seed: int = 1) -> tuple[bytes, str, str]:
-    """(jpeg, accent colour, how it was framed). words is the side the text sits on: left, right or bottom."""
+def bake(path, words: str = "left", frame: str | None = None, base: str = "#05070F", stars: bool = False, seed: int = 1, day: bool = False) -> tuple[bytes, str, str]:
+    """(jpeg, accent colour, how it was framed). words is the side the text sits on: left, right or bottom.
+    day: the picture runs off three edges of a light page, beside the words and never under them."""
+    if day:
+        w, h = SIZE
+        back, wide = Image.new("RGB", SIZE, _rgb(base)), round(w * (.54 if frame == "horizon" else .47))
+        with Image.open(path) as im:
+            back.paste(cover(im.convert("RGB"), (wide, h), (.5, .42)), (0 if words == "right" else w - wide, 0))
+        buf = io.BytesIO()
+        back.save(buf, "JPEG", quality=91)
+        return buf.getvalue(), "", "beside"
     col = accent(path)
     with Image.open(path) as im:
         im = im.convert("RGB")

@@ -56,3 +56,5 @@ nav{position:fixed;z-index:4;right:14px;top:50%;translate:0 -50%;display:grid;ga
  nav{top:0;left:0;right:0;translate:none;display:flex;gap:4px;padding:8px 12px}nav button{flex:1;height:16px;width:auto}nav button::after,nav button[aria-current=true]::after{width:100%;height:4px;border-radius:4px}.hint{top:calc(46vh - 46px);top:calc(46svh - 46px);bottom:auto;z-index:4}}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{animation:none!important;transition:none!important}}
 @media print{#stage,#tags,nav,.play,.hint{display:none}section{min-height:0;break-inside:avoid}}
+
+.still body{overflow:hidden}.still #tags{visibility:hidden}.still .tag{font-size:32px;padding:9px 20px 12px;border-radius:20px;max-width:460px}.still .tag.pin{width:54px;height:54px;font-size:28px}

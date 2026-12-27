@@ -9,7 +9,7 @@ One offline `.html` with real 3D. You write one short file, `content.js`. `expla
 
 ## Work in this order
 
-1. **Check the facts** with one or two searches: the numbers you'll use, and what people usually get wrong. Keep those pages for `sources`.
+1. **Check the facts** with one or two searches: the numbers you'll use, and what people usually get wrong. Keep those pages for `sources`: a space agency, university, museum, encyclopedia, or government or medical body, never a shop or somebody's blog.
 2. **Plan 5 to 7 chapters** in a few lines before any code. For each: the one idea, what the reader changes, what they see happen.
 3. **Write `content.js`**, then `explainer_build` with `spec_path` content.js and an `out_path` named after the topic.
 4. **Look at every picture as a ten-year-old would.** Cover the words: can you still tell what is going on? Is the thing being talked about big, whole and in the middle? Is the end plainly different from the start? Fix `content.js` and build again until there are no problems and every picture passes. Three or four builds is normal.
@@ -17,7 +17,7 @@ One offline `.html` with real 3D. You write one short file, `content.js`. `expla
 
 ## Telling it
 
-- **Open with a puzzle about something they've seen**, never "What is X?". The cover's scene shows the puzzle.
+- **Open with a puzzle about something they've seen**, never "What is X?". The cover's scene shows the puzzle, and the story must really be possible by the science you go on to explain.
 - **One chapter, one idea, 25 to 60 words.** Short sentences, everyday words, "you". Show the thing first, then give it its name, and explain the name in `words`.
 - **Each chapter answers the question the last one left open.** What you can see, why it happens, the clever trick, the surprise, where it touches their own life.
 - **Compare with things they know**: "as heavy as 500 elephants", "a sugar cube of it would weigh as much as a mountain".
@@ -122,15 +122,17 @@ X.end({
 
 ## The scene
 
+**Take a ready-made thing before you build one from shapes.** They are drawn in detail, joined up and already move: `pulleys` alone is the beam, the wheels, one rope wound round them, the load, and a person pulling it.
+
 One unit is about half a person's height: a person is 1.9 tall. Up is y and the floor is y = 0. Colours: a hex, or red orange yellow green teal blue violet pink wood steel dark cream white. Every object takes `at: [x, y, z]`, `turn` (degrees), `size` (a multiplier), `in: group`, and has `.position`, `.rotation`, `.scale.setScalar(k)`, `.fade(0 to 1)`, `.paint(color)`, `.shine(k)`.
 
-- **Shapes** (`glow`, `metal`, `glass: 0.3` work on all): `box({w,h,d})` `ball({r})` `cylinder({r,h,top,open})` `cone({r,h})` `bowl({r,h})` `ring({r,thick})` `disc({r,h})` `tube({path,r})` `rod({from,to,r})` `rope({path})`, `arrow({from,to})` with `.set(from, to)`, `measure({from,to,label})`, `sign("text")`, `group()`.
+- **Shapes** (`glow`, `metal`, `glass: 0.3` work on all): `box({w,h,d})` `ball({r})` `cylinder({r,h,top,open})` `cone({r,h})` `bowl({r,h})` `ring({r,thick})` `disc({r,h})` `tube({path,r})` and `rope({path})` with `.set(points)` every frame, `rod({from,to,r})` and `arrow({from,to})` with `.set(from, to)`, `measure({from,to,label})`, `sign("text")`, `group()`.
 - **Many things**: `dots({count, size, at: (i, t) => [x,y,z] or null})`, `flow({path, count, speed})` things moving along a path, `swirl({r: [in, out]})` a turning disk, `burst({reach})` with `.go(0 to 1)`, `glow({size})` with `.power(k)`, `beam({from,to})`, `wave({from,to,amp,length})`, `bars({items: [{label,value,color}]})` with `.set(i, value)`.
 - **Machines**: `pulleys({lines: 1 to 6, load: "20 kg"})` with `.lift(0 to 1)`, `.load`, `.hands`, `.wheels`; `gears({teeth: [12, 24]})` `.spin(turns)`; `gear` `wheel({r})` `lever` `.tilt(degrees)` `ramp({w,h})` `.along(0 to 1)` `spring` `.set(length)` `crate({label})` `weight({label})` `car` `.roll(distance)` `plane` `boat` `rocket` `.fire(0 to 1)` `turbine` `clock` `.time(hours)` `lock` `.open(0 to 1)`.
 - **Power and computers**: `battery` `bulb` `.on(0 to 1)` `magnet` `bolt({from,to})` `chip` `server` `laptop` `phone({label})` `tower` `powerplant` `satellite` `envelope({label})` `coin`.
-- **Living and small**: `person({color})` with `.reach([x,y,z])`, `.walk(t)`, `.lean(degrees)`; `astronaut` `cell` `virus` `dna` `neuron` `.fire(0 to 1)`; `atom({protons, neutrons})`, `nucleus({protons, neutrons, r})` with `.split(0 to 1)`, `molecule({of: "H2O"})`, `flask`.
-- **Outdoors**: `house` `building` `tree` `cloud` `mountain({h})` `volcano` `.erupt(0 to 1)` `water({w,d,h})` `flame`.
-- **Space**: `star({r, heat: 0 to 1})`, `planet({kind: "earth", r, rings})` (earth moon mars gas ice lava), `moon`, `orbit({r})` with `.place(turns)` for a position on it, `comet` `galaxy` `blackhole({r})`, `fabric()` a stretchy sheet of space with `.well(0, [x, z], depth)` and `.sit(ball, [x, z])`.
+- **Living and small**: `person({color})` with `.reach([x,y,z])` (no higher than 1.8 and within 0.6 of them: end the rope there too), `.walk(t)`, `.lean(degrees)`; `astronaut` `cell` `virus` `dna` `neuron` `.fire(0 to 1)`; `atom({protons, neutrons})`, `nucleus({protons, neutrons, r})` with `.split(0 to 1)`, `molecule({of: "H2O"})`, `flask`.
+- **Outdoors**: `house` `building` `tree` `cloud` `mountain({h})` `volcano` `.erupt(0 to 1)`, sliced open with `volcano({cut: true})`: `.rise(0 to 1)` sends magma up, and `.chamber` `.pipe` `.ash` `.rock` are places to label; `water({w,d,h})` `flame`.
+- **Space**: `star({r, heat: 0 to 1})`, `planet({kind: "earth", r, rings})` (earth moon mars gas ice lava), opened to its layers with `cut: true`: label `.crust` `.mantle` `.outer` `.inner`; `moon`, `orbit({r})` with `.place(turns)` for a position on it, `comet` `galaxy` `blackhole({r})`, `fabric()` a stretchy sheet of space with `.well(0, [x, z], depth)` and `.sit(ball, [x, z])`.
 - **Labels**: `s.label(thing, "Name")` finds its own free spot; keep 2 to 4 a scene, each under four words. It returns `.set(text)`, `.show(true or false)`. `{ mid: arrow }` points at an arrow's middle.
 - **Timing**: `X.part(v, 0.2, 0.6)` is 0 before 0.2, 1 after 0.6, and eases between: use it to make things happen one after another. `X.wave(t, seconds)` swings from -1 to 1, `X.loop(t, seconds)` runs 0 to 1 again and again, `X.mix(a, b, k)`.
 - Something the kit lacks is a `group()` of shapes: put them in with `in: g`, then move `g`.

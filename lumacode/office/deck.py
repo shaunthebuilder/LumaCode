@@ -112,6 +112,7 @@ def validate(spec: dict) -> None:
     _need(spec.get("theme", theme.DEFAULT) in theme.THEMES, "spec", f"theme must be one of {', '.join(theme.PRIMARY)}")
     pages = spec.get("slides")
     _need(spec.get("backdrop") in (None, "stars"), "spec", "backdrop is \"stars\" or left out")
+    _need(spec.get("ground") in (None, *theme.GROUNDS), "spec", f"ground is one of {', '.join(theme.GROUNDS)}")
     _need(isinstance(pages, list) and pages, "spec", "'slides' must be a non-empty list")
     for i, s in enumerate(pages, 1):
         lay = s.get("layout") if isinstance(s, dict) else None
@@ -191,6 +192,12 @@ def validate(spec: dict) -> None:
             pick_row(s.get("highlight_row"), [slides._text_of(r[0]) for r in rows], where)
         elif lay == "image":
             txt("path")
+        elif lay == "scene" or lay == "cover" and s.get("draw"):
+            txt("draw")
+            _need(isinstance(spec.get("scenes"), str), "spec", "'scenes' must name the .js file with the X.scene(...) calls that 'draw' refers to")
+            _need(s.get("side") in (None, "left", "right"), where, "'side' (where the words go) is left or right")
+            v = s.get("facts") or []
+            _need(isinstance(v, list) and len(v) <= 2 and all(isinstance(i, dict) and all(str(i.get(q) or "").strip() for q in ("value", "label")) for i in v), where, "'facts' is up to 2 {value, label}")
         elif lay in ("cover", "photo"):
             txt("path")
             _need(s.get("side") in (None, "left", "right", "bottom" if lay == "cover" else None), where, "'side' (where the words go) is left or right")
@@ -228,10 +235,11 @@ class Ctx:
     """What the layouts share while one deck is drawn."""
 
     def __init__(self, spec, root):
-        self.spec, self.root, self.t = spec, root, theme.get(spec.get("theme"))
+        self.spec, self.root, self.t = spec, root, theme.get(spec.get("theme"), spec.get("ground"))
         self.warnings: list[str] = []
         self.n = self.sections = self.photos = 0
         self.stars = spec.get("backdrop") == "stars"
+        self.stills = slides.drawn(self)
         self.section = None  # the latest section title, shown above later titles
 
 
@@ -478,7 +486,7 @@ def check(path, root=None) -> dict:
                     add(n, "mixed_units", f"chart {why}; never mix units on one chart: use kpis with deltas "
                         "or the 'scorecard' layout")
         content = layout not in NON_CONTENT and layout is not None
-        most = 85 if layout == "photo" else 60
+        most = 85 if layout == "photo" else 65 if layout == "scene" else 60
         if words > most:
             add(n, "too_many_words", f"{words} words of body text; aim for {most} or fewer")
         if content and title and len(title.split()) < 4:

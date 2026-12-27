@@ -112,7 +112,7 @@ def check(html: Path, out: Path, content: str = "") -> dict:
     from . import appcheck
     html = Path(html).resolve()
     content = content or _content(html)
-    faults, notes, shots, phones, speed, parts, walked = [], [], [], [], 0, [], 0
+    faults, notes, shots, phones, speed, parts, walked, told, asked = [], [], [], [], 0, [], 0, [], []
     with appcheck._open(html, html.parent, WINDOW) as (page, seen):
         page.wait_for_timeout(300)
         parts = page.evaluate("() => window.X && X.test ? X.test.parts() : []")
@@ -136,7 +136,8 @@ def check(html: Path, out: Path, content: str = "") -> dict:
                     faults += _faults(p, seen_at, _named(p, parts))
                 shots.append((p, [x[2] for x in seen_at]))
                 crashed += [_plain(f"{e['message']}\n{e['stack']}", content) for e in seen_at[-1][1]["errors"]]
-            quiz_faults, walked = _quiz(page, parts)
+                told.append(_told(p, seen_at, _named(p, parts), page))
+            quiz_faults, walked, asked = _quiz(page, parts)
             faults += quiz_faults
             if not crashed:
                 speed = _speed(page, parts)
@@ -154,6 +155,8 @@ def check(html: Path, out: Path, content: str = "") -> dict:
     faults += _words(parts, content)
     problems = crashed + [t for _, t in sorted(dict.fromkeys(faults), key=lambda x: x[0])][:10]
     pictures = _sheets(shots, phones, out) if shots else []
+    if told:
+        (out / "words.txt").write_text("\n\n".join([t for t in told if t] + asked), encoding="utf-8")
     r = {"ok": not problems, "problems": problems, "pictures": pictures, "screenshot": pictures[0] if pictures else None, "notes": notes}
     if parts and not crashed:
         n = sum(p["kind"] == "chapter" for p in parts)
@@ -193,6 +196,11 @@ def _faults(p: dict, at: list, name: str) -> list[tuple[int, str]]:
         if s and (s["x0"] < free["x"] - free["w"] * 0.2 or s["x1"] > free["x"] + free["w"] * 1.2 or s["y0"] < free["y"] - free["h"] * 0.25 or s["y1"] > free["y"] + free["h"] * 1.25):
             out.append((2, f"{name}: part of the scene is outside the picture when the control is {'at its start' if not u else 'at its end' if u == 1 else 'half way'}."))
             break
+    odd = {}
+    for u, r, _ in at:
+        for x in r.get("odd") or []:
+            odd.setdefault(re.sub(r"-?\d+\.?\d*", "", x), (u, x))
+    out += [(1, f"{name}, control at its {'start' if not u else 'end' if u == 1 else 'middle'}: {x}.") for u, x in list(odd.values())[:4]]
     labels = [b for b in at[-1][1]["labels"] if not b["pin"]]
     if len(labels) > LABELS:
         out.append((3, f"{name}: {len(labels)} labels at once. Keep the 3 or 4 that matter."))
@@ -214,12 +222,25 @@ def _faults(p: dict, at: list, name: str) -> list[tuple[int, str]]:
     return out
 
 
-def _quiz(page, parts: list[dict]) -> tuple[list[tuple[int, str]], int]:
-    """Answer every question, a wrong answer first, and see that the page takes it."""
+def _told(p: dict, at: list, name: str, page) -> str:
+    """What this part says, with its live line and meters at each end of the control, for a reader who checks the facts."""
+    if p["kind"] == "quiz":
+        return ""
+    text = page.evaluate("i => { const n = document.getElementById('part-' + i); const w = n.querySelector('.text') || n; return ((n.querySelector('h1,h2') || {}).innerText || '') + '\\n' + w.innerText }", p["i"])
+    out = [f"[{name}]", re.sub(r"\n{2,}", "\n", text).strip()]
+    when = {"slide": ["at the start", "at the end"], "press": ["before the press", "just after it", "at the end"]}.get(p["control"]) or [f"choice {i + 1}" for i in range(len(at))]
+    for w, (_, r, _) in zip(when, at):
+        if r.get("now") or r.get("meters"):
+            out.append(f"  - {w}, the page says: " + " | ".join([x for x in [r.get("now"), *(r.get("meters") or [])] if x]))
+    return "\n".join(out)
+
+
+def _quiz(page, parts: list[dict]) -> tuple[list[tuple[int, str]], int, list[str]]:
+    """Answer every question and see that the page takes it; the questions come back as text too."""
     q = next((p for p in parts if p["kind"] == "quiz"), None)
     if not q:
-        return [(1, "There's no quiz: add X.quiz([...]) with 5 or 6 questions.")], 0
-    out, longest, n = [], 0, 0
+        return [(1, "There's no quiz: add X.quiz([...]) with 5 or 6 questions.")], 0, []
+    out, longest, n, asked = [], 0, 0, []
     page.evaluate("() => X.test.begin()")
     for n in range(1, min(12, q["questions"]) + 1):
         a = page.evaluate("() => { const a = X.test.quiz(); return a && {q: a.q.q, options: a.options, right: a.right, why: a.q.why || '', show: a.q.show, chapter: a.chapter} }")
@@ -229,6 +250,7 @@ def _quiz(page, parts: list[dict]) -> tuple[list[tuple[int, str]], int]:
         if a["right"] < 0:
             out.append((1, f'Quiz question {n} "{short}": the answer isn\'t one of the options, word for word.'))
             break
+        asked.append(f"[Quiz question {n}] {a['q']}\nRight: {opts[a['right']]}\nWrong: {' / '.join(x for i, x in enumerate(opts) if i != a['right'])}\nWhy: {a['why']}")
         if len(set(opts)) < len(opts) or len(opts) < 3:
             out.append((2, f'Quiz question {n} "{short}": give 3 or 4 different options.'))
         if len(a["why"]) < 15:
@@ -241,7 +263,7 @@ def _quiz(page, parts: list[dict]) -> tuple[list[tuple[int, str]], int]:
         out.append((3, f"The quiz has {q['questions']} questions. Ask 5 or 6, one for each chapter's main idea."))
     if n >= 4 and longest > n * 0.6:
         out.append((3, "In most quiz questions the right answer is the longest option, which gives it away. Make the options alike in length."))
-    return out, n
+    return out, n, asked
 
 
 def _speed(page, parts: list[dict]) -> int:
@@ -313,3 +335,28 @@ def _sheets(shots: list, phones: list, out: Path) -> list[str]:
     if phones:
         files.append(str(_rows([[(p["title"][:22] or p["kind"], x, 300, 649) for p, x in phones[i:i + 4]] for i in range(0, len(phones), 4)], out / "explainer-phone.jpg")))
     return files
+
+
+# ---- pictures for slides and printed pages -----------------------------------------------------------------------------
+def stills(content: str, wants: list[dict], size=(1920, 1080), name: str = "scenes.js") -> list[dict]:
+    """Draw scenes from a file of X.scene(name, { look, view, scene(s) }) calls. wants: [{name, room, tint, dark}], in order.
+    Each gives {jpg, labels, colors, dark, errors}; places are shares of the frame."""
+    from . import appcheck
+    import tempfile
+    out = []
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "still.html"
+        p.write_text(assemble(content, name).replace("<script>X.start();</script>", ""), encoding="utf-8")
+        with appcheck._open(p, Path(d), size) as (page, seen):
+            page.wait_for_function("() => document.fonts.status === 'loaded'", timeout=5000)
+            crashed = [_plain(e, content) for e in seen["page"]] + [_plain(f"{e[0]}\n{e[1]}", content) for e in page.evaluate("() => window.X ? (X.errors || []).map(e => [e.message, e.stack]) : []")]
+            for w in wants:
+                if crashed:
+                    out.append({"name": w["name"], "errors": crashed})
+                    continue
+                r = page.evaluate("([n, o]) => { const r = X.still(n, o); return {...r, errors: r.errors.map(e => [e.message, e.stack])} }", [w["name"], {k: v for k, v in w.items() if k != "name"}])
+                r["errors"] = [_plain(f"{m}\n{s}", content) for m, s in r["errors"]]
+                if not r["errors"]:
+                    r["jpg"] = page.screenshot(type="jpeg", quality=92)
+                out.append({"name": w["name"], **r})
+    return out

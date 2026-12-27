@@ -62,7 +62,7 @@ Object.assign(S, {
   rope(o = {}) { // follows its points exactly; its twist is tied to the rope, so you see it run
     const tex = K.only("rope", () => K.paint(64, 64, (g) => { g.fillStyle = "#e2b678"; g.fillRect(0, 0, 64, 64); g.lineWidth = 15; for (let i = -2; i < 4; i++) { g.strokeStyle = "#9c6b34"; g.lineWidth = 5; g.beginPath(); g.moveTo(-8, i * 32 - 4); g.lineTo(72, i * 32 + 36); g.stroke(); g.strokeStyle = "#f6d6a2"; g.lineWidth = 6; g.beginPath(); g.moveTo(-8, i * 32 + 10); g.lineTo(72, i * 32 + 50); g.stroke(); } }, { wrap: true }));
     const r = o.r ?? 0.045, m = this.mat("#fff", { rough: 0.85 }); m.map = tex; if (o.color) m.color.set(col(o.color)); const g = new T.Mesh(new T.BufferGeometry(), m);
-    g.set = (p) => { g.geometry.dispose(); g.geometry = sweep(p.map(V), r); return g; }; g.set(o.path || [[0, 0, 0], [0, 1, 0]]); return this.add(g, { in: o.in });
+    g.set = (p) => { g.geometry.dispose(); g.geometry = sweep(p.map(V), r); g.userData.ends = [V(p[0]), V(p[p.length - 1])]; return g; }; g.set(o.path || (o.from && o.to ? [o.from, o.to] : [[0, 0, 0], [0, 1, 0]])); return this.add(g, { in: o.in });
   },
   sign(text, o = {}) { // words on a small board in the scene
     const w = o.w ?? 1.2, h = o.h ?? 0.5, tex = write(text, w, h, col(o.color, "#2a2118"), col(o.back, "#fff6e6")), m = this.mat("#fff", { rough: 0.8, map: tex }); return this.add(bunch(mesh(softBox(w, h, 0.06, 0.03), [m][0])), o);

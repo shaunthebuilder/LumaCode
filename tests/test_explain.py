@@ -78,3 +78,34 @@ def test_the_page_check_knows_an_explainer(built, tmp_path):
     kind, pics, note = appcheck.look("ship.html", d)
     assert kind == "web" and len(pics) == 3 and "one part at a time" in note
     assert not explain.is_one(GUIDE) and not explain.is_one(tmp_path / "nothing.html")
+
+
+def test_things_that_dont_join_up_are_named(tmp_path):
+    """No script fails, yet the picture is wrong: a hand short of its rope, a loose end, two people in one spot, a crate in the ground."""
+    (tmp_path / "a.js").write_text('X.page({ title: "T", scene(s) { const a = s.person({ at: [0, 0, 0] }); s.person({ at: [0.3, 0, 0] }); a.reach([0, 3.4, 0]);\n'
+        's.crate({ label: "20 kg", at: [2, -0.6, 0] }); s.rope({ path: [[2, 0, 0], [2, 4, 0]] }); return ({ t }) => { a.lean(X.wave(t, 2) * 9); }; } });\n')
+    t = said(explain.build("a.js", "a.html", tmp_path))
+    assert re.search(r"the person at \[0, 0, 0\] reaches for \[0, 3\.4, 0\] and the hands stop 1\.\d short", t) and "hands get up to about 1.8 high" in t
+    assert "the person and the person stand in the same place" in t and "a rope ends in mid-air at [2, 4, 0]" in t and "under the floor" in t
+    (tmp_path / "b.js").write_text('X.page({ title: "T", scene(s) { const r = s.pulleys({ lines: 3, load: "30 kg" }); return ({ t }) => { r.lift(X.loop(t, 4)); }; } });\n')
+    t = said(explain.build("b.js", "b.html", tmp_path))  # the ready-made rig joins up by itself, wherever its load is
+    assert "The cover" not in t, t
+
+
+def test_the_words_come_with_what_each_end_of_the_control_says(built):
+    from lumacode import second
+    d, r = built
+    text = (d / ".luma/render/ship/words.txt").read_text()
+    assert '[Chapter 1 "Water pushes back"]' in text and "at the start, the page says: The ball sits happily on top." in text
+    assert "at the end, the page says: Now it pushes back hard!" in text and "choice 2, the page says: The same steel floats!" in text
+    assert "before the press, the page says: Dry inside" in text and "Right: The bowl pushes more water aside" in text
+    assert second.inside(str(d / "ship.html"), str(d)) == text and second.made({"explainer"}, [str(d / "ship.html")])
+
+
+def test_scenes_for_slides():
+    ok, dark, missing = explain.stills('X.scene("ball", { scene(s) { const b = s.ball({ r: 1, color: "red" }); s.label(b, "A ball"); } });\nX.scene("sky", { look: "space", scene(s) { s.planet({ cut: true }); } });\n',
+        [{"name": "ball", "room": [0.45, 0.07, 0.5, 0.85], "tint": "ice", "dark": False}, {"name": "sky"}, {"name": "nope"}])
+    assert not ok["errors"] and ok["jpg"][:2] == b"\xff\xd8" and not ok["dark"] and [x["text"] for x in ok["labels"]] == ["A ball"]
+    x = ok["labels"][0]
+    assert ok["subject"]["x0"] > 0.42 * 1920 and 0.42 < x["ax"] < 1 and x["x0"] < x["x1"] and ok["colors"]["--ink"].startswith("#")
+    assert dark["dark"] and dark["stars"] and 'no X.scene("nope"' in missing["errors"][0]
