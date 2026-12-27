@@ -5,7 +5,17 @@ description: Answer a question that needs current or outside facts, with every c
 
 # Research you can trust
 
-**Size it first.** A practical question somebody wants answered now (a price, a rule, what to buy, who to call) needs 2 to 4 searches, the best 2 or 3 pages, no plan, no notes file, and an answer in the chat of at most about 400 words, in the shape below. When pages give different figures for a rule, one is often the proposal or the old version: use the final, newest text and check its date. The steps under "Research to write up" are for a report or a file.
+**Size it first.** Short is kinder, and it is what makes an answer good. No plan and no notes file for any of these:
+
+- **This or that, how much, is it safe, yes or no:** 2 searches, 60 to 130 words. The pick or the figure in the first line, the reason, how much or how often, and the one thing that would change it. No headings, no table, one to three links.
+- **Is it worth it, is there truth in it, which of these:** 2 to 4 searches, 130 to 220 words, using the parts of the shape below that change what they do.
+- **A decision with health or real money at stake:** the whole shape, up to 350 words.
+
+The steps under "Research to write up" are for a report or a file.
+
+**Who says so.** `web_search` marks who is behind a page: `from: official`, `research` or `seller`. Rest every claim on the first two, or on a newspaper or reference work people know by name. A shop or a blog named after the thing it sells can't vouch for it: search again for the body that would know (WHO, NHS, ICMR, FSSAI, the regulator, the maker's manual). When pages give different figures for a rule, one is often the proposal or the old version: use the final, newest text and check its date.
+
+**Which way does it point?** Before you give a tip or an "if ... then", put a number into it and see how it comes out. Somebody just under a free limit pays more after adding to it, not less.
 
 **Health, food, exercise, medicine:** start with `web_search` and `papers: true`, one search for each part of the question ("creatine kidney function", then "creatine vegetarian strength"). It returns the strongest studies first, with their findings, so you can cite them straight away. Prefer reviews and trials in people over blogs and shops, and a trial of the very thing asked about over a general one. For a rule, a price or local advice, use the ordinary search and the official body.
 
@@ -21,7 +31,7 @@ Someone reads it once, on a phone, and then does something. Write for them, not 
 6. **Who shouldn't, or when to ask a doctor**, when health is involved: pregnancy and breastfeeding, children, an illness that matters here, and the kinds of medicine it clashes with, by name.
 7. **What nobody knows yet**, in one line.
 
-Leave out a part that has nothing to say. Cut anything they wouldn't miss: under 450 words, and never more than one figure in a sentence. Open every link you give, and check that its title is the study you say it is.
+Leave out a part that has nothing to say, and cut anything they wouldn't miss. Never more than one figure in a sentence. Open every link you give, and check that its title is the study you say it is.
 
 ## Research to write up
 

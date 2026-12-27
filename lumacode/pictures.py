@@ -63,6 +63,15 @@ def _plain(v, cap: int = 140) -> str:
     return " ".join(html.unescape(_TAGS.sub(" ", str(v or ""))).split())[:cap]
 
 
+def _maker(v) -> str:
+    """Who made it, short enough for a caption. Commons sometimes gives a whole biography in that field."""
+    s = re.split(r"\s(?:Description|Details|Alternative names?|Date of birth|Location of|Work (?:period|location)|Authority file|creator QS|Unknown author\s)", _plain(v, 600))[0]
+    s = re.sub(r"\s*\((?:born |b\. |c\. |circa )?\d{3,4}\s*[–-]?\s*(?:\d{2,4})?\)", "", s).strip(" ,;")
+    if len(s) > 48:
+        s = s[:48].rsplit("," if "," in s[8:48] else " ", 1)[0].strip(" ,;")
+    return s or "Unknown"
+
+
 _turn, _last = threading.Lock(), [0.0]
 
 
@@ -107,7 +116,7 @@ def _rows(pages: dict) -> list[dict]:
         if i.get("mime") not in ("image/jpeg", "image/png") or not f or not _usable(i.get("width", 0), i.get("height", 0)):
             continue
         out.append({"title": _plain(p["title"].removeprefix("File:").rsplit(".", 1)[0], 90), "about": _plain(m.get("ImageDescription")),
-                    "by": _plain(m.get("Artist"), 60) or "Unknown", "license": _plain(m.get("LicenseShortName"), 30) or "see page",
+                    "by": _maker(m.get("Artist")), "license": _plain(m.get("LicenseShortName"), 30) or "see page",
                     "width": i["width"], "height": i["height"], **_sizes(f[1], f[2], i["width"]), "page": i.get("descriptionurl", "")})
     return out
 
@@ -162,7 +171,7 @@ def credit(c: dict, get=_get) -> str:
         try:
             t = html.unescape(get(c["page"]).decode("utf-8", "replace"))
             by, lic = re.search(r'id="fileinfotpl_aut".*?</td>\s*<td[^>]*>(.*?)</td>', t, re.S), re.search(r'class="licensetpl_short"[^>]*>(.*?)<', t, re.S)
-            c["by"], c["license"] = _plain(by and by[1], 60) or "see its page", _plain(lic and lic[1], 30) or "free licence"
+            c["by"], c["license"] = _maker(by and by[1]).replace("Unknown", "see its page"), _plain(lic and lic[1], 30) or "free licence"
         except ValueError:
             c["by"], c["license"] = "see its page", "free licence"
     return f"{c['by']}, {c['license']}, Wikimedia Commons"

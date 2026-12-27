@@ -39,7 +39,7 @@ EXT = {".pptx": "deck", ".docx": "doc", ".xlsx": "sheet", ".xlsm": "sheet", ".xl
 _VERB = r"make|build|creat|prepar|produc|design|updat|edit|revis|fix|chang|add|turn|convert|generat"
 MADE_TOO = {k: re.compile(rf"\b(?:{_VERB})\w*\b(?:(?!\be-?mail|\bletter|\bmessage)[^.?!\n]){{0,60}}\b(?:{v})\b", re.I) for k, v in _WORDS.items()}
 # Everyday words that name a thing to make only after a word for making it: "which app is best?" is a question.
-LOOSE = {"poster": re.compile(rf"\b(?:{_VERB})\w*\b[^.?!\n]{{0,60}}\bcertificates?\b", re.I),
+LOOSE = {"poster": re.compile(rf"\b(?:{_VERB})\w*\b[^.?!\n]{{0,60}}\b(?:certificates?|(?:one[- ]page|single[- ]page|printable|print[- ]ready|fridge|pocket|wallet|a4)\b[^.?!\n]{{0,40}}\b(?:sheet|card|guide|checklist|chart|handout|one-pager))\b", re.I),
          "webapp": re.compile(rf"\b(?:{_VERB})\w*\b[^.?!\n]{{0,60}}\b(?:apps?|calculator|planner|timer|stopwatch|counter|metronome)\b", re.I)}
 MADE_TOO["research"] = re.compile(r"\b(?:research|cite|look up|find out)\b", re.I)
 

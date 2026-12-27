@@ -155,7 +155,7 @@ def test_tavily_gets_the_key_in_a_header_and_the_filters(monkeypatch):
     seen = _tavily(monkeypatch, {"results": [{"title": "T", "url": "https://a.example", "content": "c", "published_date": "2026-12-01"}]})
     trouble = []
     assert web.search("q", 3, "week", True, trouble) == [{"title": "T", "url": "https://a.example", "snippet": "c", "date": "2026-12-01"}]
-    assert seen == [("https://api.tavily.com/search", f"Bearer {KEY}", {"query": "q", "max_results": 3, "time_range": "week", "topic": "news"})]
+    assert seen == [("https://api.tavily.com/search", f"Bearer {KEY}", {"query": "q", "max_results": 9, "time_range": "week", "topic": "news"})]
     assert not trouble
     with pytest.raises(ValueError, match="recent"):
         web.search("q", recent="fortnight")
@@ -255,3 +255,14 @@ def test_macos_checks_a_certificate_python_cant_and_never_skips_it(monkeypatch):
     assert not {"-k", "--insecure", "-L"} & set(ran[0]) and "k" not in ran[0][1]
     monkeypatch.setattr(web.subprocess, "run", lambda c, **k: subprocess.CompletedProcess(c, 60, b"", b"curl: (60) self signed\n"))
     with pytest.raises(ValueError, match="self signed"): web._open("https://a.test/")
+
+
+def test_who_is_behind_a_page_decides_its_place():
+    q = "honey vs jaggery vs sugar health"
+    rows = [{"url": u} for u in ("https://rawhoneyguide.com/blog/honey-vs-jaggery", "https://zanducare.com/blogs/exploring/sugar", "https://www.thehindu.com/food/a",
+                                 "https://example.org/b", "https://www.health.harvard.edu/c", "https://pmc.ncbi.nlm.nih.gov/articles/1")]
+    got = web.ranked(rows, q, 4)
+    assert [r.get("from") for r in got] == ["research", "official", None, None] and "thehindu" in got[2]["url"]
+    assert web.standing("https://shop.haierindia.com/blog/real-cost") == "seller"
+    assert web.standing("https://zanducare.com/blogs/exploring/sugar", "best price for honey") == ""  # a shop is the right place to ask for a price
+    assert web.standing("https://bescom.karnataka.gov.in/x.pdf", "tariff cost") == "official"

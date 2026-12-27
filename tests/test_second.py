@@ -184,3 +184,16 @@ def test_a_picture_decks_and_a_pages_own_words_are_read_and_mended(tmp_path, mon
     monkeypatch.setattr(second, "read", read)
     said = asyncio.run(second.look("a deck", [ev("mcp__luma__web_search", "293 moons", "a")], str(tmp_path), "Done.", files=[str(tmp_path / "d.pptx")], crafts=["showcase"]))[0]
     assert "274 moons" in seen["answer"] and "mend the file itself" in said and "links none" not in said
+
+
+def test_an_essay_for_an_everyday_question_goes_back():
+    ask = "Is honey better than jaggery in my evening tea?"
+    assert second.wordy(ask, "word " * 260) and not second.wordy(ask, "word " * 200)
+    assert not second.wordy("Compare honey and jaggery in detail", "word " * 900) and not second.wordy(ask + " In at most 400 words.", "word " * 380)
+
+
+def test_a_sellers_page_cant_carry_a_claim():
+    ask, ev = "Is honey better than jaggery?", [{"update": {"content": [{"text": "https://zanducare.com/blogs/a https://www.nhs.uk/b https://cowberry.com/blogs/c"}]}}]
+    two = "Honey ([a](https://zanducare.com/blogs/a)), jaggery ([c](https://cowberry.com/blogs/c))."
+    assert "sells" in second.links(ask, two, ev)[0] and second.links(ask, "Honey ([b](https://www.nhs.uk/b)).", ev) == []
+    assert second.links("Where can I buy honey cheap?", two, ev) == []

@@ -86,6 +86,40 @@ def usage(key: str | None = None) -> dict:
     return {"used": a.get("plan_usage") or k.get("usage") or 0, "limit": a.get("plan_limit")}
 
 
+# Who is behind a page. A small model takes the first result it's given, so the ones that can carry a claim come first.
+_OFFICIAL = re.compile(r"(?:^|\.)(?:gov|mil|int|gob|gouv|govt|nic)(?:\.[a-z]{2})?$|(?:^|\.)(?:europa\.eu|un\.org|unesco\.org|nhs\.uk|redcross\.org(?:\.[a-z]{2})?|"
+                       r"ifrc\.org|sja\.org\.uk|resus\.org\.uk|rbi\.org\.in|npci\.org\.in|icmr\.(?:org|res)\.in|heart\.org|iaea\.org|cern|home\.cern)$")
+_RESEARCH = re.compile(r"(?:^|\.)(?:edu|ac)(?:\.[a-z]{2})?$|(?:^|\.)(?:nature|cell|bmj|thelancet|springer|sciencedirect|wiley|jamanetwork|britannica|cochranelibrary|"
+                       r"nationalgeographic|scientificamerican|newscientist|asianart)\.com$|(?:^|\.)(?:science|nejm|plos|cochrane|doi|arxiv|jstor|pnas|acs|aps|iop|rsc|ieee|"
+                       r"frontiersin|mayoclinic|clevelandclinic|hopkinsmedicine|si|amnh|metmuseum|britishmuseum|worldhistory|physicsworld|ourworldindata)\.(?:org|edu)$")
+_SELLS = re.compile(r"/(?:blogs|products?|collections|shop|store|cart|buy)(?:/|$)", re.I)  # /blogs/ is where a Shopify shop keeps its articles
+_SHOPPING = re.compile(r"\b(?:buy|price|prices|cost|costs|cheap\w*|deal|deals|discount|shop|shops|store|stores|review|reviews|best|under|models?|specs?)\b|[₹$€£]", re.I)
+
+
+def standing(url: str, query: str = "") -> str:
+    """"official", "research", "seller" (a shop's own page, or a blog named after the thing asked about), or ""."""
+    u = urlparse(url)
+    host = (u.hostname or "").removeprefix("www.")
+    if _OFFICIAL.search(host):
+        return "official"
+    if _RESEARCH.search(host):
+        return "research"
+    if _SHOPPING.search(query):
+        return ""
+    name = host.rsplit(".", 1)[0].replace("-", "")
+    named = any(w[:-1] in name if w.endswith("s") else w in name for w in re.findall(r"[a-z]{5,}", query.lower()))
+    return "seller" if _SELLS.search(u.path) or host.startswith(("shop.", "store.")) or named and "blog" in u.path.lower() else ""
+
+
+def ranked(rows: list[dict], query: str, n: int) -> list[dict]:
+    """The n best rows, each marked with who is behind it. Official pages and research move up a few places, sellers down."""
+    for r in rows:
+        if s := standing(r["url"], query):
+            r["from"] = s
+    lift = {"official": -4, "research": -3, "seller": 8}
+    return [r for _, r in sorted(enumerate(rows), key=lambda x: x[0] + lift.get(x[1].get("from"), 0))][:n]
+
+
 def search(query: str, max_results: int = 6, recent: str | None = None, news: bool = False, trouble: list | None = None) -> list[dict]:
     """Tavily when there's a key, else (or when it fails) the free engines. trouble collects why Tavily didn't answer."""
     if not isinstance(query, str) or not query.strip():
@@ -93,9 +127,10 @@ def search(query: str, max_results: int = 6, recent: str | None = None, news: bo
     if recent and recent not in RECENT:
         raise ValueError(f"recent must be one of {', '.join(RECENT)}")
     n = max(1, min(int(max_results or 6), 20))
+    wide = min(20, n + 6)  # the same price, and more to choose from
     key, rows = tavily_key(), None
     if key:
-        body = {"query": query, "max_results": n, **({"time_range": recent} if recent else {}), **({"topic": "news"} if news else {})}
+        body = {"query": query, "max_results": wide, **({"time_range": recent} if recent else {}), **({"topic": "news"} if news else {})}
         try:
             rows = [{"title": x.get("title", ""), "url": x.get("url", ""), "snippet": x.get("content", ""),
                      "date": x.get("published_date")} for x in _tavily("/search", key, body).get("results", [])]
@@ -108,7 +143,7 @@ def search(query: str, max_results: int = 6, recent: str | None = None, news: bo
     if rows is None:
         rows = _ddgs_rows(query, n, 16.0 if not key else 10.0, recent)
     out = []
-    for r in [r for r in rows if str(r.get("url")).startswith(("http://", "https://"))][:n]:  # drop relative /go/ links
+    for r in ranked([r for r in rows if str(r.get("url")).startswith(("http://", "https://"))], query, n):  # drop relative /go/ links
         r["snippet"] = (r["snippet"] or "")[:400]
         if not r.get("date"):
             r.pop("date", None)

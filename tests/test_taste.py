@@ -51,7 +51,7 @@ def test_a_printed_sheet_needs_a_loud_title_and_may_be_centred(tmp_path):
 
 
 @pytest.mark.parametrize("ask,with_design", [
-    ("Make a web page with a recipe for dal", True), ("Make a poster for the school fair", True), ("Build a habit tracker web app", True),
+    ("Make a web page with a recipe for dal", True), ("Make a poster for the school fair", True), ("Make a one-page printable first-aid sheet for burns at home", True), ("Build a habit tracker web app", True),
     ("Make a deck on our hiring plan", False), ("Reply to this email", False)])
 def test_things_people_look_at_come_with_the_design_guide(ask, with_design, tmp_path):
     skills.ensure_builtins(tmp_path)
