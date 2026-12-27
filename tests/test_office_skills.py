@@ -43,7 +43,7 @@ def test_doc_guide_examples_build_clean(tmp_path):
 
 @needs_office
 def test_sheet_guide_examples_build_clean_and_the_edits_apply(tmp_path):
-    dash, plan, ops = examples("sheet")
+    dash, calc, plan, ops = examples("sheet")
     made(sheet, dash, "d.xlsx", tmp_path)
     made(sheet, plan, "p.xlsx", tmp_path)
     assert {op["op"] for op in ops} == set(sheet_edit.OPS)
@@ -79,7 +79,7 @@ def test_sheet_tools_over_mcp(tmp_path):
     assert tool("sheet_build", spec_path="s.json", out_path="o.xlsx")[0]["sheets"] == ["Overview", "Orders", "Notes"]
     assert tool("sheet_check", path="o.xlsx")[0]["ok"] is True
     got = tool("sheet_read", path="o.xlsx", sheet="Orders", max_rows=5, csv=True)[0]
-    assert "o.Orders.csv" in got["csv"] and len(got["sheets"][0]["rows"]) == 5
+    assert ".luma/sheets/o.Orders.csv" in got["csv"] and len(got["sheets"][0]["rows"]) == 5
     assert tool("sheet_edit", path="o.xlsx", ops=[{"op": "update_rows", "sheet": "Orders", "where": {"Order": "A-102"},
                                                    "values": {"Status": "Delivered"}}])[0]["changed"]
     assert len(tool("sheet_render", path="o.xlsx")[0]["pngs"]) >= 2

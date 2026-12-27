@@ -248,3 +248,22 @@ def test_bare_numbers_in_key_figures_read_well(tmp_path):
            for a1 in ("B6",)]
     code = re.search(rf'numFmtId="{ids[0]}" formatCode="([^"]+)"', styles)
     assert "%" in (code[1] if code else "%" if ids[0] in (9, 10) else "")
+
+
+def test_a_calculators_inputs_sit_on_the_first_sheet_and_drive_it(tmp_path):
+    import json, re, zipfile
+    from pathlib import Path
+    guide = (Path(sheet.__file__).parent.parent / "builtin_skills/sheet/SKILL.md").read_text()
+    spec = json.loads(next(b for b in re.findall(r"```json\n(.*?)```", guide, re.S) if '"inputs"' in b))
+    (tmp_path / "s.json").write_text(json.dumps(spec))
+    got = sheet.build("s.json", "s.xlsx", tmp_path)
+    names = re.findall(r'<definedName name="(\w+)"[^>]*>([^<]*)', zipfile.ZipFile(tmp_path / "s.xlsx").read("xl/workbook.xml").decode())
+    assert ("Price_of_the_panels", "'Answer'!$F$9") in names and "Years_to_compare" in dict(names)
+    if "figures" in got:   # LibreOffice is here
+        ahead = sum(85 * 12 * 1.03 ** k for k in range(15)) - 9000
+        assert got["figures"]["The verdict"] == "Buy them" and got["figures"]["Paid back in year"] == "8" and got["figures"]["Ahead by then"] == f"${ahead:,.0f}"
+        assert sheet.check("s.xlsx", tmp_path)["ok"]
+    for change, said in ((lambda d: d["inputs"].append({"label": "price of the panels", "value": 1}), "used twice"), (lambda d: d["inputs"][0].update(value="9000"), "starting figure"),
+                         (lambda d: d["kpis"][0].update(formula="=Inputs[Prize]"), "no input 'Prize'")):
+        bad = json.loads(json.dumps(spec)); change(bad["sheets"][0])
+        with pytest.raises(ValueError, match=said): sheet.validate(bad, tmp_path)

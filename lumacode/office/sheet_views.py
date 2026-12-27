@@ -1,6 +1,6 @@
 """Workbook sheets made to be read at a glance: dashboard and tracker. sheet.py writes the workbook around them.
 
-  dashboard: {"title", "subtitle"?, "kpis": [{"label", "formula": "=SUM(Sales[Revenue])", "format"?, "note"?, "good"?}],
+  dashboard: {"title", "subtitle"?, "inputs"?: [{"label", "value", "format"?, "min"?, "max"?, "options"?, "note"?}], "kpis": [{"label", "formula": "=SUM(Sales[Revenue])", "format"?, "note"?, "good"?}],
               "charts"?: [{"title", "type", "from": sheet, "by": column, "values": [columns] or "count", "agg"?,
                            "sort"?, "top"?, "highlight"?}],
               "tables"?: [{"title"?, "from", "columns", "sort"?, "top"?}], "notes"?: [str]}
@@ -30,6 +30,8 @@ LAST = 23  # columns A to X; content runs from B to X
 COL_W, COL_PX, CHART_ROWS, ROW_PT = 5.0, 40, 15, 18
 STATUSES = ["Not started", "In progress", "At risk", "Blocked", "Done"]
 DONE_WORDS = ("done", "complete", "completed", "closed")
+ASKED = "Inputs"  # how a formula names a dashboard's own inputs: Inputs[Loan rate]
+INPUT_FORMATS = ("int", "number", "money", "percent", "date", "text")
 TONES = {"in progress": "info", "at risk": "gold", "blocked": "negative", "late": "negative", "overdue": "negative"}
 SPARE = 200  # rows under a tracker that already behave like it
 MAX_PERIODS = 60
@@ -64,10 +66,20 @@ def _sources(spec: dict) -> dict[str, tuple[str, list[str]]]:
     return out
 
 
+def _asked(spec: dict) -> dict[str, str]:
+    """An input's label -> the name its cell carries in Excel, such as Loan_rate."""
+    used = {t.lower() for t, _ in _sources(spec).values()} | {"r", "c"}
+    return {k["label"]: _table_name(k["label"], used) for s in spec["sheets"] if isinstance(s, dict) and s.get("type") == "dashboard" and isinstance(s.get("inputs"), list)
+            for k in s["inputs"] if isinstance(k, dict) and isinstance(k.get("label"), str)}
+
+
 def _formula(f: str, spec: dict, where: str, own: str | None = None) -> str:
     """The formula with Sheet[Column] turned into the real table name; text in quotes is left alone.
     own is the sheet whose table the formula sits in: there [@Column] is this row and [Column] the whole column."""
     known = {k: v for sheet, v in _sources(spec).items() for k in (v[0], sheet)}
+    asked = {} if ASKED in known else _asked(spec)
+    if asked:
+        known[ASKED] = ASKED, list(asked)
     names = "|".join(re.escape(n) for n in sorted(known, key=len, reverse=True))
     pattern = re.compile(rf"(?:(?<![\w.])({names or '(?!)'})|([\w.]*))\[(?:@\[?([^\[\]]+)\]\]?|([^\[\]]*)(\]?))")
 
@@ -76,6 +88,9 @@ def _formula(f: str, spec: dict, where: str, own: str | None = None) -> str:
         _need(not m[3] or sheet and sheet == own, where, "[@Column] is for a table's own rows; use Sheet[Column] here")
         _need(sheet, where, f"no table sheet '{m[2]}'; there is {', '.join(_sources(spec)) or 'none'}")
         table, cols = known[sheet]
+        if sheet == ASKED and asked and not m[3]:
+            _need(m[5] and m[4] in asked, where, f"no input '{m[4]}'; there is {', '.join(asked)}")
+            return asked[m[4]]
         if m[3]:
             _need(m[3] in cols, where, f"no column '{m[3]}'; there is {', '.join(map(str, cols))}")
             return f"{table}[[#This Row],[{m[3]}]]"
@@ -101,6 +116,25 @@ def _pick(name, cols: dict, where: str) -> dict:
 def _check_dashboard(spec: dict, s: dict, where: str, root) -> None:
     _text(s.get("title"), f"{where}, title")
     _text(s.get("subtitle"), f"{where}, subtitle", False)
+    labels = []
+    for i, k in enumerate(_items(s, "inputs", 0, 15, where)):
+        at = f"{where}, inputs[{i}]"
+        _text(k.get("label"), f"{at}.label")
+        _need(len(k["label"]) <= 40 and not re.search(r"[\[\]#'@\n]", k["label"]), f"{at}.label", "must be 40 characters or fewer, without [ ] # ' @")
+        _need(k["label"].lower() not in labels, f"{at}.label", f"'{k['label']}' is used twice")
+        labels.append(k["label"].lower())
+        kind, v = k.get("format", "number"), k.get("value")
+        _need(kind in INPUT_FORMATS, f"{at}.format", f"must be one of {', '.join(INPUT_FORMATS)}")
+        _need(isinstance(v, str) and v.strip() if kind in ("text", "date") else type(v) in (int, float), f"{at}.value", "must be the starting figure (a percentage as 0.085), or text for text and date")
+        if kind == "date":
+            _need(re.fullmatch(r"\d{4}-\d\d-\d\d", v), f"{at}.value", "must look like 2026-12-31")
+        for key in ("min", "max"):
+            _need(k.get(key) is None or type(k[key]) in (int, float) and kind not in ("text", "date"), f"{at}.{key}", "must be a number")
+        _need(k.get("options") is None or isinstance(k["options"], list) and 2 <= len(k["options"]) <= 20 and v in k["options"], f"{at}.options", "must be a list of 2 to 20 that holds the value")
+        _text(k.get("note"), f"{at}.note", False)
+    if labels:
+        _need(ASKED not in _sources(spec), f"{where}, inputs", f"the sheet name '{ASKED}' is kept for these; leave that sheet out, or rename it")
+        _need(sum(bool(x.get("inputs")) for x in spec["sheets"] if isinstance(x, dict) and x.get("type") == "dashboard") == 1, f"{where}, inputs", "only one dashboard can hold them")
     for i, k in enumerate(_items(s, "kpis", 1, 6, where)):
         at = f"{where}, kpis[{i}]"
         _text(k.get("label"), f"{at}.label")
@@ -394,7 +428,7 @@ def _dashboard(book, ws, s: dict) -> None:
     ws.set_row(2, 8)
     _kpis(book, ws, s["kpis"], 3)
     ws.set_row(6, 12)
-    row = _charts(book, ws, s.get("charts", []), 7)
+    row = _charts(book, ws, s.get("charts", []), _inputs(book, ws, s["inputs"], 7) if s.get("inputs") else 7)
     row = _tables(book, ws, s.get("tables", []), row)
     for text in s.get("notes", []):
         ws.set_row(row, _height(_lines(text, LAST * COL_W)))
@@ -449,6 +483,31 @@ def _kpis(book, ws, kpis: list, row: int) -> None:
     ws.set_row(row + 2, 8 + 14 * lines)
 
 
+def _inputs(book, ws, items: list, row: int) -> int:
+    """The figures the owner changes, three to a line beside their labels, each a named cell so that formulas read well."""
+    _put(ws, row, 1, LAST, "Change the yellow cells. Everything else follows.", book.fmt(bold=True, font_color="accent", bottom=1, bottom_color="line"))
+    ws.set_row(row, 24)
+    names = _asked(book.spec)
+    for i, k in enumerate(items):
+        r, a, kind = row + 1 + i // 3, 1 + 8 * (i % 3), k.get("format", "number")
+        ws.set_row(r, 32 if any(len(x["label"]) > 24 for x in items[i // 3 * 3:i // 3 * 3 + 3]) else 24)
+        _put(ws, r, a, a + 3, k["label"], book.fmt(font_size=10.5, font_color="soft", text_wrap=True))
+        fmt = book.fmt(bold=True, bg_color="#FFF3C4", border=1, border_color="#E3C766", align="right", num_format=book.num(kind))
+        _put(ws, r, a + 4, a + 6, date.fromisoformat(k["value"]) if kind == "date" else k["value"], fmt)
+        book.wb.define_name(names[k["label"]], f"='{ws.get_name().replace(chr(39), chr(39) * 2)}'!{xl_rowcol_to_cell(r, a + 4, True, True)}")
+        lo, hi = k.get("min"), k.get("max")
+        rule = {"validate": "list", "source": k["options"]} if k.get("options") else {"validate": "any"} if kind in ("text", "date") or lo is None and hi is None else \
+            {"validate": "decimal", **({"criteria": "between", "minimum": lo, "maximum": hi} if None not in (lo, hi) else {"criteria": ">=", "value": lo} if hi is None else {"criteria": "<=", "value": hi}),
+             "error_title": "Check this figure", "error_message": f"It should be {f'from {lo} to {hi}' if None not in (lo, hi) else f'{lo} or more' if hi is None else f'{hi} or less'}."}
+        if k.get("note"):
+            rule.update(input_title=k["label"][:32], input_message=k["note"][:255])
+        if len(rule) > 1:
+            ws.data_validation(r, a + 4, r, a + 4, rule)
+    end = row + 1 + -(-len(items) // 3)
+    ws.set_row(end, 12)
+    return end + 1
+
+
 def _charts(book, ws, charts: list, row: int) -> int:
     """Two to a row; the last of an odd count takes the full width. Returns the next free row."""
     for i, c in enumerate(charts):
@@ -501,7 +560,7 @@ def _chart(book, c: dict, width: int):
     if kind == "donut":
         chart.set_hole_size(60)
         return chart
-    cats = {"num_font": font("soft"), "line": {"color": t["line"]}, "major_tick_mark": "none",
+    cats = {"label_position": "low", "num_font": font("soft"), "line": {"color": t["line"]}, "major_tick_mark": "none",
             "major_gridlines": {"visible": False}, **({"reverse": True, "crossing": "max"} if kind == "bar" else {})}
     vals = {"num_font": font("muted"), "num_format": num, "line": {"none": True}, "major_tick_mark": "none",
             "visible": not labels,

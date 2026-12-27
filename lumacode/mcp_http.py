@@ -198,7 +198,7 @@ TOOL_DEFS = [
      "inputSchema": {"type": "object", "required": ["path"], "properties": {
          "path": {"type": "string"}, "sheet": {"type": "string", "description": "one sheet; default all"},
          "max_rows": {"type": "integer", "description": "rows per sheet, default 20, at most 200"},
-         "csv": {"type": "boolean", "description": "also write each sheet as <name>.<sheet>.csv"}}}},
+         "csv": {"type": "boolean", "description": "also write each sheet as .luma/sheets/<name>.<sheet>.csv, for your scripts"}}}},
     {"name": "sheet_edit", "description": HINTS["sheet_edit"],
      "inputSchema": {"type": "object", "required": ["path", "ops"], "properties": {
          "path": {"type": "string", "description": "existing .xlsx or .xlsm inside the project"},
@@ -483,7 +483,7 @@ async def _sheet(sess, name: str, args: dict) -> str | list[dict]:
         rows = args.get("max_rows") if type(args.get("max_rows")) is int else 20
         r = await asyncio.to_thread(sheet_edit.read, s("path"), root, args.get("sheet") or None, max(1, min(rows, 200)))
         if args.get("csv") is True:
-            r["csv"] = await asyncio.to_thread(sheet_edit.to_csv, s("path"), root)
+            r["csv"] = await asyncio.to_thread(sheet_edit.to_csv, s("path"), root, ".luma/sheets")  # out of the way: the user didn't ask for these
     elif name == "sheet_edit":
         out = args.get("out_path") if isinstance(args.get("out_path"), str) and args["out_path"].strip() else None
         r = await asyncio.to_thread(sheet_edit.edit, s("path"), args.get("ops"), out, root)

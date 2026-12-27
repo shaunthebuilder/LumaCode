@@ -13,7 +13,8 @@ For a new workbook you write a JSON spec and `sheet_build` turns it into an Exce
 |---|---|
 | A dashboard or analysis from data (CSV, pasted rows, an existing workbook) | Build: the data on `table` sheets, then a `dashboard` in front |
 | A tracker, task list, plan, log or Gantt | Build: one `tracker` sheet, plus a `dashboard` only if they ask |
-| A calculation, budget or list with totals | Build: `table` sheets with formulas, `notes` for assumptions |
+| A calculator or decision they can play with (rent or buy, a loan, a price, a payback) | Build: a `dashboard` with `inputs` on it, then one `table` sheet with a row per year or option, then `notes`. See "Spec: a calculator" |
+| A budget or list with totals | Build: `table` sheets with formulas, `notes` for assumptions |
 | A change to a workbook you built | Edit its `.sheet.json` and rebuild, so the charts follow. If the build is refused, the file has been changed since: use `sheet_edit` on it |
 | A change to their own workbook | `sheet_read`, then `sheet_edit`. Never rebuild their file |
 | A new look or a dashboard for their workbook | `sheet_read` with `"csv": true`, then build a **new** file from the CSVs. Leave the original alone |
@@ -82,6 +83,43 @@ More than about 30 rows: don't type them. Give `"csv": "orders.csv"` instead of 
 - **Formulas**: in a table, `[@Column]` is this row (`[@[Two words]]` also works). On a dashboard, `Sheet[Column]` is a whole column, using the sheet's name: `=SUMIFS(Order list[Revenue],Order list[Region],"North")`. Use functions every Excel has: SUM, SUMIFS, COUNTIFS, AVERAGEIFS, IF, IFERROR, ROUND, INDEX, MATCH, TEXT, TODAY.
 - **Dashboard**: 1 to 6 `kpis` (3 to 5 is best), up to 6 charts (2 to 4 is best), up to 2 ranked tables, up to 4 notes. `good` colors a figure's note green or red.
 - **Charts**: type column, bar, line, area, stacked, donut. `by` is a typed column, not a formula; a date column groups by month by itself. `values` is 1 to 4 number columns or `"count"`. `agg` sum, avg or count; `sort` desc or asc; `top` 3 to 12 keeps the largest and gathers the rest.
+
+## Spec: a calculator they can play with
+
+The figures to change sit on the first sheet, in yellow, beside the answer. Give them as `inputs` on the dashboard, never as a sheet of their own, and use them in any formula as `Inputs[Label]`.
+
+```json
+{
+  "title": "Solar panels on the roof", "author": "", "theme": "blue", "currency": "$",
+  "sheets": [
+    {"name": "Answer", "type": "dashboard", "title": "Solar panels on the roof", "subtitle": "Do they pay for themselves, and when?",
+     "kpis": [
+       {"label": "The verdict", "formula": "=IF(INDEX(Years[Ahead by],MATCH(Inputs[Years to compare],Years[Year],0))>0,\"Buy them\",\"Don't buy\")", "format": "text", "note": "=\"After \"&Inputs[Years to compare]&\" years\""},
+       {"label": "Paid back in year", "formula": "=IFERROR(INDEX(Years[Year],MATCH(TRUE,INDEX(Years[Ahead by]>0,0),0)),\"Not in 30 years\")", "format": "text"},
+       {"label": "Ahead by then", "formula": "=INDEX(Years[Ahead by],MATCH(Inputs[Years to compare],Years[Year],0))", "format": "money"}],
+     "inputs": [
+       {"label": "Price of the panels", "value": 9000, "format": "money", "min": 0},
+       {"label": "Power bill saved a month", "value": 85, "format": "money", "note": "Look at last year's bills"},
+       {"label": "Bills rise each year", "value": 0.03, "format": "percent", "min": -0.1, "max": 0.3},
+       {"label": "Years to compare", "value": 15, "format": "int", "min": 1, "max": 30}],
+     "charts": [{"title": "Money ahead or behind, year by year", "type": "line", "from": "Years", "by": "Year", "values": ["Ahead by"]}],
+     "notes": ["Ahead by is all the bills saved so far, less the price."]},
+    {"name": "Years", "type": "table", "title": "Year by year", "source": "Worked out from the yellow cells on the first sheet",
+     "columns": [
+       {"name": "Year", "format": "int"},
+       {"name": "Saved this year", "format": "money", "formula": "=Inputs[Power bill saved a month]*12*(1+Inputs[Bills rise each year])^([@Year]-1)"},
+       {"name": "Ahead by", "format": "money", "formula": "=SUMIFS([Saved this year],[Year],\"<=\"&[@Year])-Inputs[Price of the panels]"}],
+     "rows": [[1], [2], [3], [4], [5], [6], [7], [8], [9], [10], [11], [12], [13], [14], [15], [16], [17], [18], [19], [20], [21], [22], [23], [24], [25], [26], [27], [28], [29], [30]]}
+  ]
+}
+```
+
+- **The first figure is the answer in words** ("Buy them"), the second is when, the third is by how much. All of them follow the yellow cells.
+- **Every figure they said they want to change is an input**, plus each assumption that could flip the answer, with starting figures that are true for their place and time (look them up; say in the reply which are your guesses). Six to twelve is plenty. `format`: money, percent, int, number, date, text; `options` makes a list to pick from.
+- **Name inputs and columns in plain words** ("Loan rate", "Still owed"), never LoanRate or CumOut.
+- Count what people forget: one-off costs at the start and the end, tax, upkeep, what the money would have earned elsewhere.
+- One main chart: the two sides as two lines, or the gap as one, so the crossing point is plain. Rows go one past the largest `max` anyone can type (30 years: 30 rows).
+- **Test it before you hand it over**: work the answer out separately with a short script for the starting figures and for two very different sets. Then say in the reply what flips the answer.
 
 ## Spec: a tracker or plan
 

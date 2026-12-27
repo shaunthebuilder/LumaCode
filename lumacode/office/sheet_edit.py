@@ -803,17 +803,20 @@ def read(path, root=None, sheet=None, max_rows=50) -> dict:
     return {"sheets": out, "has": [k for k, pat in HOLDS.items() if any(re.match(pat, p) for p in book.parts)]}
 
 
-def to_csv(path, root=None) -> list[str]:
-    """Write every sheet's values (formula results, dates as YYYY-MM-DD) to <stem>.<sheet>.csv beside the workbook."""
+def to_csv(path, root=None, folder: str | None = None) -> list[str]:
+    """Write every sheet's values (formula results, dates as YYYY-MM-DD) to <stem>.<sheet>.csv, beside the workbook or in
+    a folder of the project."""
     src = safe(path, root)
     book, out = _Book(src), []
     base = Path(root).resolve() if root is not None else src.parent
+    if folder:
+        (safe(folder, root)).mkdir(parents=True, exist_ok=True)
     for name, part in book.sheets.items():
         sh = book.sheet(name) if part.startswith("xl/worksheets/") else None
         box = sh.extent() if sh else None
         if not box:
             continue
-        p = src.with_name(f"{src.stem}.{re.sub(r'[^\w -]', '_', name)}.csv")
+        p = (safe(folder, root) if folder else src.parent) / f"{src.stem}.{re.sub(r'[^\w -]', '_', name)}.csv"
         with p.open("w", newline="", encoding="utf-8") as fh:
             csv.writer(fh).writerows([sh.value(r, c) for c in range(box[1], box[3] + 1)] for r in range(box[0], box[2] + 1))
         out.append(str(p.relative_to(base)))

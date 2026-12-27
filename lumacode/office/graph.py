@@ -360,6 +360,9 @@ def _ticks(lo: float, hi: float) -> list:
 
 def chart(cv, spec, x, y, w, h):
     kind, cats, series, unit = spec["type"], [str(c) for c in spec["categories"]], spec["series"], spec.get("unit")
+    if unit and len(unit) > 8:   # a phrase is said once, above the chart, not beside every number
+        cv.text(x, y, w, 0.32, unit[:1].upper() + unit[1:], lo=13, hi=13, color="soft", anchor="m")
+        y, h, unit = y + 0.4, h - 0.4, None
     s, n, m = scale(w, h), len(cats), len(series)
     hi_pt, flat = round(12 + 3 * s), kind == "bar"
     vals = [v for r in series for v in r["values"]]
