@@ -236,3 +236,14 @@ def test_an_email_gets_the_voice_and_its_examples_at_once(home):
 ])
 def test_small_everyday_things_get_the_right_guide(ask, want):
     assert crafts.detect(ask) == want
+
+
+def test_every_built_in_guide_is_switched_on():
+    assert {p.parent.name for p in sk.BUILTIN.glob("*/SKILL.md")} == set(sk.BUILTIN_KINDS) and all(sk.BUILTIN_KINDS.values())
+    assert set(crafts.ORDER) == set(sk.BUILTIN_KINDS)
+
+
+@pytest.mark.parametrize("ask, close", [("Write a WhatsApp message to an old friend who moved away", True), ("Write an email to my wife's client about the budget", True),
+                                        ("Reply to the supplier", False)])
+def test_who_counts_as_close(ask, close):
+    assert bool(crafts._CLOSE.search(ask)) == close

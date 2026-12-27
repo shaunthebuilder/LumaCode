@@ -137,7 +137,8 @@ def _rendered(s, path: str) -> dict | None:
 
 # ---- the note ----------------------------------------------------------------------------------------------------------
 END = ("Go through each thing the user asked for, one at a time, and look at every row, card or part it applies to. Fix what's missing or wrong. "
-       "If it's all right, say so in one line; don't repeat your report.")
+       "If you changed anything, write your closing message to the user again, whole and short, as if for the first time: what it is, and only what they must decide. "
+       "Nothing about what was fixed or checked. If it was all right, say so in one line; don't repeat your report.")
 
 
 def note(found: list[tuple[str, dict, list[str], bool]], shown: list[str], blind: dict[str, str], unserved: list[str]) -> str:

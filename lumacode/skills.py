@@ -272,7 +272,7 @@ def discover(claude_home: Path | None = None, project: Path | None = None,
 # ---------- registry and install ----------
 
 BUILTIN = Path(__file__).parent / "builtin_skills"
-BUILTIN_KINDS = {"deck": ["write"], "showcase": ["write"], "page": ["build"], "explorable": ["build"], "doc": ["write"], "sheet": ["write"], "email": ["write"], "study": ["build"],
+BUILTIN_KINDS = {"deck": ["write"], "showcase": ["write"], "page": ["build"], "poster": ["build"], "explorable": ["build"], "doc": ["write"], "sheet": ["write"], "email": ["write"], "study": ["build"],
                  "webapp": ["build"], "game": ["build"], "macapp": ["build"], "research": ["research"], "CleanUp": ["build"]}
 
 

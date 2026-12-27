@@ -178,6 +178,9 @@ def voice_skill(home: Path | None = None) -> str:
     return v if isinstance(v, str) and v and skills.enabled(v, home) else ""
 
 
+_CLOSE = re.compile(r"\b(?:(?:close|old|best|dear|childhood|school|college) friends?|a friend|my (?:friend|wife|husband|partner|mum|mom|mother|dad|father|sister|brother|cousin|aunt|uncle|kids?|child|neighbou?r|in-laws|family|parents))\b", re.I)
+
+
 def preamble(text: str, done: list[str], home: Path | None = None, attachments=(),
              project: str | None = None, again=(), chat: bool = False) -> tuple[str, list[str]]:
     """Return (prefix, newly injected crafts). done is the session's already-injected list; again names guides it
@@ -193,6 +196,8 @@ def preamble(text: str, done: list[str], home: Path | None = None, attachments=(
     picked = (picked + [c for c in auto if c not in picked])[:max(MAX_PER_PROMPT, len(picked))]
     if not picked:
         return "", []
+    if voice and voice not in named and _CLOSE.search(asking(text)) and not _WORK.search(asking(text)):
+        voice = ""   # it says how the owner writes at work
     out = "".join((f"[Harness] The user picked the {c} skill. Its full instructions are below, so don't load it or any "
                    f"other skill with the skill tool unless these instructions say to. Follow them.\n"
                    if c in named else f"[Harness] Craft guide for this task, from the {c} skill. Follow it.\n")
