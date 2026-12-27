@@ -20,6 +20,8 @@ Big real pictures, few words, one surprise a slide. You write a JSON spec. `find
 
 - **The hook is the slide.** One sentence that makes someone say "wait, what?". Concrete, true, and short: "A day on Venus is longer than its year." Not "Venus is a fascinating planet."
 - **Compare with things people know.** A bus, a house, a flight to London, a human life. A bare number means little.
+- **Two sources, two figures?** Use the one from whoever measured it, or the newer one, and make every comparison on the slide fit that figure. Colours and shapes too: a famous picture can be an old, exaggerated one, so prefer true colour.
+- **The last slide has a picture as well**: a `photo` with one question or thought to take home, never a bare line of text.
 - **Text is two short sentences** that explain the hook. Don't repeat the facts row.
 - **Facts are three numbers** with plain labels, each worth telling a friend. Keep the value short ("465 °C", "88 days"). The same three facts on every slide is a table, not a story, so vary them.
 - **The wonder line is a question or an unsolved thing** that pulls them to the next slide or to look it up. Not on every slide; about two in three.

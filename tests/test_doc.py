@@ -466,3 +466,13 @@ def test_to_confirm_is_listed_not_flagged(tmp_path):
     r = doc.check("c.docx", tmp_path)
     assert any("TODO" in i for i in r["issues"]) and not any("to confirm" in i for i in r["issues"])
     assert r["to_confirm"] == ["[to confirm: finance owner]"]
+
+
+def test_a_chart_that_hardly_moves_and_a_half_empty_page_are_pointed_out(tmp_path):
+    from PIL import Image, ImageDraw
+    from lumacode.office import doc
+    fig = lambda *v: {"kind": "chart", "series": [{"name": "a", "values": list(v)}]}  # noqa: E731
+    assert "hardly moves" in doc._flat(fig(23.2, 22.7, 23.7, 24.5), 3)[0]
+    assert not doc._flat(fig(10.8, 8.2, 5.1, 3.0), 3) and not doc._flat(fig(1, 1), 3)
+    im = Image.new("RGB", (100, 1000), "white"); ImageDraw.Draw(im).rectangle((10, 100, 90, 499), fill="black"); im.save(tmp_path / "p.png")
+    assert 0.49 < doc._full(tmp_path / "p.png") < 0.51

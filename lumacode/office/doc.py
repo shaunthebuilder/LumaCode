@@ -687,6 +687,14 @@ def _picture(doc, c, src, width, alt, caption):
         _caption(doc, c, "Figure", caption)
 
 
+def _flat(b, i) -> list[str]:
+    """A chart whose bars are all about as tall shows the reader nothing."""
+    v = [x for s in b.get("series") or [] for x in s.get("values") or []] if b.get("kind") == "chart" and len(b.get("series") or []) == 1 else []
+    if len(v) < 4 or not all(isinstance(x, (int, float)) and x > 0 for x in v) or (max(v) - min(v)) / max(v) >= 0.15:
+        return []
+    return [f"block {i} (figure): this chart hardly moves ({min(v):g} to {max(v):g}). Chart something that changed, such as the same thing over years, or say it in a sentence"]
+
+
 def _figure(doc, c, b, i):
     spec = _fig_spec(b)
     w = min(Inches(b["width_in"]) if b.get("width_in") else c.usable, c.usable)
@@ -695,6 +703,7 @@ def _figure(doc, c, b, i):
             f = Path(d) / "figure.png"
             c.warnings += [f"block {i} ({b['type']}): {x}" for x in figures.png(spec, c.t["name"], f, FIGURE_SCALE * w / 914400)]
             c.pngs[i] = f.read_bytes()
+        c.warnings += _flat(b, i)
     _picture(doc, c, io.BytesIO(c.pngs[i]), w, f"{spec['kind']} figure: {', '.join(_labels(spec))}", b.get("caption"))
 
 
@@ -922,7 +931,21 @@ def check(path, root=None) -> dict:
 
 
 def render(path, root=None, timeout=120) -> dict:
-    return _render(path, root, timeout=timeout, prefix="page")
+    r = _render(path, root, timeout=timeout, prefix="page")
+    if len(r.get("pngs") or []) > 1:
+        full = _full(r["pngs"][-1])
+        r["last_page"] = f"{full:.0%} full" + (". If they asked for a number of pages, fill it to at least three quarters: add what was left out, or a bigger chart" if full < 0.7 else "")
+    return r
+
+
+def _full(png) -> float:
+    """How far down the page its content goes, without the header and footer."""
+    from PIL import Image, ImageOps
+    with Image.open(png) as im:
+        g = im.convert("L"); w, h = g.size
+        top, end = round(h * 0.08), round(h * 0.92)
+        box = ImageOps.invert(g.crop((0, top, w, end))).point(lambda v: 255 if v > 24 else 0).getbbox()
+    return box[3] / (end - top) if box else 0.0
 
 
 # ---------- import ----------

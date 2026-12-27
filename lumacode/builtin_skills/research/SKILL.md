@@ -16,12 +16,12 @@ Someone reads it once, on a phone, and then does something. Write for them, not 
 1. **The verdict in the first line, in bold:** what to do, with the brand-free name, the amount or the pick. One pick. It must fit how they'll really use it (their kitchen, their budget, their age).
 2. **Why, in two or three plain sentences.**
 3. **Every option they named, side by side**, when they asked you to choose: a table with one row each, its good side, its catch, and what to use it for. At most four short columns.
-4. **What the evidence says:** three to five bullets, each one finding in everyday words with its link. Say how sure it is ("a small trial of 30 people", "a review of 22 trials"). A percentage only when it means something to them; no hazard ratios, p-values or study codes. If sources pull in opposite directions, say why: that's often what confused them.
-5. **How to do it:** amounts, when, how often, what to look for on the label.
-6. **Who shouldn't, or when to ask a doctor**, when health is involved.
+4. **What the evidence says:** three to five bullets, each one finding in everyday words with its link. Say how sure it is ("a small trial of 30 people", "a review of 22 trials"). A percentage only when it means something to them; no hazard ratios, confidence intervals, p-values or study codes. **A study counts only for what it tested**: if it was another product, a younger or older group, or a few people, say so in the same line, or leave it out. Give the finding that goes against your pick too. If sources pull in opposite directions, say why: that's often what confused them.
+5. **How to do it:** amounts, when, how often, what to look for on the label, and roughly what it costs where they live next to what they use now.
+6. **Who shouldn't, or when to ask a doctor**, when health is involved: pregnancy and breastfeeding, children, an illness that matters here, and the kinds of medicine it clashes with, by name.
 7. **What nobody knows yet**, in one line.
 
-Leave out a part that has nothing to say. Cut anything they wouldn't miss.
+Leave out a part that has nothing to say. Cut anything they wouldn't miss: under 450 words, and never more than one figure in a sentence. Open every link you give, and check that its title is the study you say it is.
 
 ## Research to write up
 
