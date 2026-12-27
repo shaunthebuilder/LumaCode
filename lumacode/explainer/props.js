@@ -65,7 +65,7 @@ Object.assign(S, {
     g.set = (p) => { g.geometry.dispose(); g.geometry = sweep(p.map(V), r); g.userData.ends = [V(p[0]), V(p[p.length - 1])]; return g; }; g.set(o.path || (o.from && o.to ? [o.from, o.to] : [[0, 0, 0], [0, 1, 0]])); return this.add(g, { in: o.in });
   },
   sign(text, o = {}) { // words on a small board in the scene
-    const w = o.w ?? 1.2, h = o.h ?? 0.5, tex = write(text, w, h, col(o.color, "#2a2118"), col(o.back, "#fff6e6")), m = this.mat("#fff", { rough: 0.8, map: tex }); return this.add(bunch(mesh(softBox(w, h, 0.06, 0.03), [m][0])), o);
+    const long = String(text).length, h = o.h ?? 0.5, w = o.w ?? Math.max(1.2, Math.min(2.4, 0.4 + long * 0.085)), tex = write(text, w, h, col(o.color, "#2a2118"), col(o.back, "#fff6e6")), m = this.mat("#fff", { rough: 0.8, map: tex }), g = bunch(mesh(softBox(w, h, 0.06, 0.03), m)); g.userData.words = true; return this.add(g, o);
   },
   /* ---------- many small things ---------- */
   dots(o = {}) { // at(i, t) gives each one's place, or null to hide it; scale(i, t) its size
@@ -115,6 +115,9 @@ const sweep = (K.sweep = (P, r, sides = 10) => { // a tube along exact points, i
   const g = new T.BufferGeometry(); g.setAttribute("position", new T.BufferAttribute(pos, 3)); g.setAttribute("normal", new T.BufferAttribute(nor, 3)); g.setAttribute("uv", new T.BufferAttribute(uv, 2)); g.setIndex(idx); return g;
 });
 const FONT = 'ui-rounded, "SF Pro Rounded", system-ui, sans-serif';
-const write = (K.write = (text, w, h, ink, back) => K.paint(Math.round(512 * Math.min(1, w / h)), Math.round(512 * Math.min(1, h / w)), (g, W, H) => { if (back) { g.fillStyle = back; g.fillRect(0, 0, W, H); } let f = H * 0.52; g.font = `700 ${f}px ${FONT}`; f *= Math.min(1, (W * 0.86) / g.measureText(text).width); g.font = `700 ${f}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillStyle = ink; g.fillText(text, W / 2, H / 2 + f * 0.04); }));
+const write = (K.write = (text, w, h, ink, back) => { let big = 0; const tex = K.paint(Math.round(512 * Math.min(1, w / h)), Math.round(512 * Math.min(1, h / w)), (g, W, H) => { // one line, or two or three when that lets the letters be bigger
+  if (back) { g.fillStyle = back; g.fillRect(0, 0, W, H); } g.font = `700 100px ${FONT}`; const a = String(text).split(/\s+/).filter(Boolean), wide = (l) => g.measureText(l).width / 100; let best = null;
+  for (let n = 1; n <= Math.min(3, a.length); n++) { const goal = wide(a.join(" ")) / n, L = [""]; a.forEach((s) => { const l = L[L.length - 1], t = l ? l + " " + s : s; if (l && L.length < n && wide(t) > goal * 1.12) L.push(s); else L[L.length - 1] = t; }); const f = Math.min(n === 1 ? H * 0.52 : (H * 0.8) / (L.length * 1.1), (W * 0.86) / Math.max(...L.map(wide))); if (!best || f > best.f * 1.1) best = { f, L }; }
+  if (!best) return; const { f, L } = best; g.font = `700 ${f}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillStyle = ink; L.forEach((l, i) => g.fillText(l, W / 2, H / 2 + (i - (L.length - 1) / 2) * f * 1.1 + f * 0.04)); big = f / H; }); return Object.assign(tex, { big, tall: h, words: String(text) }); });
 K.lathe = lathe; K.own = own; K.placeRod = placeRod;
 })();

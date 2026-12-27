@@ -147,3 +147,16 @@ def test_changing_chapters_never_flashes_dark(built):
         end = light(page.screenshot())
         b.close()
     assert min(seen) > 0.85 * min(seen[0], end), (seen, end)
+
+
+def test_writing_in_a_scene_can_be_read():
+    """Letters too small to read are reported, and a label's pin sits at the edge of a sign, never on its words."""
+    src = """X.scene("tiny", { scene(s) { s.sign("a sentence nobody can read", { size: 0.2 }); s.house({ at: [3, 0, 0], size: 2 }); } });
+    X.scene("fine", { scene(s) { const g = s.sign("mat", { size: 2 }); s.label(g, "One word"); } });"""
+    tiny, fine = explain.stills(src, [{"name": "tiny"}, {"name": "fine"}])
+    assert any("too small to read" in x and "nobody can read" in x for x in tiny["odd"]) and not fine["odd"]
+    pin, sign = fine["labels"][0], fine["subject"]   # places on a 1920 by 1080 picture
+    x, y = pin["ax"] * 1920, pin["ay"] * 1080
+    side = min(x - sign["x0"], sign["x1"] - x) / (sign["x1"] - sign["x0"])
+    edge = min(y - sign["y0"], sign["y1"] - y) / (sign["y1"] - sign["y0"])
+    assert min(side, edge) < 0.15
