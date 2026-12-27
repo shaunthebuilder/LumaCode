@@ -131,10 +131,9 @@ HINTS = {
     "sheet_edit": "change an existing .xlsx in place and keep its formatting, charts, pivots and macros. ops run in "
                   "order: set, update_rows, append_rows (goes above a total row), delete_rows, add_column, "
                   "replace_text, add_sheet. Formulas and charts follow. All ops apply or none do. Writes a backup first.",
-    "draft": "give the user finished text to send, post or paste, in a card with a Copy button that keeps its formatting: "
-             "an email, message, post, letter, or a summary they asked you to write up. Only the text itself goes in it. The answer to the user's own "
-             "question, an explanation, menu, workout, plan or advice for them, goes in your reply, never in a card. To change one, "
-             "call it again with its id.",
+    "draft": "give the user finished text to send, post or paste, in a card with a Copy button: an email, message, post, letter, "
+             "or a summary they asked for, and only the text itself. An answer, explanation, plan or advice for the user goes in "
+             "your reply, never in a card. To change one, call it again with its id.",
     "deck_import": "read an existing .pptx as a <stem>.deck.json spec (lossy) to see its slides. To change it and "
                    "keep its design use deck_edit; rebuild with deck_build only when asked to restyle.",
 }

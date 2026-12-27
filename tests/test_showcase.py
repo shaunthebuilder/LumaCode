@@ -140,7 +140,9 @@ def test_an_ordinary_photo_fills_the_slide_and_darkens_under_the_words(tmp_path)
 
 
 def test_the_guides_example_builds_clean(tmp_path):
-    (spec,) = [json.loads(m) for m in re.findall(r"```json\n(.*?)```", (skills.BUILTIN / "showcase" / "SKILL.md").read_text(), re.S)]
+    guide = (skills.BUILTIN / "showcase" / "SKILL.md").read_text()
+    (spec,) = [json.loads(m) for m in re.findall(r"```json\n(.*?)```", guide, re.S)]
+    (tmp_path / "scenes.js").write_text(re.search(r"```js\n(.*?)```", guide, re.S)[1])
     (tmp_path / "images").mkdir()
     for s in spec["slides"]:
         for p in [s.get("path"), *(i["path"] for i in s.get("insets") or [])]:
@@ -148,6 +150,59 @@ def test_the_guides_example_builds_clean(tmp_path):
     (tmp_path / "d.json").write_text(json.dumps({**spec, "backdrop": "stars"}))
     r = deck.build("d.json", "d.pptx", tmp_path)
     assert r["warnings"] == [] and deck.check("d.pptx", tmp_path)["issues"] == []
+
+
+def test_both_guides_describe_the_same_kit():
+    part = lambda name: (skills.BUILTIN / name / "SKILL.md").read_text().split("**Take a ready-made thing")[1].split("## Before you say")[0].strip()
+    assert part("explainer") == part("showcase")
+
+
+SCENES = """X.scene("ball", { scene(s) { const b = s.ball({ r: 1, color: "red" }), c = s.crate({ at: [2.4, 0.5, 0] }); s.label(b, "A ball"); s.label(c, "A crate"); } });
+X.scene("stars", { look: "space", scene(s) { s.planet({ r: 1 }); } });"""
+
+
+def drawn_deck(tmp_path, *slides, theme="day", **more):
+    (tmp_path / "scenes.js").write_text(SCENES)
+    (tmp_path / "d.json").write_text(json.dumps({"title": "T", "theme": theme, "scenes": "scenes.js", "slides": [
+        {"layout": "cover", "draw": "ball", "title": "Why does a ball roll?", "notes": "n"}, *slides], **more}))
+    return deck.build("d.json", "d.pptx", tmp_path)
+
+
+def test_a_drawn_scene_sits_beside_the_words_with_labels_you_can_edit(tmp_path):
+    from pptx import Presentation
+    one = {"layout": "scene", "draw": "ball", "title": "Round things roll", "text": "A flat side stops a crate.", "facts": [{"value": "480 km/h", "label": "a fast ball"}, {"value": "24 km", "label": "far"}], "wonder": "And an egg?", "notes": "n"}
+    r = drawn_deck(tmp_path, one, {**one, "title": "Flat things stay"}, ground="mint")
+    assert r["warnings"] == [] and deck.check("d.pptx", tmp_path)["issues"] == []
+    pages = list(Presentation(str(tmp_path / "d.pptx")).slides)
+    mid = Presentation(str(tmp_path / "d.pptx")).slide_width / 2
+    for sl, words_left in zip(pages[1:], (True, False)):   # the sides take turns
+        assert (sl.shapes.title.left < mid) == words_left
+        labels = [x for x in sl.shapes if x.name == "figure label text"]
+        assert {x.text_frame.text for x in labels} == {"A ball", "A crate"}
+        words = [x for x in sl.shapes if x.name in ("body", "number", "unit")] + [sl.shapes.title]
+        assert all(x.left > w.left + w.width or x.left + x.width < w.left for x in labels for w in words)
+        back = next(x for x in sl.shapes if x.name == "figure backdrop")
+        assert "A ball" in back._element.nvPicPr.cNvPr.get("descr") and back.width == mid * 2
+
+
+def test_what_is_wrong_with_a_scene_is_said(tmp_path):
+    page = {"layout": "scene", "title": "T", "text": "x", "notes": "n"}
+    with pytest.raises(ValueError, match=r'no X.scene\("bal"'):
+        drawn_deck(tmp_path, {**page, "draw": "bal"})
+    assert any("look is dark and the deck is light" in w for w in drawn_deck(tmp_path, {**page, "draw": "stars"})["warnings"])
+    with pytest.raises(ValueError, match="'scenes' must name"):
+        drawn_deck(tmp_path, {**page, "draw": "ball"}, scenes=None)
+    with pytest.raises(ValueError, match="ground is one of sand"):
+        drawn_deck(tmp_path, {**page, "draw": "ball"}, ground="puce")
+
+
+def test_a_failed_export_never_shows_the_last_version(tmp_path, monkeypatch):
+    drawn_deck(tmp_path)
+    old = deck.render_dir(tmp_path / "d.pptx", tmp_path) / "d.pdf"
+    old.parent.mkdir(parents=True); old.write_bytes(b"old")
+    monkeypatch.setattr(deck.subprocess, "run", lambda *a, **k: None)
+    with pytest.raises(ValueError, match="no PDF"):
+        deck.render("d.pptx", tmp_path)
 
 
 def test_a_missing_picture_is_named(tmp_path):

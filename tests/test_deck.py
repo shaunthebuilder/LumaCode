@@ -35,7 +35,7 @@ def project(tmp_path, theme="warm", mutate=None):
 @pytest.mark.parametrize("theme", ["warm", "cool", "mono", "ink"])
 def test_every_layout_every_theme(tmp_path, theme):
     spec = project(tmp_path, theme)
-    assert {s["layout"] for s in spec["slides"]} == set(deck.LAYOUTS)
+    assert {s["layout"] for s in spec["slides"]} == set(deck.LAYOUTS) - {"scene"}  # drawn from a file of its own: test_showcase
     r = deck.build("deck.json", "out/deck.pptx", root=tmp_path)
     assert r["slides"] == len(spec["slides"])
     prs = Presentation(r["path"])

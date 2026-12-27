@@ -9,6 +9,7 @@ import math
 import re
 import shutil
 import subprocess
+import tempfile
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
@@ -109,7 +110,7 @@ def _number(v) -> bool:
 def validate(spec: dict) -> None:
     _need(isinstance(spec, dict), "spec", "must be a JSON object")
     _need(isinstance(spec.get("title"), str) and spec["title"].strip(), "spec", "needs a 'title'")
-    _need(spec.get("theme", theme.DEFAULT) in theme.THEMES, "spec", f"theme must be one of {', '.join(theme.PRIMARY)}")
+    _need(spec.get("theme", theme.DEFAULT) in theme.THEMES, "spec", f"theme must be one of {', '.join(theme.PRIMARY)}, or night or day for a picture-led deck")
     pages = spec.get("slides")
     _need(spec.get("backdrop") in (None, "stars"), "spec", "backdrop is \"stars\" or left out")
     _need(spec.get("ground") in (None, *theme.GROUNDS), "spec", f"ground is one of {', '.join(theme.GROUNDS)}")
@@ -553,13 +554,17 @@ def render(path, root=None, timeout=90, prefix="slide", pngs=True) -> dict:
         raise ValueError("LibreOffice (soffice) is not installed; cannot render")
     for old in outdir.glob("*.png"):
         old.unlink()
-    profile = (outdir.parent / ".lo-profile").as_uri()  # separate profile: never collides with a running soffice
-    try:
-        subprocess.run([soffice, f"-env:UserInstallation={profile}", "--headless", "--convert-to", "pdf",
-                        "--outdir", str(outdir), str(p)], capture_output=True, timeout=timeout, check=False)
-    except subprocess.TimeoutExpired:
-        raise ValueError(f"soffice timed out after {timeout}s") from None
     pdf = outdir / f"{p.stem}.pdf"
+    pdf.unlink(missing_ok=True)  # or a failed export would show the last version as if it were this one
+    with tempfile.TemporaryDirectory() as spare:  # a profile of its own, for when another export holds the project's
+        for profile in (outdir.parent / ".lo-profile", Path(spare)):
+            try:
+                subprocess.run([soffice, f"-env:UserInstallation={profile.as_uri()}", "--headless", "--convert-to", "pdf",
+                                "--outdir", str(outdir), str(p)], capture_output=True, timeout=timeout, check=False)
+            except subprocess.TimeoutExpired:
+                raise ValueError(f"soffice timed out after {timeout}s") from None
+            if pdf.exists():
+                break
     if not pdf.exists():
         raise ValueError("soffice produced no PDF")
     if not pngs:

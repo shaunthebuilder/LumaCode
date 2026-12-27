@@ -1,59 +1,99 @@
 ---
 name: showcase
-description: Make a picture-led PowerPoint deck about a subject (nature, science, history, places, art, food, sport, a person) that people will want to look at. For work decks that argue for a decision, use the deck skill instead. Load this before writing any slides.
+description: Make a picture-led PowerPoint deck about a subject (science, how something works, nature, history, places, art, food, sport, a person) that people will want to look at. For work decks that argue for a decision, use the deck skill instead. Load this before writing any slides.
 ---
 
 # A deck people lean in to look at
 
-Big real pictures, few words, one surprise a slide. You write a JSON spec. `find_pictures` gets the pictures, `deck_build` designs every slide round them. Never write PowerPoint code, and never draw or download a picture yourself.
+Big pictures, few words, one surprise a slide. You write a JSON spec, and a short file of 3D scenes when a slide explains how something works. `find_pictures` gets photos, `deck_build` draws the scenes and designs every slide round its picture. Never write PowerPoint code, and never download a picture yourself.
 
 ## Work in this order
 
-1. **Plan the slides.** If the user says how many or which, give exactly those, plus a cover and one closing slide. For each, write one line: the subject, the surprise, the picture that proves it.
-2. **Check the facts.** You'll use about three numbers a slide. Use `web_search` for the ones that change or that people get wrong (counts, records, "first", "largest", dates). Several subjects can share one good page.
-3. **Get the pictures**, all in one `find_pictures` call: one hero for the cover, one for each subject, and one close-up for at least half the subjects (a detail, a place on it, a thing it made). Say in `for` what the deck is and its mood. Look at what comes back. Where a picture is dull, wrong, full of labels, or the same as another, ask again with other words or `pick` another number.
-4. **Write `deck.json`**, then `deck_build`, then `deck_check`. Fix what they report.
-5. **Run `deck_render`** and look at every slide as the user will. Then run `visual_review` and fix what's really wrong. Two rounds at most.
-6. **Reply** in at most four short lines: the file, what's in it, anything you couldn't confirm.
+1. **Plan the slides.** A number of slides means that many in all, the cover included. If the user lists subjects instead, give each one a slide, plus a cover and one closing slide. For each slide write one line: the point in plain words, and the picture that proves it.
+2. **Check the facts.** Use `web_search` for every number you'll show and for what people usually get wrong. Rely on a space agency, university, museum, encyclopedia, or government or medical body, never a shop or somebody's blog.
+3. **Choose the pictures.** Something that can be photographed gets a photo: all in one `find_pictures` call, one hero for each slide, close-ups where a detail matters. Something nobody can photograph (what's inside, too small, too big, a force, a process, an idea) gets a drawn scene. A deck that explains how something works needs at least two scenes. Look at what comes back; where a photo is dull, wrong or full of labels, ask again with other words or `pick` another number.
+4. **Write `scenes.js` and `deck.json`**, then `deck_build`, then `deck_check`. Fix what they report.
+5. **Run `deck_render`** and look at every slide as the user will. Cover the words: does the picture still tell you the point? Then run `visual_review` and fix what's really wrong. Two rounds at most.
+6. **Reply** in at most three short lines: the file, what's in it, anything you couldn't confirm.
+
+## A story, not a list
+
+- **The cover asks a puzzle** the audience has met without thinking about it: "What makes a mountain explode?" The subtitle hints at the answer.
+- **Each slide answers what the last one made them ask**: what's going on inside, why it happens, the twist nobody expects, the time it really happened, where it touches their own life.
+- **They should leave able to explain it to a friend.** Before you write, list the four or five things someone who knows the subject would insist on (the cause, the parts, the kinds and what tells them apart, how we know, what to watch for). Every one gets a place on a slide, and the notes carry the detail.
+- **The last slide sends them off curious**: a picture, one thought to take home, one question that is still open.
 
 ## What makes it good
 
-- **The hook is the slide.** One sentence that makes someone say "wait, what?". Concrete, true, and short: "A day on Venus is longer than its year." Not "Venus is a fascinating planet."
-- **Compare with things people know.** A bus, a house, a flight to London, a human life. A bare number means little.
-- **Two sources, two figures?** Use the one from whoever measured it, or the newer one, and make every comparison on the slide fit that figure. Colours and shapes too: a famous picture can be an old, exaggerated one, so prefer true colour.
-- **The last slide has a picture as well**: a `photo` with one question or thought to take home, never a bare line of text.
-- **Text is two short sentences** that explain the hook. Don't repeat the facts row.
-- **Facts are three numbers** with plain labels, each worth telling a friend. Keep the value short ("465 °C", "88 days"). The same three facts on every slide is a table, not a story, so vary them.
-- **The wonder line is a question or an unsolved thing** that pulls them to the next slide or to look it up. Not on every slide; about two in three.
-- **Show, don't decorate.** Each close-up shows something the text or hook talks about.
-- **Vary the framing.** Most subjects `whole`, one or two `close`, the cover `horizon`. Sides alternate by themselves.
-- **Write for the person who asked.** For a child, shorter words, never baby talk.
-- Speaker notes on every slide: two or three sentences of story to tell, and where the facts came from.
+- **A title says the point in words a child knows**: "Sticky lava explodes, runny lava flows". Never a riddle ("Melt, rise, blast") or a label ("Types of lava"). On a slide about one named thing, the name is the title and `hook` says the point.
+- **The hook makes someone say "wait, what?"** Concrete, true and short: "A day on Venus is longer than its year."
+- **Compare with things people know**: a bus, a house, a flight to London, a human life. A bare number means little.
+- **Two sources, two figures?** Use the one from whoever measured it, or the newer one, and make every comparison on the slide fit it. Prefer pictures in true colour.
+- **Text is two or three short sentences** that explain the picture. Don't repeat the facts, and don't put on the slide what the speaker will say.
+- **Facts are one to three numbers**, each worth telling a friend. Keep the value short ("465 °C", "24 km"). Vary them from slide to slide.
+- **Leave room.** Beside the title and the hook or text, choose one or two of facts, insets and wonder, never all three.
+- **Speaker notes on every slide**: two or three sentences of story to tell, and where the facts came from.
 
 ## Spec
 
 ```json
 {
-  "title": "Volcanoes", "theme": "night",
+  "title": "How volcanoes work", "theme": "night", "scenes": "scenes.js",
   "slides": [
-    {"layout": "cover", "path": "images/cover.jpg", "kicker": "A field guide", "title": "Mountains that breathe fire", "subtitle": "Six volcanoes, and what each one is still hiding", "notes": "..."},
-    {"layout": "photo", "path": "images/etna.jpg", "kicker": "Sicily, Italy", "title": "Etna", "hook": "People ski down it while it erupts.", "text": "Etna has been erupting on and off for half a million years. The lava moves slowly enough to walk away from.", "facts": [{"value": "3,400 m", "label": "high, and still changing"}, {"value": "2,700", "label": "years of written records"}, {"value": "25%", "label": "of Sicilians live on its slopes"}], "insets": [{"path": "images/etna-rings.jpg", "caption": "It blows smoke rings"}], "wonder": "Why does it blow perfect rings when no other volcano does it as often?", "notes": "..."},
-    {"layout": "photo", "path": "images/kilauea.jpg", "frame": "full", "title": "Kilauea", "hook": "..."},
-    {"layout": "statement", "text": "Forty of them are erupting while you read this.", "support": "Most are under the sea, where nobody is looking.", "notes": "..."}
+    {"layout": "cover", "draw": "erupting", "title": "What makes a mountain explode?", "subtitle": "The answer is hiding in your fizzy drink.", "notes": "..."},
+    {"layout": "scene", "draw": "inside", "title": "A volcano is a chimney for melted rock", "text": "Magma is lighter than the solid rock around it, so it creeps up and collects in a chamber a few kilometres down. The pipe is its way out.", "wonder": "So why doesn't it just leak out quietly?", "notes": "..."},
+    {"layout": "photo", "path": "images/helens.jpg", "kicker": "Washington, 1980", "title": "Mount St Helens", "hook": "One side of the mountain slid away, and the gas burst out sideways.", "facts": [{"value": "400 m", "label": "of the summit gone"}, {"value": "24 km", "label": "how high the ash went"}], "notes": "..."}
   ]
 }
 ```
 
-- `photo` needs `path`, `title` (the subject's name, a few words at most) and `hook`. `kicker`, `text`, `facts` (up to 4), `insets` (up to 3 close-ups, each with a `caption` of 2 to 8 words that says what to notice), `wonder`, `side` (where the words go: left or right) and `frame` are optional. A slide holds about 70 words in all.
-- `frame`: `whole` (default) shows the entire subject; `close` fills half the slide with it; `horizon` lets a round subject rise from the bottom edge, for covers; `full` fills the slide with the photo. A subject photographed on black is cut out and set on a glow of its own colour. Any other photo fills the slide.
-- `"backdrop": "stars"` beside `theme` puts stars behind every slide. Only for space, sky and night subjects.
-- Themes: `night` (dark, best for pictures).
-- One slide may use `chart`, `timeline`, `kpis` or `bars` from the deck skill if a comparison is the best surprise of all. Close with `statement` or a `cover` with another picture.
-- Colours, fonts, sizes and picture credits are done for you.
+- `theme`: `night` is dark, for space, the deep sea, fire, electricity and drama. `day` is light and warm, for machines, food, animals, history, people and places, and it takes a `ground` for the whole deck: `sand` `ice` `blush` `mint` `butter` or `lilac`. Choose what suits the subject, not the same one every time.
+- `cover` and `scene` take `draw`, the name of a scene. `cover` and `photo` take `path`, a photo.
+- `scene`: `title`, `text`, and optionally `kicker`, up to 2 `facts` ({value, label}) and `wonder`. About 50 words in all.
+- `photo`: `title`, `hook`, and optionally `kicker`, `text`, `facts` (up to 3), `insets` (up to 3 close-ups, each with a `caption` that says what to notice), `wonder`, `frame`. About 60 words in all. `frame`: `whole` (default) shows the entire subject, `close` fills half the slide with it, `horizon` lets a round subject rise from the bottom edge, `full` fills the slide.
+- One slide may be a `chart`, `timeline`, `kpis` or `compare` from the deck skill, when a comparison is the best surprise of all.
+- `"backdrop": "stars"` puts stars behind every slide, for space and night subjects.
+- The words' side alternates by itself. Colours, fonts, sizes and picture credits are done for you.
+
+## Scenes
+
+`scenes.js` draws one still picture per name. The words get the other side of the slide, so never write sentences in a scene; labels become real text you can edit in PowerPoint.
+
+```js
+X.scene("erupting", { look: "dusk", view: { from: 20, up: 8 }, scene(s) {
+  s.volcano({}).erupt(1);
+  s.tree({ at: [2.4, 0, 1.6], size: 0.4 }); s.tree({ at: [-2.2, 0, 1.4], size: 0.5 });
+} });
+
+X.scene("inside", { look: "dusk", view: { from: 18, up: 8 }, scene(s) {
+  const v = s.volcano({ cut: true });
+  v.erupt(0.7);
+  s.label(v.chamber, "Magma chamber"); s.label(v.pipe, "The pipe");
+} });
+```
+
+- `look`: with `night`, `lab` (deep blue), `space` (stars), `dusk` or `sea`; with `day`, `studio` (soft light on the deck's ground colour) or `sky` (outdoors on grass). Leave it out for the usual one.
+- **Stage the moment the title is about**: the ball already sinking, the bridge already bending, two versions side by side. One clear subject, large, with 2 to 4 labels.
+- `view: { from: 40, up: 20, zoom: 1.3 }` looks from another side (degrees). The camera finds the scene by itself.
+
+**Take a ready-made thing before you build one from shapes.** They are drawn in detail, joined up and already move: `pulleys` alone is the beam, the wheels, one rope wound round them, the load, and a person pulling it.
+
+One unit is about half a person's height: a person is 1.9 tall. Up is y and the floor is y = 0. Colours: a hex, or red orange yellow green teal blue violet pink wood steel dark cream white. Every object takes `at: [x, y, z]`, `turn` (degrees), `size` (a multiplier), `in: group`, and has `.position`, `.rotation`, `.scale.setScalar(k)`, `.fade(0 to 1)`, `.paint(color)`, `.shine(k)`.
+
+- **Shapes** (`glow`, `metal`, `glass: 0.3` work on all): `box({w,h,d})` `ball({r})` `cylinder({r,h,top,open})` `cone({r,h})` `bowl({r,h})` `ring({r,thick})` `disc({r,h})` `tube({path,r})` and `rope({path})` with `.set(points)` every frame, `rod({from,to,r})` and `arrow({from,to})` with `.set(from, to)`, `measure({from,to,label})`, `sign("text")`, `group()`.
+- **Many things**: `dots({count, size, at: (i, t) => [x,y,z] or null})`, `flow({path, count, speed})` things moving along a path, `swirl({r: [in, out]})` a turning disk, `burst({reach})` with `.go(0 to 1)`, `glow({size})` with `.power(k)`, `beam({from,to})`, `wave({from,to,amp,length})`, `bars({items: [{label,value,color}]})` with `.set(i, value)`.
+- **Machines**: `pulleys({lines: 1 to 6, load: "20 kg"})` with `.lift(0 to 1)`, `.load`, `.hands`, `.wheels`; `gears({teeth: [12, 24]})` `.spin(turns)`; `gear` `wheel({r})` `lever` `.tilt(degrees)` `ramp({w,h})` `.along(0 to 1)` `spring` `.set(length)` `crate({label})` `weight({label})` `car` `.roll(distance)` `plane` `boat` `rocket` `.fire(0 to 1)` `turbine` `clock` `.time(hours)` `lock` `.open(0 to 1)`.
+- **Power and computers**: `battery` `bulb` `.on(0 to 1)` `magnet` `bolt({from,to})` `chip` `server` `laptop` `phone({label})` `tower` `powerplant` `satellite` `envelope({label})` `coin`.
+- **Living and small**: `person({color})` with `.reach([x,y,z])` (no higher than 1.8 and within 0.6 of them: end the rope there too), `.walk(t)`, `.lean(degrees)`; `astronaut` `cell` `virus` `dna` `neuron` `.fire(0 to 1)`; `atom({protons, neutrons})`, `nucleus({protons, neutrons, r})` with `.split(0 to 1)`, `molecule({of: "H2O"})`, `flask`.
+- **Outdoors**: `house` `building` `tree` `cloud` `mountain({h})` `volcano` `.erupt(0 to 1)`, sliced open with `volcano({cut: true})`: `.rise(0 to 1)` sends magma up, and `.chamber` `.pipe` `.ash` `.rock` are places to label; `water({w,d,h})` `flame`.
+- **Space**: `star({r, heat: 0 to 1})`, `planet({kind: "earth", r, rings})` (earth moon mars gas ice lava), opened to its layers with `cut: true`: label `.crust` `.mantle` `.outer` `.inner`; `moon`, `orbit({r})` with `.place(turns)` for a position on it, `comet` `galaxy` `blackhole({r})`, `fabric()` a stretchy sheet of space with `.well(0, [x, z], depth)` and `.sit(ball, [x, z])`.
+- **Labels**: `s.label(thing, "Name")` finds its own free spot; keep 2 to 4 a scene, each under four words. It returns `.set(text)`, `.show(true or false)`. `{ mid: arrow }` points at an arrow's middle.
+- **Timing**: `X.part(v, 0.2, 0.6)` is 0 before 0.2, 1 after 0.6, and eases between: use it to make things happen one after another. `X.wave(t, seconds)` swings from -1 to 1, `X.loop(t, seconds)` runs 0 to 1 again and again, `X.mix(a, b, k)`.
+- Something the kit lacks is a `group()` of shapes: put them in with `in: g`, then move `g`.
 
 ## Before you say it's done
 
-- [ ] Every subject the user named has its own slide, in a sensible order.
-- [ ] Every hook is surprising and true. You could say where each number came from.
-- [ ] No two slides share a picture, and every picture really shows its subject.
-- [ ] You looked at every slide: nothing hides behind words, nothing is cut off badly.
+- [ ] The number of slides is what the user asked for, and every subject they named is there.
+- [ ] Every title says something true and surprising. You could say where each number came from.
+- [ ] No two slides share a picture, and every picture shows the point of its slide.
+- [ ] You looked at every slide after the last build: nothing hides behind words, nothing is cut off badly.

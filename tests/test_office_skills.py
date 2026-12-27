@@ -30,9 +30,9 @@ def test_deck_guide_example_builds_clean_and_shows_every_layout(tmp_path):
     (spec,) = examples("deck")
     made(deck, spec, "d.pptx", tmp_path)
     shown = {s["layout"] for s in spec["slides"]}
-    assert set(deck.LAYOUTS) - shown == {"image", "cover", "photo"}  # the last two are the showcase guide's
+    assert set(deck.LAYOUTS) - shown == {"image", "cover", "photo", "scene"}  # the last three are the showcase guide's
     chooser = set(re.findall(r"`(\w+)`", GUIDES["deck"].split("## Choose the layout")[1].split("**Variety")[0]))
-    assert set(deck.LAYOUTS) - chooser == {"title", "section", "closing", "cover", "photo"}
+    assert set(deck.LAYOUTS) - chooser == {"title", "section", "closing", "cover", "photo", "scene"}
 
 
 def test_doc_guide_examples_build_clean(tmp_path):

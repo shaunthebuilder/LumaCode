@@ -834,6 +834,7 @@ def drawn(c) -> dict[int, dict]:
         if r["dark"] != (c.t["name"] != "day"):
             c.warnings.append(f"{where}: this scene's look is {'dark' if r['dark'] else 'light'} and the deck is {'dark' if c.t['name'] != 'day' else 'light'}. "
                               f"Use a {'light look (studio, sky)' if c.t['name'] == 'day' else 'dark look (lab, space, dusk, sea)'}")
+        c.warnings += [f"{where}: {x}" for x in (r.get("odd") or [])[:2]]
         if not sub:
             c.warnings.append(f"{where}: the scene is empty")
         elif max((sub["x1"] - sub["x0"]) / (w["room"][2] * 1920), (sub["y1"] - sub["y0"]) / (w["room"][3] * 1080)) < 0.45:
@@ -961,6 +962,8 @@ def l_photo(c, cv, s):
             break
     else:
         cv.warn("too much on this slide: shorten the text, or drop the insets or a fact")
+    if facts and insets and wh and bh:
+        cv.warn("facts, close-ups and a wonder line under the text: too many small pieces. Keep one or two of them")
     gap = min(0.34, gap + max(0, low - 0.45 - need) / max(1, len(parts) - 1) * .5)
     y = max(0.4, (H - sum(parts) - gap * (len(parts) - 1)) / 2 - 0.05)
     if s.get("kicker"):
