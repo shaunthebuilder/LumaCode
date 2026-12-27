@@ -11,7 +11,7 @@ description: Answer a question that needs current or outside facts, with every c
 
 ## The answer in the chat
 
-Someone reads it once, on a phone, and then does something. Write for them, not for a scientist.
+Someone reads it once, on a phone, and then does something. Write for them, not for a scientist. No abbreviation or lab word they would have to look up: "bad cholesterol", not LDL or apoB; "breaks down when reheated", not "PUFA-rich, oxidises".
 
 1. **The verdict in the first line, in bold:** what to do, with the brand-free name, the amount or the pick. One pick. It must fit how they'll really use it (their kitchen, their budget, their age).
 2. **Why, in two or three plain sentences.**
