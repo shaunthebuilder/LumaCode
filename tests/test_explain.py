@@ -125,3 +125,25 @@ def test_fresh_eyes_hold_each_picture_against_its_words(built, monkeypatch):
     async def down(*a, **k): raise ValueError("busy")
     monkeypatch.setattr(vision, "ask", down)
     assert asyncio.run(explain.first_look(d / "ship.html", d)) == [] == asyncio.run(explain.first_look(d / "other.html", d))
+
+
+def test_changing_chapters_never_flashes_dark(built):
+    import io
+    from PIL import Image
+    from playwright.sync_api import sync_playwright
+    d, _ = built
+    light = lambda png: Image.open(io.BytesIO(png)).convert("L").resize((1, 1), Image.BOX).getpixel((0, 0))  # noqa: E731
+    with sync_playwright() as p:
+        b = p.chromium.launch(args=["--use-angle=metal", "--enable-gpu"])
+        page = b.new_page(viewport={"width": 960, "height": 600})
+        page.goto((d / "ship.html").as_uri())
+        page.wait_for_timeout(900)
+        seen = [light(page.screenshot())]
+        page.evaluate("() => { document.documentElement.style.scrollBehavior = 'auto'; scrollTo(0, innerHeight) }")
+        for _ in range(5):
+            page.wait_for_timeout(60)
+            seen.append(light(page.screenshot()))
+        page.wait_for_timeout(700)
+        end = light(page.screenshot())
+        b.close()
+    assert min(seen) > 0.85 * min(seen[0], end), (seen, end)

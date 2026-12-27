@@ -87,7 +87,7 @@ K.render = (st, fade = 0) => {
   u.a.value = main.texture; u.b.value = mips[0].texture; u.old.value = old.texture; u.bloom.value = L.bloom; u.vig.value = L.dark ? 0.35 : 0.05; u.day.value = L.dark ? 0 : 1; u.fade.value = fade;
   draw(finish, null);
 };
-K.keep = () => { finish.uniforms.fade.value = 0; if (main) draw(finish, old); };
+K.keep = () => { finish.uniforms.fade.value = 0; finish.uniforms.old.value = null; if (main) draw(finish, old); }; // a picture can't be read while it is being drawn: with old still set, every change of chapter flashed black
 
 /* ---------- skies ---------- */
 const STARS = `${NOISE}
