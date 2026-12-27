@@ -113,7 +113,8 @@ def validate(spec: dict) -> None:
     _need(spec.get("theme", theme.DEFAULT) in theme.THEMES, "spec", f"theme must be one of {', '.join(theme.PRIMARY)}, or night or day for a picture-led deck")
     pages = spec.get("slides")
     _need(spec.get("backdrop") in (None, "stars"), "spec", "backdrop is \"stars\" or left out")
-    _need(spec.get("ground") in (None, *theme.GROUNDS), "spec", f"ground is one of {', '.join(theme.GROUNDS)}")
+    grounds = theme.DEEPS if spec.get("theme") == "night" else theme.GROUNDS
+    _need(spec.get("ground") in (None, *grounds), "spec", f"with this theme, ground is one of {', '.join(grounds)}")
     _need(isinstance(pages, list) and pages, "spec", "'slides' must be a non-empty list")
     for i, s in enumerate(pages, 1):
         lay = s.get("layout") if isinstance(s, dict) else None

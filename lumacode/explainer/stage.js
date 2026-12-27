@@ -23,10 +23,10 @@ K.rnd = rnd; K.reseed = (n) => { seed = n | 0; };
 K.LOOKS = {
   studio: { dark: 0, top: "#fffaf2", bottom: "#eed9bd", glow: "#ffffff", gk: 0.35, floor: "shadow", shade: "#7a4d22", env: "day", envK: 0.75, key: ["#fff0d9", 2.6], fill: ["#cfe2ff", 0.5], rim: ["#ffffff", 0.7], bloom: 0.1, over: 1.6, ink: "#2a2118", card: "#fffdf9", accent: "#e2571e" },
   sky: { dark: 0, top: "#5fb2f0", bottom: "#e8f5fc", glow: "#fff6dd", gk: 0.45, floor: "#8dbb70", shade: "#24501c", env: "day", envK: 0.7, key: ["#fff3d6", 3], fill: ["#bfe0ff", 0.7], rim: ["#ffffff", 0.5], bloom: 0.1, over: 1.6, ink: "#15304a", card: "#ffffff", accent: "#e2571e" },
-  lab: { dark: 1, top: "#0c1a3c", bottom: "#050a1a", glow: "#1d5fa8", gk: 0.55, floor: "", env: "dark", envK: 0.8, key: ["#eef4ff", 2.3], fill: ["#5b7cff", 0.6], rim: ["#58d6ff", 2.2], bloom: 0.55, over: 0.95, dust: 1, ink: "#eef4ff", card: "#0d1732", accent: "#ffb347" },
+  lab: { dark: 1, top: "#0c1a3c", bottom: "#050a1a", glow: "#1d5fa8", gk: 0.55, floor: "", env: "dark", envK: 0.8, key: ["#eef4ff", 2.3], fill: ["#5b7cff", 0.6], rim: ["#58d6ff", 2.2], white: 0.72, bloom: 0.55, over: 0.95, dust: 1, ink: "#eef4ff", card: "#0d1732", accent: "#ffb347" },
   space: { dark: 1, top: "#03040c", bottom: "#03040c", glow: "#1b2350", gk: 0.0, stars: 1, floor: "", env: "dark", envK: 0.16, key: ["#fff3dd", 3.1], fill: ["#34408a", 0.35], rim: ["#7fb4ff", 0.9], bloom: 0.42, over: 0.95, ink: "#f1f3ff", card: "#0b0e20", accent: "#ffb454" },
-  dusk: { dark: 1, top: "#171a45", bottom: "#e07a52", glow: "#ffb27a", gk: 0.35, floor: "#2c2440", shade: "#0b0716", env: "dark", envK: 0.9, key: ["#ffc79a", 2.4], fill: ["#6a6cff", 0.8], rim: ["#ff9d6b", 1.4], bloom: 0.45, over: 1.0, ink: "#fff3ea", card: "#1b1838", accent: "#ffb454" },
-  sea: { dark: 1, top: "#1687b8", bottom: "#03223f", glow: "#46c7e0", gk: 0.45, floor: "", env: "dark", envK: 1.0, key: ["#dff8ff", 2.4], fill: ["#1c7fc0", 0.9], rim: ["#7df0ff", 1.2], bloom: 0.35, over: 1.0, dust: 1, ink: "#eafaff", card: "#062a48", accent: "#ffcf5c" },
+  dusk: { dark: 1, top: "#171a45", bottom: "#e07a52", glow: "#ffb27a", gk: 0.35, floor: "#2c2440", shade: "#0b0716", env: "dark", envK: 0.9, key: ["#ffc79a", 2.4], fill: ["#6a6cff", 0.8], rim: ["#ff9d6b", 1.4], white: 0.72, bloom: 0.45, over: 1.0, ink: "#fff3ea", card: "#1b1838", accent: "#ffb454" },
+  sea: { dark: 1, top: "#1687b8", bottom: "#03223f", glow: "#46c7e0", gk: 0.45, floor: "", env: "dark", envK: 1.0, key: ["#dff8ff", 2.4], fill: ["#1c7fc0", 0.9], rim: ["#7df0ff", 1.2], white: 0.72, bloom: 0.35, over: 1.0, dust: 1, ink: "#eafaff", card: "#062a48", accent: "#ffcf5c" },
 };
 
 /* The studio comes in soft colours, one after another through a page. */

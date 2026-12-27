@@ -9,11 +9,12 @@ const col = (c, d) => (c === undefined || c === null ? d : C[c] || c);
 /* ---------- surfaces ---------- */
 S.mat = function (c = "#d9d4cc", o = {}) {
   if (c && c.isMaterial) return c; const L = this.look, color = new T.Color(col(c, "#d9d4cc")), k = L.envK; let m;
+  if (L.white && !o.glass && !o.glow) { const l = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b; if (l > L.white) color.multiplyScalar(L.white / l); } // white things in a dark room don't glare
   if (o.glass) m = new T.MeshPhysicalMaterial({ color, transparent: true, opacity: o.glass === true ? 0.2 : +o.glass, roughness: 0.06, clearcoat: 1, clearcoatRoughness: 0.05, depthWrite: false, side: T.DoubleSide, envMapIntensity: k * 1.7 });
   else if (o.glow) m = new T.MeshStandardMaterial({ color: color.clone().multiplyScalar(0.4), emissive: color, emissiveIntensity: o.glow === true ? (L.dark ? 1.9 : 1.1) : +o.glow, roughness: 0.6, envMapIntensity: k * 0.5 });
   else if (o.metal) m = new T.MeshStandardMaterial({ color, metalness: 0.9, roughness: o.rough ?? 0.32, envMapIntensity: k * 1.35 });
   else m = new T.MeshPhysicalMaterial({ color, roughness: o.rough ?? 0.52, clearcoat: o.rough > 0.7 ? 0 : 0.3, clearcoatRoughness: 0.35, envMapIntensity: k });
-  if (o.map) { m.map = o.map; m.color.set("#fff"); } if (o.ghost) { m.transparent = true; m.opacity = o.ghost === true ? 0.28 : +o.ghost; m.depthWrite = false; } if (o.flat) m.flatShading = true;
+  if (o.map) { m.map = o.map; m.color.setScalar(L.white && !o.glow && !o.ghost ? L.white : 1); } if (o.ghost) { m.transparent = true; m.opacity = o.ghost === true ? 0.28 : +o.ghost; m.depthWrite = false; } if (o.flat) m.flatShading = true;
   m.userData.env = 1; return m;
 };
 S.m = function (c, o = {}) { const k = JSON.stringify([c, o]); this.kept = this.kept || {}; return this.kept[k] || (this.kept[k] = this.mat(c, o)); }; // shared between the parts of a prop

@@ -50,7 +50,7 @@ Big pictures, few words, one surprise a slide. You write a JSON spec, and a shor
 }
 ```
 
-- `theme`: `night` is dark, for space, the deep sea, fire, electricity and drama. `day` is light and warm, for machines, food, animals, history, people and places, and it takes a `ground` for the whole deck: `sand` `ice` `blush` `mint` `butter` or `lilac`. Choose what suits the subject, not the same one every time.
+- `theme`: `night` is dark, for space, the deep sea, fire, electricity and drama. `day` is light and warm, for machines, food, animals, history, people and places, and it takes a `ground` for the whole deck: `sand` `ice` `blush` `mint` `butter` or `lilac`. `night` takes one too: `night` (blue black) `plum` `lagoon` `wine` `moss` or `indigo`. Choose what suits the subject, not the same one every time.
 - `cover` and `scene` take `draw`, the name of a scene. `cover` and `photo` take `path`, a photo.
 - `scene`: `title`, `text`, and optionally `kicker`, up to 2 `facts` ({value, label}) and `wonder`. About 50 words in all.
 - `photo`: `title`, `hook`, and optionally `kicker`, `text`, `facts` (up to 3), `insets` (up to 3 close-ups, each with a `caption` that says what to notice), `wonder`, `frame`. About 60 words in all. `frame`: `whole` (default) shows the entire subject, `close` fills half the slide with it, `horizon` lets a round subject rise from the bottom edge, `full` fills the slide.
@@ -75,7 +75,7 @@ X.scene("inside", { look: "dusk", view: { from: 18, up: 8 }, scene(s) {
 } });
 ```
 
-- `look`: with `night`, `lab` (deep blue), `space` (stars), `dusk` or `sea`; with `day`, `studio` (soft light on the deck's ground colour) or `sky` (outdoors on grass). Leave it out for the usual one.
+- `look`: with `night`, `lab` (the deck's deep colour), `space` (stars), `dusk` or `sea`; with `day`, `studio` (soft light on the deck's ground colour) or `sky` (outdoors on grass). Leave it out for the usual one.
 - **Stage the moment the title is about**: the ball already sinking, the bridge already bending, two versions side by side. One clear subject, large, with 2 to 4 labels.
 - `view: { from: 40, up: 20, zoom: 1.3 }` looks from another side (degrees). The camera finds the scene by itself.
 

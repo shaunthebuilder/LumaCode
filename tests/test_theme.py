@@ -33,3 +33,10 @@ def test_fonts_can_be_set_on_this_machine_only(tmp_path, monkeypatch):
     assert theme.get("blue")["fonts"] == {"head": "House Sans", "body": "Arial", "num": "Arial"}
     assert "House Sans" in theme.house_fonts()
     assert theme.get("warm")["fonts"]["head"] == "Georgia"
+
+
+def test_a_dark_deck_can_take_a_deep_colour():
+    plum, night = theme.get("night", "plum"), theme.get("night")
+    assert plum["bg"] == theme.DEEPS["plum"][0] and plum["ground"] == "plum" and night["ground"] == "night"
+    assert all(theme.contrast(theme.get("night", g)[ink], theme.get("night", g)["bg"]) > 7 for g in theme.DEEPS for ink in ("ink", "soft", "accent"))
+    assert theme.get("night", "sand")["bg"] == night["bg"]   # a day colour changes nothing at night

@@ -48,6 +48,16 @@ GROUNDS = {"sand": ("#F8E9CF", "#7F5022"), "ice": ("#DDF0F8", "#22607A"), "blush
            "butter": ("#FFF2C6", "#785510"), "lilac": ("#ECE5FA", "#53408A")}
 
 
+# The dark side has its deep colours too, the ones a drawn scene's lab takes: the page, and the cards on it.
+DEEPS = {"night": ("#05070F", "#10172A"), "plum": ("#0D0518", "#201033"), "lagoon": ("#021217", "#08252C"), "wine": ("#13040D", "#2B0D1F"),
+         "moss": ("#03120C", "#0B271D"), "indigo": ("#080620", "#151240")}
+
+
+def _night(ground: str) -> dict:
+    page, card = DEEPS[ground]
+    return dict(_NIGHT, bg=page, dark=page, panel=card, card=card)
+
+
 def _day(ground: str = "sand") -> dict:
     bg, deep = GROUNDS[ground]
     return dict(_NIGHT, bg=bg, panel="#FFFDF9", card="#FFFDF9", ink="#2A2118", soft="#4E443A", muted="#6B6157", line="#D9CDBB",
@@ -85,11 +95,12 @@ THEMES = {
 
 
 def get(name: str | None = None, ground: str | None = None) -> dict:
-    """The theme's roles as a fresh dict, with this machine's fonts applied. ground: the paper colour of a day deck."""
+    """The theme's roles as a fresh dict, with this machine's fonts applied. ground: the paper of a day deck, the deep colour of a night one."""
     name = name or DEFAULT
     if name not in THEMES:
         raise ValueError(f"theme must be one of {', '.join(THEMES)}")
-    t = {**(_day(ground) if name == "day" and ground else THEMES[name]), "name": name, "ground": ground or "sand"}
+    own = _day(ground) if name == "day" and ground in GROUNDS else _night(ground) if name == "night" and ground in DEEPS else None
+    t = {**(own or THEMES[name]), "name": name, "ground": ground if own else "night" if name == "night" else "sand"}
     t["fonts"] = {**t["fonts"], **_local_fonts(name)}
     return t
 
