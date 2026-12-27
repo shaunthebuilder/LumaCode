@@ -74,8 +74,10 @@ class Book:
     def num(self, kind: str) -> str:
         """The number format for a column format name."""
         cur = self.spec.get("currency")
-        if kind == "money" and cur and cur.strip() in RUPEE:   # 90,00,000. min: Excel allows two conditions, so a minus a lakh or more keeps -1,648,065
-            return f'[>=10000000]"{cur}"##\\,##\\,##\\,##0;[>=100000]"{cur}"##\\,##\\,##0;"{cur}"#,##0'
+        if kind == "money" and cur and cur.strip() in RUPEE:
+            # 90,00,000. Excel groups by the reader's own region, so it's 9,000,000 on a Mac or PC not set to India. The usual
+            # trick with [>=100000] conditions forces it, but it loses the minus sign of a loss
+            return f'"{cur}"#,##,##0'
         return (f'"{cur}"' if cur else "") + "#,##0" if kind == "money" else NUM[kind]
 
 
@@ -276,9 +278,9 @@ def _shown(v, kind: str, currency: str = "") -> str:
         return "30 Sep 2026"
     if kind == "text":
         return str(v)
-    if kind == "money" and currency.strip() in RUPEE and v >= 100000:
-        s = f"{v:.0f}"
-        return currency + re.sub(r"(?<=\d)(?=(\d\d)+$)", ",", s[:-3]) + "," + s[-3:]
+    if kind == "money" and currency.strip() in RUPEE and abs(v) >= 100000:
+        s = f"{abs(v):.0f}"
+        return "-" * (v < 0) + currency + re.sub(r"(?<=\d)(?=(\d\d)+$)", ",", s[:-3]) + "," + s[-3:]
     return {"percent": f"{v:,.1%}", "number": f"{v:,.1f}", "money": f"{currency}{v:,.0f}"}.get(kind, f"{v:,.0f}")
 
 

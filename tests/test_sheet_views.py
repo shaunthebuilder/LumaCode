@@ -271,7 +271,7 @@ def test_a_calculators_inputs_sit_on_the_first_sheet_and_drive_it(tmp_path):
 
 @needs_soffice
 def test_rupees_are_grouped_the_indian_way(tmp_path):
-    assert [sheet._shown(v, "money", "₹") for v in (12345, 739579, 9000000, 123456789, -1648065)] == ["₹12,345", "₹7,39,579", "₹90,00,000", "₹12,34,56,789", "₹-1,648,065"]
+    assert [sheet._shown(v, "money", "₹") for v in (12345, 739579, 9000000, 123456789, -1648065)] == ["₹12,345", "₹7,39,579", "₹90,00,000", "₹12,34,56,789", "-₹16,48,065"]
     spec = copy.deepcopy(SPEC); spec["currency"] = "₹"
-    spec["sheets"][0]["kpis"] = [{"label": n, "formula": f"={v}", "format": "money"} for n, v in (("a", 12345), ("b", 739579), ("c", 9000000), ("d", 123456789))]
-    assert list(make(tmp_path, spec)["figures"].values())[:4] == ["₹12,345", "₹7,39,579", "₹90,00,000", "₹12,34,56,789"]
+    spec["sheets"][0]["kpis"] = [{"label": n, "formula": f"={v}", "format": "money"} for n, v in (("a", 12345), ("b", 739579), ("c", 9000000), ("d", 123456789), ("e", -1648065))]
+    assert list(make(tmp_path, spec)["figures"].values())[:5] == ["₹12,345", "₹7,39,579", "₹90,00,000", "₹12,34,56,789", "-₹16,48,065"]
