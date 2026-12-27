@@ -263,6 +263,10 @@ def test_a_calculators_inputs_sit_on_the_first_sheet_and_drive_it(tmp_path):
         ahead = sum(85 * 12 * 1.03 ** k for k in range(15)) - 9000 - 1100
         assert got["figures"]["The verdict"] == "Buy them" and got["figures"]["Paid back in year"] == "9" and got["figures"]["Ahead by then"] == f"${ahead:,.0f}"
         assert sheet.check("s.xlsx", tmp_path)["ok"]
+        up = {m.split(" ")[0]: m for m in got["moves"]}
+        assert "Price of the panels $9,000 -> $11,250" in up["Price"] and f"Ahead by then ${ahead:,.0f} -> ${ahead - 2250:,.0f}" in up["Price"] and len(up) == 5
+        from lumacode import second
+        assert "Price of the panels $9,000 -> $11,250" in second.inside(str(tmp_path / "s.xlsx"), str(tmp_path))
     for change, said in ((lambda d: d["inputs"].append({"label": "price of the panels", "value": 1}), "used twice"), (lambda d: d["inputs"][0].update(value="9000"), "starting figure"),
                          (lambda d: d["kpis"][0].update(formula="=Inputs[Prize]"), "no input 'Prize'")):
         bad = json.loads(json.dumps(spec)); change(bad["sheets"][0])

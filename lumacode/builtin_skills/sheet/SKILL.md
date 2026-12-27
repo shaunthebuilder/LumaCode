@@ -121,7 +121,9 @@ The figures to change sit on the first sheet, in yellow, beside the answer. Give
 - **Count the one-off costs, as inputs and in the sums, never as a note that says they were left out**: what it costs to get in (tax, fees, fitting), what it costs to get out (selling, closing), then upkeep, yearly tax, and what the money would have earned elsewhere. For a flat that is stamp duty and registration, brokerage, moving, property tax and the selling cost. Without them the verdict is wrong.
 - **Doubt an answer that comes too easily.** If the dear option wins from year 1, or the lines never cross, something is missing. Find it before you hand it over.
 - One main chart: the two sides as two lines, or the gap as one, so the crossing point is plain. Rows go one past the largest `max` anyone can type (30 years: 30 rows).
-- **Test it before you hand it over**: work the answer out separately with a short script for the starting figures and for two very different sets. Then say in the reply what flips the answer.
+- **Both sides spend the same money.** Whoever pays less in a year puts the difference aside, and it grows: the renter's pot gains (cost of owning − rent), the owner's gains the reverse. Get that sign wrong and the verdict is wrong.
+- **Read `moves` in what `sheet_build` returns.** It raises each yellow cell and shows what the answer does. Say to yourself what should happen in real life: a higher rent makes buying better, a higher price or loan rate makes it worse. If one goes the wrong way or nothing changes, a sum is wrong: fix it and build again. Use it for "what flips the answer" in the reply too.
+- **Work the starting answer out once more** with a short script, never with test workbooks: only the finished one may be in their folder.
 
 ## Spec: a tracker or plan
 

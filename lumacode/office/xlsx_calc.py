@@ -77,22 +77,27 @@ def cells(path: str | Path) -> dict[tuple[str, str], dict]:
 
 def recalc(path: str | Path, timeout: int = 90) -> dict[tuple[str, str], dict] | None:
     """cells() of a freshly calculated copy. None when LibreOffice is missing or can't open the file."""
+    return recalc_all([path], timeout)[0]
+
+
+def recalc_all(paths: list, timeout: int = 90) -> list[dict | None]:
+    """recalc() of several files with one start of LibreOffice, which is what takes the time."""
     exe = soffice()
-    if not exe:
-        return None
+    if not exe or not paths:
+        return [None] * len(paths)
     with tempfile.TemporaryDirectory() as tmp:
-        src, out = Path(tmp) / "in.xlsx", Path(tmp) / "out"
-        with zipfile.ZipFile(path) as z, zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as o:
-            for n in z.namelist():
-                b = z.read(n)
-                if n == "docProps/app.xml":
-                    b = re.sub(rb"<Application>[^<]*</Application>", b"<Application>LumaCode</Application>", b)
-                o.writestr(n, STORED.sub(rb"\1", b) if n.startswith("xl/worksheets/") else b)
+        out, srcs = Path(tmp) / "out", [Path(tmp) / f"in{i}.xlsx" for i in range(len(paths))]
+        for path, src in zip(paths, srcs):
+            with zipfile.ZipFile(path) as z, zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as o:
+                for n in z.namelist():
+                    b = z.read(n)
+                    if n == "docProps/app.xml":
+                        b = re.sub(rb"<Application>[^<]*</Application>", b"<Application>LumaCode</Application>", b)
+                    o.writestr(n, STORED.sub(rb"\1", b) if n.startswith("xl/worksheets/") else b)
         try:
             subprocess.run([exe, f"-env:UserInstallation={(Path(tmp) / 'lo').as_uri()}", "--headless", "--convert-to",
-                            "xlsx:Calc MS Excel 2007 XML", "--outdir", str(out), str(src)],
+                            "xlsx:Calc MS Excel 2007 XML", "--outdir", str(out), *map(str, srcs)],
                            capture_output=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
-            return None
-        made = out / "in.xlsx"
-        return cells(made) if made.exists() else None
+            return [None] * len(paths)
+        return [cells(out / f.name) if (out / f.name).exists() else None for f in srcs]

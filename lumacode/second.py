@@ -224,7 +224,9 @@ def inside(path: str, root: str) -> str:
             return "\n".join(x for x in (" ".join(q.split()) for q in html.unescape(re.sub(r"<[^>]+>", "\n", t)).splitlines()) if x)[:FILE_CAP]
         if ext == ".xlsx":
             from .office import sheet_edit
-            return json.dumps(sheet_edit.read(str(p), root), ensure_ascii=False)[:FILE_CAP]
+            t, m = json.dumps(sheet_edit.read(str(p), root), ensure_ascii=False)[:FILE_CAP], Path(root) / ".luma/sheets" / f"{p.name}.moves.txt"
+            return (("[Each yellow cell raised in turn, and what the answer does. Does any go the opposite way from real life, such as a higher rent "
+                     "making buying look worse? Then a sum is backwards and the verdict is wrong]\n" + m.read_text() + "\n\n") if m.is_file() else "") + t
     except Exception as e:  # unreadable: the reader judges the reply alone
         log.info("can't read %s: %s", p.name, e)
     return ""

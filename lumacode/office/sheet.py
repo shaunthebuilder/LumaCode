@@ -10,6 +10,7 @@ Spec: {"title", "theme"?, "author"?, "currency"?, "sheets": [{"name", "type", ..
   notes: {"blocks": [{"heading"?, "text"?, "items"?: [str]}]}"""
 from __future__ import annotations
 
+import copy
 import csv
 import math
 import re
@@ -463,8 +464,47 @@ def build(spec_path, out_path, root=None) -> dict:
         book = _write(spec, tmp, root, {k: c["value"] for k, c in (got or {}).items() if c["formula"] is not None})
     if got is None:
         book.warnings.append("LibreOffice could not work out the formulas; previews show 0 until Excel opens the file")
+    moves = _moves(spec, root, book.figures) if got is not None else []
+    note = safe(f".luma/sheets/{out.name}.moves.txt", root or out.parent)   # the second reader reads it too
+    if moves:
+        note.parent.mkdir(parents=True, exist_ok=True); note.write_text("\n".join(moves))
+    else:
+        note.unlink(missing_ok=True)
     return {"path": str(out), "sheets": [s["name"] for s in spec["sheets"]], "warnings": mended + book.warnings, **kept,
-            **({"figures": book.figures} if got is not None and book.figures else {})}
+            **({"figures": book.figures} if got is not None and book.figures else {}),
+            **({"moves": moves, "moves_say": "Each line raises one yellow cell and shows the answer. Is every direction what you'd expect "
+                "in real life? One that goes the wrong way (a higher rent making buying look worse) means a sum is backwards: fix it first"} if moves else {})}
+
+
+def _moves(spec: dict, root, before: dict) -> list[str]:
+    """What each number in a calculator's yellow cells does to its key figures when it goes up by a quarter."""
+    tries = []
+    for n, s in enumerate(spec["sheets"]):
+        for k, i in enumerate(s.get("inputs") or []):
+            v = i["value"]
+            if i.get("format", "number") in ("text", "date") or i.get("options") or not isinstance(v, (int, float)) or isinstance(v, bool):
+                continue
+            up = v * 1.25 if v > 0 else 0.05 if i.get("format") == "percent" else v + 1
+            up = max(v + 1, round(up)) if i.get("format") == "int" else up
+            if isinstance(i.get("max"), (int, float)) and up > i["max"]:
+                up = i["max"]
+            if up == v:
+                continue
+            new = copy.deepcopy(spec); new["sheets"][n]["inputs"][k]["value"] = up
+            tries.append((s, i, up, new))
+    out, cur = [], spec.get("currency", "")
+    with tempfile.TemporaryDirectory() as tmp:
+        files = [Path(tmp) / f"{j}.xlsx" for j in range(len(tries))]
+        for f, t in zip(files, tries):
+            _write(t[3], f, root)
+        for (s, i, up, new), got in zip(tries, xlsx_calc.recalc_all(files)):
+            if got is None:
+                continue
+            after = _write(new, Path(tmp) / "again.xlsx", root, {k: c["value"] for k, c in got.items() if c["formula"] is not None}).figures
+            said = [f"{l} {before.get(l)} -> {after.get(l)}" for l in (k["label"] for k in s.get("kpis") or []) if before.get(l) != after.get(l)]
+            kind = i.get("format", "number")
+            out.append(f"{i['label']} {_shown(i['value'], kind, cur)} -> {_shown(up, kind, cur)}: " + ("; ".join(said[:4]) or "NOTHING CHANGES, so no figure uses it"))
+    return out
 
 
 def check(path, root=None) -> dict:
