@@ -224,3 +224,15 @@ def test_an_email_gets_the_voice_and_its_examples_at_once(home):
     assert crafts.preamble("Draft a reply to Ana", picked, home) == ("", [])
     pre, picked = crafts.preamble("Make a deck on sales", [], home)
     assert "call the skill tool with name myvoice" in pre and "myvoice" not in picked
+
+
+@pytest.mark.parametrize("ask, want", [
+    ("Make a one-page poster for our lift about the bins", ["poster"]),
+    ("Design a flyer for the school fair", ["poster"]),
+    ("Make a simple tea timer for my phone", ["webapp"]),
+    ("Make one slide that shows why crows are the weirdest animal", ["showcase"]),
+    ("Make a slide on the customer animals survey for the board", ["deck"]),
+    ("What is a certificate of deposit?", ["poster"][:0]),
+])
+def test_small_everyday_things_get_the_right_guide(ask, want):
+    assert crafts.detect(ask) == want

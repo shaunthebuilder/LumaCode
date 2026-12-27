@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lumacode import config, skills
 
-ORDER = ("CleanUp", "deck", "showcase", "doc", "sheet", "study", "email", "game", "explorable", "page", "webapp", "macapp", "research")
+ORDER = ("CleanUp", "deck", "showcase", "doc", "sheet", "study", "email", "game", "explorable", "poster", "page", "webapp", "macapp", "research")
 MAX_PER_PROMPT = 2
 VOICE_CRAFTS = {"deck", "doc", "email"}
 
@@ -20,6 +20,7 @@ _WORDS = {
     "study": r"study page|quiz|revision|worksheet|exam prep|teach me|grade \d+",
     "game": r"games?|arcade|shooter|platformer|gameplay",
     "explorable": r"interactive|simulations?|simulator|explorable|animated explainer|play(?:ing)? (?:around )?with",
+    "poster": r"posters?|flyers?|leaflets?|(?:printed|printable) (?:sign|notice|card)",
     "page": r"(?<![-\d]page )(?:web ?pages?|web ?sites?|landing page|invitation|itinerary)|(?:an?|one|single|the|this|beautiful|nice|lovely|simple|little|small|\w+ful) page(?! (?:word|doc\w*|memo|report|pdf|summary|brief|note|letter|cv|resume))",
     "webapp": r"web app|webpage|html|artifact|dashboard",
     "macapp": r"swiftui|mac app|menu-bar|menubar|macos app",
@@ -37,14 +38,15 @@ EXT = {".pptx": "deck", ".docx": "doc", ".xlsx": "sheet", ".xlsm": "sheet", ".xl
 _VERB = r"make|build|creat|prepar|produc|design|updat|edit|revis|fix|chang|add|turn|convert|generat"
 MADE_TOO = {k: re.compile(rf"\b(?:{_VERB})\w*\b(?:(?!\be-?mail|\bletter|\bmessage)[^.?!\n]){{0,60}}\b(?:{v})\b", re.I) for k, v in _WORDS.items()}
 # Everyday words that name a thing to make only after a word for making it: "which app is best?" is a question.
-LOOSE = {"webapp": re.compile(rf"\b(?:{_VERB})\w*\b[^.?!\n]{{0,60}}\b(?:apps?|calculator|planner)\b", re.I)}
+LOOSE = {"poster": re.compile(rf"\b(?:{_VERB})\w*\b[^.?!\n]{{0,60}}\bcertificates?\b", re.I),
+         "webapp": re.compile(rf"\b(?:{_VERB})\w*\b[^.?!\n]{{0,60}}\b(?:apps?|calculator|planner|timer|stopwatch|counter|metronome)\b", re.I)}
 MADE_TOO["research"] = re.compile(r"\b(?:research|cite|look up|find out)\b", re.I)
 
 
 # A deck about a subject (volcanoes, jazz, the Mughals), made to be looked at, isn't a case for a decision. It gets the
 # picture-led guide. Words of work, or a file to work from, keep the business one.
 _LOOKED_AT = re.compile(r"\b(?:beautiful\w*|stunning|gorgeous|visual\w*|illustrat\w*|images?|photos?|photographs?|pictures?|themed?|cinematic|immersive|curious|curiosity|"
-                        r"intrigu\w*|inspir\w*|fascinat\w*|wonder|kids?|child\w*|school|class|birthday|family|for my (?!team|boss|manager|clients?|colleagues?|company|work)\w+|friends|history of|story of|(?:\d+|[a-z]+)[- ]year[- ]old)\b", re.I)
+                        r"animals?|planets?|oceans?|universe|outer space|dinosaurs?|(?:strangest|weirdest|coolest|deadliest|most amazing)|intrigu\w*|inspir\w*|fascinat\w*|wonder|kids?|child\w*|school|class|birthday|family|for my (?!team|boss|manager|clients?|colleagues?|company|work)\w+|friends|history of|story of|(?:\d+|[a-z]+)[- ]year[- ]old)\b", re.I)
 _WORK = re.compile(r"\b(?:leadership|board|budget|steerco|stakeholders?|clients?|customers?|investors?|roadmap|proposal|recommend\w*|approv\w*|quarter\w*|kpis?|revenue|"
                    r"strategy|business case|sales|okrs?|team|executives?|status update|brief\.md|notes\.md)\b", re.I)
 
@@ -83,10 +85,12 @@ def detect(text: str, attachments=(), chat: bool = False) -> list[str]:
     # One guide for one page: something to play with, then a tool, then something to read.
     if "explorable" in hits:
         hits -= {"webapp", "page"}
+    elif "poster" in hits:
+        hits -= {"webapp", "page"}
     elif "webapp" in hits:
         hits.discard("page")
     if hits & {"deck", "showcase", "doc", "sheet", "study"}:
-        hits -= {"page", "webapp", "explorable"} if not MADE_TOO["webapp"].search(ask) else {"page", "explorable"}
+        hits -= {"page", "webapp", "explorable", "poster"} if not MADE_TOO["webapp"].search(ask) else {"page", "explorable", "poster"}
     if "deck" in hits and not FILE_NAME.search(asking(text)) and showcase(ask, attachments):
         hits = (hits - {"deck", "study"}) | {"showcase"}
     return [k for k in ORDER if k in hits]
