@@ -333,9 +333,10 @@ def _sheets(shots: list, phones: list, out: Path) -> list[str]:
         if p["kind"] == "end":
             continue
         name = {"cover": "cover", "quiz": "quiz"}.get(p["kind"], p["title"][:44])
-        pick = pics if len(pics) < 3 else [pics[0], pics[-1]] if p["control"] == "pick" else [pics[1], pics[-1]]
-        when = {"slide": ["start", "end"], "press": ["just after the press", "at the end"], "pick": ["first choice", "last choice"]}.get(p["control"], ["", "a moment later"])
-        rows.append([(f"{name}: {when[i]}" if when[i] else name, x, 640, 400) for i, x in enumerate(pick[:2])])
+        at = list(range(len(pics))) if len(pics) < 4 else [0, 1, len(pics) - 1]
+        when = {"slide": ["start", "end"], "press": ["before the press", "just after it", "at the end"], "pick": [f"choice {i + 1}" for i in range(len(pics))]}.get(p["control"], ["", "a moment later"])
+        size = (640, 400) if len(at) < 3 else (424, 265)
+        rows.append([(f"{name}: {when[i]}" if when[i] else name, pics[i], *size) for i in at])
     files = [str(_rows(rows[i:i + 4], out / f"explainer-{i // 4 + 1}.jpg")) for i in range(0, len(rows), 4)]
     for i, row in enumerate(rows, 1):  # one by one, for first_look
         _rows([row], out / f"part-{i:02}.jpg")
@@ -345,7 +346,7 @@ def _sheets(shots: list, phones: list, out: Path) -> list[str]:
 
 
 # ---- fresh eyes --------------------------------------------------------------------------------------------------------
-_LOOK = """These are pictures from a web page that explains something to ten-year-olds with 3D scenes. Each picture shows one part twice: on the left its scene before the reader uses the control, on the right after. You have never seen the page before. Below are its words.
+_LOOK = """These are pictures from a web page that explains something to ten-year-olds with 3D scenes. Each picture shows one part twice: on the left its scene before the reader uses the control, on the right after. Three pictures are before a button is pressed, just after, and at the end, or one for each choice. You have never seen the page before. Below are its words.
 
 Look at one picture at a time. Name to yourself what is really drawn, then compare that with the words and the labels:
 - Does each label's dot sit on the thing the label names?

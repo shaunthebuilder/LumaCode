@@ -160,3 +160,12 @@ def test_writing_in_a_scene_can_be_read():
     side = min(x - sign["x0"], sign["x1"] - x) / (sign["x1"] - sign["x0"])
     edge = min(y - sign["y0"], sign["y1"] - y) / (sign["y1"] - sign["y0"])
     assert min(side, edge) < 0.15
+
+
+def test_words_hidden_in_a_scene_are_reported():
+    src = """X.scene("in", { scene(s) { s.cell({ size: 1.2 }); s.bubble({ text: "Too weak to hurt", at: [1.2, 0.6, 0] }); } });
+    X.scene("out", { scene(s) { s.cell({ size: 1.2 }); s.bubble({ text: "Too weak to hurt", at: [2.4, 2.2, 1] }); } });
+    X.scene("load", { scene(s) { s.pulleys({ lines: 2, load: "20 kg" }).lift(0.4); } });"""
+    hidden, plain, load = explain.stills(src, [{"name": n} for n in ("in", "out", "load")])
+    assert any('"Too weak to hurt" is partly behind the cell' in x for x in hidden["odd"])
+    assert plain["odd"] == [] == load["odd"]   # a machine's own ropes and label are its own business

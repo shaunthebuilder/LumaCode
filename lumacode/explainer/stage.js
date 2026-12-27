@@ -32,6 +32,9 @@ K.LOOKS = {
 /* The studio comes in soft colours, one after another through a page. */
 Object.entries({ sand: ["#f9ead0", "#eccf9f", "#fff6e2", "#8a5a2a"], ice: ["#dcf0f8", "#a9d6e8", "#f4fcff", "#2f6c86"], blush: ["#fde3d8", "#f4b9a4", "#fff3ec", "#94452c"], mint: ["#def3e0", "#abdab7", "#f6fff4", "#2f7550"], butter: ["#fff2c4", "#f8d679", "#fffbe6", "#8a6413"], lilac: ["#ebe4fa", "#c6b5ec", "#fbf8ff", "#5a4690"] }).forEach(([k, [top, bottom, glow, shade]]) => { K.LOOKS[k] = { ...K.LOOKS.studio, top, bottom, glow, shade }; });
 K.TINTS = ["sand", "ice", "blush", "mint", "butter", "lilac"];
+/* The lab's deep colours do the same. */
+Object.entries({ night: ["#0c1a3c", "#050a1a", "#1d5fa8", "#58d6ff", "#0d1732"], plum: ["#24103c", "#0d0518", "#7a3fb0", "#d79bff", "#201033"], lagoon: ["#07303a", "#021217", "#14909a", "#6ff0ea", "#08252c"], wine: ["#360f26", "#13040d", "#a83560", "#ff9dbd", "#2b0d1f"], moss: ["#0c3024", "#03120c", "#239164", "#8ff5c0", "#0b271d"], indigo: ["#1a1650", "#080620", "#4d43c4", "#a3a0ff", "#151240"] }).forEach(([k, [top, bottom, glow, rim, card]]) => { K.LOOKS[k] = { ...K.LOOKS.lab, top, bottom, glow, rim: [rim, 2.2], card }; });
+K.DEEPS = ["night", "plum", "lagoon", "wine", "moss", "indigo"];
 
 /* ---------- renderer ---------- */
 const canvas = (K.canvas = document.createElement("canvas")); canvas.id = "stage"; canvas.setAttribute("aria-hidden", "true");
