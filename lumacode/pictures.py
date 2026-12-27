@@ -247,8 +247,10 @@ async def find(wanted, root, use: str = "a presentation or page", folder: str = 
             if len(cs) < 2:
                 have = {c["page"] for c in cs}
                 try: cs = cs + [c for c in candidates(w["query"], get=get) if c["page"] not in have][:EACH - len(cs)]
-                except ValueError:
-                    if not cs: raise
+                except ValueError as e:
+                    if not cs and w.get("article"):
+                        raise ValueError(f"no usable picture in an article called {w['article']}, and the search is busy. Name a broader or better-known article that shows it, such as the town, the species or the maker")
+                    if not cs: raise e
             thumbs = []
             for c in cs:
                 try: thumbs.append(get(c["small"]))

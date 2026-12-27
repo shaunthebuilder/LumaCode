@@ -59,6 +59,11 @@ def test_no_such_article_falls_back_to_a_search(tmp_path, monkeypatch):
     assert find([{"name": "a", "query": "sun", "article": "Nowhere"}], tmp_path, monkeypatch)["pictures"][0]["others"] == ["2. better"]
 
 
+def test_a_missing_article_and_a_busy_search_say_what_to_do(tmp_path, monkeypatch):
+    monkeypatch.setattr(pictures.time, "sleep", lambda s: None)
+    assert "broader" in find([{"name": "a", "query": "busy", "article": "Nowhere"}], tmp_path, monkeypatch)["pictures"][0]["problem"]
+
+
 def test_too_small_too_wide_and_moving_pictures_are_left_out():
     assert [c["title"] for c in pictures.candidates("sun", get=commons)] == ["good", "better"]
 
