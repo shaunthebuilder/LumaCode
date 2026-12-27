@@ -140,3 +140,28 @@ def test_a_missing_picture_is_named(tmp_path):
     ("Make a deck on our hiring plan", "deck")])
 def test_which_guide_a_deck_gets(ask, want):
     assert [c for c in crafts.detect(ask) if c in ("deck", "showcase")] == [want]
+
+
+@pytest.mark.parametrize("ask,want", [
+    ("Plan a weekend in Goa and make it a beautiful page for my phone", ["page"]),
+    ("Make something interactive that shows how a lock works", ["explorable"]),
+    ("Build a page where I can play with a guitar string", ["explorable"]),
+    ("Build a small app that helps me plan dinners", ["webapp"]),
+    ("Make a SwiftUI menu bar app", ["macapp"]),
+    ("A game with levels in a web page", ["game"]),
+    ("Make a two-page Word document on tea", ["doc"]),
+    ("Which app is best for notes?", []), ("What does page 4 say?", []), ("Make a one page summary of this", [])])
+def test_which_guide_a_page_gets(ask, want):
+    assert crafts.detect(ask) == want
+
+
+def test_a_page_gets_a_copy_with_its_pictures_inside(tmp_path):
+    (tmp_path / "images").mkdir(); (tmp_path / "images/a.jpg").write_bytes(jpeg())
+    page = tmp_path / "trip.html"
+    page.write_text('<img src="images/a.jpg"><div style="background:url(images/a.jpg)"></div><img src="https://x.y/b.jpg"><img src="../../etc/c.png">')
+    out = pictures.one_file(page, tmp_path)
+    t = out.read_text()
+    assert out.name == "trip-one-file.html" and t.count("data:image/webp;base64,") == 2 and "https://x.y/b.jpg" in t and "../../etc/c.png" in t
+    assert "images/a.jpg" in page.read_text() and pictures.one_file(out, tmp_path) is None
+    page.write_text("<p>no pictures</p>")
+    assert pictures.one_file(page, tmp_path) is None

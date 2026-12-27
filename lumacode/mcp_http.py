@@ -721,6 +721,11 @@ async def _make(sess, name: str, args: dict) -> str | list[dict]:
             raise
         except Exception as e:
             raise ValueError(f"app_check failed: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+        if path and not mac and not command and path.lower().endswith((".html", ".htm")):
+            from . import pictures
+            one = await asyncio.to_thread(pictures.one_file, appcheck.safe(path, root), root)
+            if one:
+                r["one_file"] = f"{one.name}: the same page with its pictures inside, made again at every check. Send or share this one; edit the other"
         picture = r.get("screenshot") or r.get("sheet")
         if picture:
             await sess.emit("artifact", {"path": picture, "kind": "png", "source": path or ""})

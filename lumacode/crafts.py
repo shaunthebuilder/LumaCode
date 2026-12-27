@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lumacode import config, skills
 
-ORDER = ("CleanUp", "deck", "showcase", "doc", "sheet", "study", "email", "game", "webapp", "macapp", "research")
+ORDER = ("CleanUp", "deck", "showcase", "doc", "sheet", "study", "email", "game", "explorable", "page", "webapp", "macapp", "research")
 MAX_PER_PROMPT = 2
 VOICE_CRAFTS = {"deck", "doc", "email"}
 
@@ -19,6 +19,8 @@ _WORDS = {
     "email": r"emails?|e-mails?|reply to|draft a reply|thread\.txt|letters?|(?:teams|slack|whatsapp) message|message to",
     "study": r"study page|quiz|revision|worksheet|exam prep|teach me|grade \d+",
     "game": r"games?|arcade|shooter|platformer|gameplay",
+    "explorable": r"interactive|simulations?|simulator|explorable|animated explainer|play(?:ing)? (?:around )?with",
+    "page": r"(?<![-\d]page )(?:web ?pages?|web ?sites?|landing page|invitation|itinerary)|(?:an?|one|single|the|this|beautiful|nice|lovely|simple|little|small|\w+ful) page(?! (?:word|doc\w*|memo|report|pdf|summary|brief|note|letter|cv|resume))",
     "webapp": r"web app|webpage|html|artifact|dashboard",
     "macapp": r"swiftui|mac app|menu-bar|menubar|macos app",
     "research": r"research|cite|sources|latest|what changed",
@@ -34,6 +36,8 @@ EXT = {".pptx": "deck", ".docx": "doc", ".xlsx": "sheet", ".xlsm": "sheet", ".xl
 # "Write an email about the deck" makes an email; "make a deck and an email about it" makes both.
 _VERB = r"make|build|creat|prepar|produc|design|updat|edit|revis|fix|chang|add|turn|convert|generat"
 MADE_TOO = {k: re.compile(rf"\b(?:{_VERB})\w*\b(?:(?!\be-?mail|\bletter|\bmessage)[^.?!\n]){{0,60}}\b(?:{v})\b", re.I) for k, v in _WORDS.items()}
+# Everyday words that name a thing to make only after a word for making it: "which app is best?" is a question.
+LOOSE = {"webapp": re.compile(rf"\b(?:{_VERB})\w*\b[^.?!\n]{{0,60}}\b(?:apps?|calculator|planner)\b", re.I)}
 MADE_TOO["research"] = re.compile(r"\b(?:research|cite|look up|find out)\b", re.I)
 
 
@@ -59,7 +63,7 @@ def asking(text: str) -> str:
 def detect(text: str, attachments=(), chat: bool = False) -> list[str]:
     """chat: there's no project folder, so a "report" or "proposal" is text in the chat unless a Word file is asked for."""
     ask = FILE_NAME.sub("", asking(text))
-    hits = {k for k, rx in PATTERNS.items() if rx.search(ask)}
+    hits = {k for k, rx in PATTERNS.items() if rx.search(ask)} | {k for k, rx in LOOSE.items() if rx.search(ask)}
     if "email" in hits:
         hits = {k for k in hits if k == "email" or MADE_TOO[k].search(ask)}
     if chat and "doc" in hits and not WORD_FILE.search(ask):
@@ -71,8 +75,18 @@ def detect(text: str, attachments=(), chat: bool = False) -> list[str]:
         hits = {EXT[Path(n).suffix] for n in names if Path(n).suffix in EXT}
     if "game" in hits:  # the game guide covers the page itself; the web guide's forms and columns work against it
         hits.discard("webapp")
+        hits -= {"explorable", "page"}
         if "macapp" in hits:
             hits.discard("game")
+    if "macapp" in hits:
+        hits -= {"webapp", "page", "explorable"}
+    # One guide for one page: something to play with, then a tool, then something to read.
+    if "explorable" in hits:
+        hits -= {"webapp", "page"}
+    elif "webapp" in hits:
+        hits.discard("page")
+    if hits & {"deck", "showcase", "doc", "sheet", "study"}:
+        hits -= {"page", "webapp", "explorable"} if not MADE_TOO["webapp"].search(ask) else {"page", "explorable"}
     if "deck" in hits and not FILE_NAME.search(asking(text)) and showcase(ask, attachments):
         hits = (hits - {"deck", "study"}) | {"showcase"}
     return [k for k in ORDER if k in hits]

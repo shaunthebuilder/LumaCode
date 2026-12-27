@@ -255,3 +255,36 @@ async def find(wanted, root, use: str = "a presentation or page", folder: str = 
         look = Path(root).resolve() / ".luma" / "render" / "pictures.jpg"; look.parent.mkdir(parents=True, exist_ok=True)
         look.write_bytes(await asyncio.to_thread(lambda: sheet([(Path(root) / r["path"]).read_bytes() for r in good], 360, [r["name"][:22] for r in good])))
     return {"pictures": rows, "look": str(look) if look else None}
+
+
+_SRC = re.compile(r"""(?P<a>(?:src|href|poster)\s*=\s*["']|url\(\s*["']?)(?P<p>(?!data:|https?:|//|#)[^"')\s?#]+\.(?:jpe?g|png|webp|gif|svg))(?=["')\s?#])""", re.I)
+
+
+def one_file(page: Path, root, cap: int = 14 * 1024 * 1024) -> Path | None:
+    """A copy of a page with its local pictures inside, so that it can be sent to a phone on its own. None when it has none."""
+    import base64
+    from PIL import Image
+    root, page, seen, total = Path(root).resolve(), Path(page), {}, 0
+    if page.stem.endswith("-one-file") or page.stat().st_size > 3_000_000:
+        return None
+    def put(m):
+        nonlocal total
+        f = (page.parent / urllib.parse.unquote(m["p"])).resolve()
+        if f not in seen:
+            seen[f] = None
+            if f.is_file() and f.is_relative_to(root) and f.suffix.lower() == ".svg":
+                seen[f] = "data:image/svg+xml;base64," + base64.b64encode(f.read_bytes()).decode()
+            elif f.is_file() and f.is_relative_to(root):
+                with Image.open(f) as im:
+                    clear, buf = im.mode in ("RGBA", "LA", "P"), io.BytesIO()
+                    im = im.convert("RGBA" if clear else "RGB"); im.thumbnail((1400, 1400))
+                    im.save(buf, "WEBP", quality=80)
+                seen[f] = "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode()
+            total += len(seen[f] or "")
+        return m["a"] + seen[f] if seen[f] else m[0]
+    try: text = _SRC.sub(put, page.read_text())
+    except (OSError, ValueError): return None
+    if not any(seen.values()) or total > cap:
+        return None
+    out = page.with_name(page.stem + "-one-file.html"); out.write_text(text)
+    return out
