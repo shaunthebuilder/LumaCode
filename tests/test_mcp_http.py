@@ -132,3 +132,16 @@ def test_the_browser_has_its_own_server(proj):
     assert calls == [("open", "https://a.example", False), ("click", {"ref": 3, "text": None, "key": None, "direction": None})]
     assert mcp_http.browser_tool("mcp__web__browser_act") == "browser_act" and mcp_http.browser_tool("browser_open") == "browser_open"
     assert mcp_http.browser_tool("mcp__evil__browser_act") is None and mcp_http.browser_tool("read_file") is None
+
+
+def test_a_stuck_tool_gives_up_before_qwen_code_does(proj, monkeypatch):
+    async def stuck(sess, args): await asyncio.sleep(30)
+    monkeypatch.setattr(mcp_http, "_pictures", stuck)
+    monkeypatch.setattr(mcp_http, "LONGEST", 0.2)
+    s = FakeSess(proj)
+    async def go():
+        a = await mcp_http.handle(s, rpc(1, "tools/call", {"name": "find_pictures", "arguments": {}}))
+        return a, await mcp_http.handle(s, rpc(2, "tools/list"))
+    a, b = asyncio.run(go())
+    assert a["result"]["isError"] and "was stopped" in a["result"]["content"][0]["text"] and b["result"]["tools"]
+    assert 900_000 < mcp_http.QWEN_WAITS   # photo reading's own limit

@@ -190,3 +190,17 @@ def test_a_page_gets_a_copy_with_its_pictures_inside(tmp_path):
     assert "images/a.jpg" in page.read_text() and pictures.one_file(out, tmp_path) is None
     page.write_text("<p>no pictures</p>")
     assert pictures.one_file(page, tmp_path) is None
+
+
+def test_a_stuck_picture_does_not_cost_the_others(tmp_path, monkeypatch):
+    import time
+    monkeypatch.setattr(pictures, "WHOLE", 1.5)
+    async def pick(*a): return [1]
+    monkeypatch.setattr(pictures, "choose", pick)
+    def get(u, **k):
+        if "stuck" in u: time.sleep(4)
+        return commons(u)
+    t0 = time.monotonic()
+    async def go(): return await pictures.find([{"name": "a", "query": "sun"}, {"name": "b", "query": "stuck"}], tmp_path, get=get), time.monotonic() - t0
+    r, took = asyncio.run(go())
+    assert r["pictures"][0]["path"] and "too slow" in r["pictures"][1]["problem"] and took < 3.5

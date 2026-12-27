@@ -826,6 +826,10 @@ def _plan_items(args: dict) -> list[dict]:
     return out
 
 
+LONGEST = 240          # seconds any call but photo reading may take. Once one outlives Qwen Code's own limit, all our tools vanish from the chat
+QWEN_WAITS = 960_000   # that limit, in ms: longer than photo reading (900 s)
+
+
 async def handle(sess, msg: dict) -> dict | None:
     """One JSON-RPC message. `sess` needs .meta['dir'], .plan and async .emit(kind, data)."""
     mid, method = msg.get("id"), msg.get("method")
@@ -859,25 +863,27 @@ async def handle(sess, msg: dict) -> dict | None:
                     await sess.emit("memory", {k: r[k] for k in ("id", "status", "section", "line", "where")})
                 text = r["message"]
             elif name in DECK_TOOLS:
-                text = await _deck(sess, name, args)
+                text = await asyncio.wait_for(_deck(sess, name, args), LONGEST)
             elif name in DRAFT_TOOLS:
                 text = await drafts.call(sess, args)
             elif name in WEB_TOOLS:
-                text = await _web(sess, name, args)
+                text = await asyncio.wait_for(_web(sess, name, args), LONGEST)
             elif name in PICTURE_TOOLS:
-                text = await _pictures(sess, args)
+                text = await asyncio.wait_for(_pictures(sess, args), LONGEST)
             elif name in IMAGE_TOOLS:
                 text = await _image(sess, name, args)
             elif name in MAKE_TOOLS:
-                text = await _make(sess, name, args)
+                text = await asyncio.wait_for(_make(sess, name, args), LONGEST)
             elif name in VISION_TOOLS:
-                text = await _visual(sess, args)
+                text = await asyncio.wait_for(_visual(sess, args), LONGEST)
             elif name in DOC_TOOLS:
-                text = await _doc(sess, name, args)
+                text = await asyncio.wait_for(_doc(sess, name, args), LONGEST)
             elif name in SHEET_TOOLS:
-                text = await _sheet(sess, name, args)
+                text = await asyncio.wait_for(_sheet(sess, name, args), LONGEST)
             else:
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unknown tool {name}"}}
+        except asyncio.TimeoutError:
+            return ok({"content": [{"type": "text", "text": f"rejected: {name} took too long and was stopped. Try once more with less in one call"}], "isError": True})
         except ValueError as e:
             return ok({"content": [{"type": "text", "text": f"rejected: {e}"}], "isError": True})
         return ok({"content": text if isinstance(text, list) else [{"type": "text", "text": text}], "isError": False})

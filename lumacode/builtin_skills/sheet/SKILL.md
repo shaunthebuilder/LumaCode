@@ -99,16 +99,17 @@ The figures to change sit on the first sheet, in yellow, beside the answer. Give
        {"label": "Ahead by then", "formula": "=INDEX(Years[Ahead by],MATCH(Inputs[Years to compare],Years[Year],0))", "format": "money"}],
      "inputs": [
        {"label": "Price of the panels", "value": 9000, "format": "money", "min": 0},
+       {"label": "Fitting and permits", "value": 1100, "format": "money", "min": 0},
        {"label": "Power bill saved a month", "value": 85, "format": "money", "note": "Look at last year's bills"},
        {"label": "Bills rise each year", "value": 0.03, "format": "percent", "min": -0.1, "max": 0.3},
        {"label": "Years to compare", "value": 15, "format": "int", "min": 1, "max": 30}],
      "charts": [{"title": "Money ahead or behind, year by year", "type": "line", "from": "Years", "by": "Year", "values": ["Ahead by"]}],
-     "notes": ["Ahead by is all the bills saved so far, less the price."]},
+     "notes": ["Ahead by is all the bills saved so far, less the price and the fitting."]},
     {"name": "Years", "type": "table", "title": "Year by year", "source": "Worked out from the yellow cells on the first sheet",
      "columns": [
        {"name": "Year", "format": "int"},
        {"name": "Saved this year", "format": "money", "formula": "=Inputs[Power bill saved a month]*12*(1+Inputs[Bills rise each year])^([@Year]-1)"},
-       {"name": "Ahead by", "format": "money", "formula": "=SUMIFS([Saved this year],[Year],\"<=\"&[@Year])-Inputs[Price of the panels]"}],
+       {"name": "Ahead by", "format": "money", "formula": "=SUMIFS([Saved this year],[Year],\"<=\"&[@Year])-Inputs[Price of the panels]-Inputs[Fitting and permits]"}],
      "rows": [[1], [2], [3], [4], [5], [6], [7], [8], [9], [10], [11], [12], [13], [14], [15], [16], [17], [18], [19], [20], [21], [22], [23], [24], [25], [26], [27], [28], [29], [30]]}
   ]
 }
@@ -117,7 +118,8 @@ The figures to change sit on the first sheet, in yellow, beside the answer. Give
 - **The first figure is the answer in words** ("Buy them"), the second is when, the third is by how much. All of them follow the yellow cells.
 - **Every figure they said they want to change is an input**, plus each assumption that could flip the answer, with starting figures that are true for their place and time (look them up; say in the reply which are your guesses). Six to twelve is plenty. `format`: money, percent, int, number, date, text; `options` makes a list to pick from.
 - **Name inputs and columns in plain words** ("Loan rate", "Still owed"), never LoanRate or CumOut.
-- Count what people forget: one-off costs at the start and the end, tax, upkeep, what the money would have earned elsewhere.
+- **Count the one-off costs, as inputs and in the sums, never as a note that says they were left out**: what it costs to get in (tax, fees, fitting), what it costs to get out (selling, closing), then upkeep, yearly tax, and what the money would have earned elsewhere. For a flat that is stamp duty and registration, brokerage, moving, property tax and the selling cost. Without them the verdict is wrong.
+- **Doubt an answer that comes too easily.** If the dear option wins from year 1, or the lines never cross, something is missing. Find it before you hand it over.
 - One main chart: the two sides as two lines, or the gap as one, so the crossing point is plain. Rows go one past the largest `max` anyone can type (30 years: 30 rows).
 - **Test it before you hand it over**: work the answer out separately with a short script for the starting figures and for two very different sets. Then say in the reply what flips the answer.
 

@@ -418,8 +418,9 @@ class Session:
         s["model"]["chatCompression"] = {"contextPercentageThreshold": COMPACT_AT}
         s.setdefault("context", {})["autoCompactThreshold"] = COMPACT_AT
         s["mcpServers"] = {mcp_http.MCP_NAME: {"httpUrl": f"{self.address()}/mcp",
-                                               # a visual review or a game being played takes minutes, and past this the call is dropped
-                                               "trust": True, "alwaysLoadTools": True, "timeout": 240000},
+                                               # past this Qwen Code drops the call and then all our tools, so ours give up
+                                               # first: mcp_http.LONGEST, and 15 minutes for reading a chapter of photos
+                                               "trust": True, "alwaysLoadTools": True, "timeout": mcp_http.QWEN_WAITS},
                            mcp_http.WEB_NAME: {"httpUrl": f"{self.address()}/mcp-web",
                                                "trust": False, "alwaysLoadTools": True, "timeout": 120000}}
         (qh / "system.md").write_text(mcp_http.render_prompt())
@@ -490,7 +491,7 @@ class Session:
         promoted = memory.promote_auto(self.meta["dir"])
         self.tool_key = None
         qh = self._qwen_home()
-        env = dict(os.environ, QWEN_HOME=str(qh), LUMA_PROJECT=self.meta["dir"], QWEN_SYSTEM_MD=str(qh / "system.md"),
+        env = dict(os.environ, QWEN_HOME=str(qh), QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS=str(mcp_http.QWEN_WAITS), LUMA_PROJECT=self.meta["dir"], QWEN_SYSTEM_MD=str(qh / "system.md"),
                    # Wait for our MCP tools at start-up; otherwise the first model call goes out without them.
                    QWEN_CODE_LEGACY_MCP_BLOCKING="1",
                    # Installers keep their files where the sandbox lets them write. pip brings its own certificates, because

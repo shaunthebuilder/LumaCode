@@ -260,10 +260,18 @@ def test_a_calculators_inputs_sit_on_the_first_sheet_and_drive_it(tmp_path):
     names = re.findall(r'<definedName name="(\w+)"[^>]*>([^<]*)', zipfile.ZipFile(tmp_path / "s.xlsx").read("xl/workbook.xml").decode())
     assert ("Price_of_the_panels", "'Answer'!$F$9") in names and "Years_to_compare" in dict(names)
     if "figures" in got:   # LibreOffice is here
-        ahead = sum(85 * 12 * 1.03 ** k for k in range(15)) - 9000
-        assert got["figures"]["The verdict"] == "Buy them" and got["figures"]["Paid back in year"] == "8" and got["figures"]["Ahead by then"] == f"${ahead:,.0f}"
+        ahead = sum(85 * 12 * 1.03 ** k for k in range(15)) - 9000 - 1100
+        assert got["figures"]["The verdict"] == "Buy them" and got["figures"]["Paid back in year"] == "9" and got["figures"]["Ahead by then"] == f"${ahead:,.0f}"
         assert sheet.check("s.xlsx", tmp_path)["ok"]
     for change, said in ((lambda d: d["inputs"].append({"label": "price of the panels", "value": 1}), "used twice"), (lambda d: d["inputs"][0].update(value="9000"), "starting figure"),
                          (lambda d: d["kpis"][0].update(formula="=Inputs[Prize]"), "no input 'Prize'")):
         bad = json.loads(json.dumps(spec)); change(bad["sheets"][0])
         with pytest.raises(ValueError, match=said): sheet.validate(bad, tmp_path)
+
+
+@needs_soffice
+def test_rupees_are_grouped_the_indian_way(tmp_path):
+    assert [sheet._shown(v, "money", "₹") for v in (12345, 739579, 9000000, 123456789, -1648065)] == ["₹12,345", "₹7,39,579", "₹90,00,000", "₹12,34,56,789", "₹-1,648,065"]
+    spec = copy.deepcopy(SPEC); spec["currency"] = "₹"
+    spec["sheets"][0]["kpis"] = [{"label": n, "formula": f"={v}", "format": "money"} for n, v in (("a", 12345), ("b", 739579), ("c", 9000000), ("d", 123456789))]
+    assert list(make(tmp_path, spec)["figures"].values())[:4] == ["₹12,345", "₹7,39,579", "₹90,00,000", "₹12,34,56,789"]

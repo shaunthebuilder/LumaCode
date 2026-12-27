@@ -22,19 +22,25 @@ UA = "LumaCode/1.0 (desktop assistant; picture search)"
 HOSTS = ("en.wikipedia.org", "commons.wikimedia.org", "upload.wikimedia.org", "thumb.wikimedia.org")
 MOST, EACH = 16, 5         # subjects a call, candidates a subject
 SMALL, READY = 500, (1920, 1280, 960)   # widths Commons keeps ready. Others, and the originals, are refused after a few
+WHOLE = 100                # seconds a whole call may take: what is found by then is kept
 PAUSE = 8                  # the longest wait, in seconds, that a busy answer gets
 MIN_SIDE, CAP = 640, 30 * 1024 * 1024
 _TAGS = re.compile(r"<style\b.*?</style>|<[^>]+>", re.S)
 
 
-def _get(url: str, tries: int = 3) -> bytes:
+def _get(url: str, tries: int = 3, whole: float = 20) -> bytes:
     host = urllib.parse.urlparse(url).hostname
     if host not in HOSTS:
         raise ValueError(f"refused: {host}")
     for k in range(tries):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=25) as r:
-                data = r.read(CAP + 1)
+            data, t0 = b"", time.monotonic()
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=6) as r:   # now and then it says nothing at all
+                while more := r.read(1 << 18):
+                    data += more
+                    if time.monotonic() - t0 > whole:
+                        raise TimeoutError("too slow")
+                    if len(data) > CAP: break
             if len(data) > CAP:
                 raise ValueError("picture too large")
             return data
@@ -236,7 +242,14 @@ async def find(wanted, root, use: str = "a presentation or page", folder: str = 
     try: credits = json.loads(book.read_text())
     except (OSError, ValueError): credits = {}
     if not isinstance(credits, dict): credits = {}
-    pool = ThreadPoolExecutor(4)
+    pool, end = ThreadPoolExecutor(6), time.monotonic() + WHOLE
+    kept, lock = {}, threading.Lock()
+    fetch = get
+    def get(u):   # several pictures often come from one article
+        with lock: turn = kept.setdefault(u, [threading.Lock(), None])
+        with turn[0]:
+            if turn[1] is None: turn[1] = fetch(u)
+            return turn[1]
     loop = asyncio.get_running_loop()
     def gather(w):
         try:
@@ -262,15 +275,18 @@ async def find(wanted, root, use: str = "a presentation or page", folder: str = 
     rows, used = [], set()
     try:
         for w, job in [(w, loop.run_in_executor(pool, gather, w)) for w in wanted]:
-            cs, thumbs, why = await job
             row = {"name": w["name"]}
             rows.append(row)
+            try: cs, thumbs, why = await asyncio.wait_for(job, max(0.05, end - time.monotonic()))
+            except asyncio.TimeoutError:
+                row["problem"] = "Wikimedia was too slow for this one. Ask again for just the ones that are missing"
+                continue
             if not cs:
                 row["problem"] = why or "nothing found; try fewer, plainer words, or the English name"
                 continue
             pick = w.get("pick")
             order = [pick] if isinstance(pick, int) and 1 <= pick <= len(cs) else \
-                await choose(w["query"], use, await asyncio.to_thread(sheet, thumbs), len(cs), model, [c["title"] for c in cs])
+                list(range(1, len(cs) + 1)) if time.monotonic() > end else await choose(w["query"], use, await asyncio.to_thread(sheet, thumbs), len(cs), model, [c["title"] for c in cs])
             order = [k for k in order if cs[k - 1]["page"] not in used] or order
             if not order:
                 row.update(problem="none of these shows it well; try other words", seen=[c["title"] for c in cs])

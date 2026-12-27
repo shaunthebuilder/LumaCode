@@ -29,6 +29,7 @@ from .slides import mix
 
 NUM = {"int": "#,##0", "number": "#,##0.0", "percent": "0.0%", "date": "d mmm yyyy", "text": "General",
        "progress": "0%"}
+RUPEE = ("₹", "Rs", "Rs.", "INR")
 FORMATS = ("text", "int", "number", "money", "percent", "date")
 NUMERIC = ("int", "number", "money", "percent")
 TOTALS = {"sum": ("sum", 109), "avg": ("average", 101), "count": ("count", 103),
@@ -73,6 +74,8 @@ class Book:
     def num(self, kind: str) -> str:
         """The number format for a column format name."""
         cur = self.spec.get("currency")
+        if kind == "money" and cur and cur.strip() in RUPEE:   # 90,00,000. min: Excel allows two conditions, so a minus a lakh or more keeps -1,648,065
+            return f'[>=10000000]"{cur}"##\\,##\\,##\\,##0;[>=100000]"{cur}"##\\,##\\,##0;"{cur}"#,##0'
         return (f'"{cur}"' if cur else "") + "#,##0" if kind == "money" else NUM[kind]
 
 
@@ -273,6 +276,9 @@ def _shown(v, kind: str, currency: str = "") -> str:
         return "30 Sep 2026"
     if kind == "text":
         return str(v)
+    if kind == "money" and currency.strip() in RUPEE and v >= 100000:
+        s = f"{v:.0f}"
+        return currency + re.sub(r"(?<=\d)(?=(\d\d)+$)", ",", s[:-3]) + "," + s[-3:]
     return {"percent": f"{v:,.1%}", "number": f"{v:,.1f}", "money": f"{currency}{v:,.0f}"}.get(kind, f"{v:,.0f}")
 
 

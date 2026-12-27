@@ -22,7 +22,7 @@ One `.html` file with its CSS and any JavaScript inside. The content does most o
 - **Nothing they'll have to look up later.** For a trip: a clock time on every stop, two or three named places to eat and one area or place to stay with a price range, how to get there with one clear pick, what to book ahead, what to pack, what to do about heat, rain and toilets with a child, and a number to call. A recipe has the shopping list, an event the parking. Leave out whatever doesn't apply.
 - **Plain, warm sentences.** Read each aloud once; if a person wouldn't say it, rewrite it.
 - **The first screen** has the full-width photo with the title on it (dark shading under the words), and the two or three facts they'll want most.
-- **Say why, once.** Each main item gets one line that makes them look forward to it: a story, an odd fact, a thing to spot. For a child, a small challenge that keeps the place's rules ("find the elephant with two bodies"): look and count, never touch or climb what's old.
+- **Say why, once.** Each main item gets one line that makes them look forward to it: a story, an odd fact, a thing to spot. For a child, a small challenge that keeps the place's rules ("find the elephant with two bodies"): look and count, never touch, tap, strike or climb what's old, and never ask a guide to.
 - **Easy to find your place.** Sections in the order they'll be used. On a long page a small sticky bar jumps to them. Addresses are links to `https://www.google.com/maps/search/?api=1&query=...`, phone numbers are `tel:` links.
 
 ## The look
