@@ -206,7 +206,7 @@ class Preview:
         proofs = self.s.__dict__.setdefault("proofs", {})
         old = proofs.get(on)
         rec = {"stamp": now, "problems": faults(r, on[0] == "app"), "checked": r.get("checked", ""), "game": ((r.get("layout") or {}).get("canvas_share") or 0) >= appcheck.GAME, "as_file": r.get("as_file", ""),
-               "phone": r.get("on_a_phone", "")}
+               "phone": r.get("on_a_phone", ""), "design": r.get("design") or []}
         if r.get("played"):
             rec.update(problems=r["problems"], checked=f"played for {r['played']} s", game=True)
         if old and old["stamp"] == now:

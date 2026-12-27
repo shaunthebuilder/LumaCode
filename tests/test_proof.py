@@ -105,6 +105,22 @@ def test_good_work_it_never_looked_at_is_shown_once(tmp_path):
     assert "side by side may stack" in c.notes()[0]  # told nothing, Haiku called a stacked phone page a fault
 
 
+PLAIN = """<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width"><title>Bakery</title>
+<body style="font:16px Inter,system-ui;margin:0;text-align:center"><header style="padding:60px;color:#fff;background:linear-gradient(135deg,#667eea,#764ba2)">
+<h1 style="font-size:30px">Welcome to our bakery</h1><p>We bake sourdough bread every single day of the week for you.</p></header>
+<p>Our loaves take two days to rise and one hour to bake, and they keep for a week in a paper bag on the shelf.</p>
+<p>Come by from seven in the morning, when the first loaves leave the oven and the whole street can smell them.</p></body>"""
+
+
+def test_a_page_nobody_designed_goes_back_once(tmp_path):
+    f = tmp_path / "bakery.html"
+    f.write_text(PLAIN)
+    c = Chat(tmp_path, lambda: f.write_text(PLAIN + "<!-- 1 -->") and None)
+    c.turn("Make a page for my bakery")
+    assert len(c.sent) == 1 and "nobody designed" in c.notes()[0] and "gradient" in c.notes()[0] and "design guide" in c.notes()[0]
+    assert "measured nothing wrong" not in c.notes()[0]
+
+
 def test_a_new_page_has_to_open_as_a_file(tmp_path):
     (tmp_path / "tally.js").write_text(GOOD.split("<script>")[1].split("</script>")[0])
     page = tmp_path / "tally.html"

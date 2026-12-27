@@ -20,6 +20,7 @@ log = logging.getLogger("lumad.proof")
 ROUNDS = 2
 PAGES = 2     # opened per turn; more than that is a site, and its pages share their faults
 PICTURES = 6
+SIGNS = 2     # a page made this turn goes back over its looks from this many signs that nobody designed it (audit.taste)
 PARTS = {".css", ".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".mjs"}
 SERVED = {".py", ".rb", ".php", ".go", ".rs", ".java", ".jinja", ".j2", ".ejs", ".hbs", ".astro"} | PARTS
 RUNS = {".py", ".js", ".mjs", ".ts", ".go", ".rs", ".swift", ".java", ".c", ".cpp", ".rb", ".sh", ".php"}
@@ -146,6 +147,12 @@ def note(found: list[tuple[str, dict, list[str], bool]], shown: list[str], blind
     parts = ["[LumaCode check]"]
     for name, rec, problems, new in found:
         how = f" ({rec['checked']})" if rec.get("checked") else ""
+        if rec.get("looks"):
+            parts.append(f"{name} works, but it looks like a page nobody designed:\n" if not problems else f"And {name} looks like a page nobody designed:\n")
+            parts[-1] += ("\n".join(f"- {x[:300]}" for x in rec["looks"][:4]) + "\nChoose one look that belongs to this subject, from the design guide, and carry it through colours, "
+                          "type and layout. Keep everything that works, and anything here the user asked for. Then run app_check on it once.")
+        if not problems and rec.get("looks"):
+            continue
         if not problems:
             parts.append(f"You haven't looked at {name} since you changed it, so LumaCode opened it{how}. It measured nothing wrong.")
             continue
@@ -186,8 +193,10 @@ async def step(s) -> tuple[str, list[dict]] | None:
         seen = looks.get(spot, 0) >= rec["stamp"][0]
         old = set(s.__dict__.get("left", {}).get(on, []))  # what earlier turns ended with was told to the user then
         problems = [] if rec.get("sent") or st["rounds"] >= ROUNDS else [p for p in rec["problems"] if p not in old]
-        if problems or (first and not seen and rec.get("pictures")):
-            found.append((_name(on), rec, problems, on[0] == "file" and _new(on, since)))
+        made = on[0] == "file" and _new(on, since)
+        rec["looks"] = rec["design"] if first and made and len(rec.get("design") or []) >= SIGNS else []
+        if problems or rec["looks"] or (first and not seen and rec.get("pictures")):
+            found.append((_name(on), rec, problems, made))
             rec["sent"] = True
             looks[spot] = time.time()
             if not seen and rec.get("pictures"):
