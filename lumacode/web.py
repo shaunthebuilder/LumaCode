@@ -261,7 +261,7 @@ _SKIP = {"the", "and", "for", "with", "from", "that", "what", "does", "how", "ar
 
 def _epmc(q: str, n: int) -> list[dict]:
     a = urlencode({"query": q, "format": "json", "resultType": "core", "pageSize": n})
-    with urllib.request.urlopen(urllib.request.Request(f"{EPMC}?{a}", headers={"User-Agent": "LumaCode/1.0"}), timeout=TIMEOUT) as r:
+    with urllib.request.urlopen(urllib.request.Request(f"{EPMC}?{a}", headers={"User-Agent": "desktop-assistant/1.0"}), timeout=TIMEOUT) as r:
         return (json.loads(r.read()).get("resultList") or {}).get("result") or []
 
 

@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 API = "https://commons.wikimedia.org/w/api.php"
-UA = "LumaCode/1.0 (desktop assistant; picture search)"
+UA = "desktop-assistant/1.0 (picture search)"
 HOSTS = ("en.wikipedia.org", "commons.wikimedia.org", "upload.wikimedia.org", "thumb.wikimedia.org")
 MOST, EACH = 16, 5         # subjects a call, candidates a subject
 SMALL, READY = 500, (1920, 1280, 960)   # widths Commons keeps ready. Others, and the originals, are refused after a few
