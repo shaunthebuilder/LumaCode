@@ -1,6 +1,7 @@
 """visual_review: show anything people will look at to the vision model, all of it, and get a ranked critique."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import re
@@ -123,6 +124,21 @@ def build_body(kind: str, images: list[str], focus: str | None, m: dict, note: s
 def score(text: str) -> str | None:
     m = re.search(r"Overall:\s*([\d.]+)\s*/\s*5", text)
     return m.group(1) if m else None
+
+
+async def ask(text: str, images: list[str], model: str | None = None, max_tokens: int = 1500, timeout: int = 60) -> str:
+    """One short question about some pictures (data URLs). Raises ValueError when the model can't be asked."""
+    m = await models.up(model)
+    body = {**(m.get("sampling") or {}), "model": m["id"], "stream": False, "reasoning_effort": "low", "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": [{"type": "text", "text": text}] + [{"type": "image_url", "image_url": {"url": u}} for u in images]}]}
+    try:
+        if m.get("cloud"):
+            return await cloud.complete(m, body["messages"], max_tokens=max_tokens, timeout=timeout)
+        with models.using(m):
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s, s.post(m["url"].rstrip("/") + "/chat/completions", json=body) as r:
+                return ((await r.json(content_type=None))["choices"][0]["message"].get("content") or "").strip()
+    except (cloud.CloudError, asyncio.TimeoutError, aiohttp.ClientError, KeyError, IndexError, TypeError) as e:
+        raise ValueError(f"the model couldn't look: {type(e).__name__}")
 
 
 async def review(path: str, root, focus: str | None = None, upstream: str | None = None, model: str | None = None,

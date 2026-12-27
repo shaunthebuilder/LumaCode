@@ -19,7 +19,7 @@ from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.util import Emu, Inches, Pt
 
-from . import canvas, figures, keep, slides, spec_json, theme, xlsx_calc
+from . import canvas, figures, keep, scene, slides, spec_json, theme, xlsx_calc
 
 MIN_PT = 12
 W, H = 13.333, 7.5
@@ -111,6 +111,7 @@ def validate(spec: dict) -> None:
     _need(isinstance(spec.get("title"), str) and spec["title"].strip(), "spec", "needs a 'title'")
     _need(spec.get("theme", theme.DEFAULT) in theme.THEMES, "spec", f"theme must be one of {', '.join(theme.PRIMARY)}")
     pages = spec.get("slides")
+    _need(spec.get("backdrop") in (None, "stars"), "spec", "backdrop is \"stars\" or left out")
     _need(isinstance(pages, list) and pages, "spec", "'slides' must be a non-empty list")
     for i, s in enumerate(pages, 1):
         lay = s.get("layout") if isinstance(s, dict) else None
@@ -125,7 +126,7 @@ def validate(spec: dict) -> None:
             txt("text"); txt("by")
         else:
             txt("title")
-        for k in ("subtitle", "kicker", "source", "notes", "takeaway", "support", "caption", "contact", "ask"):
+        for k in ("subtitle", "kicker", "source", "notes", "takeaway", "support", "caption", "contact", "ask", "hook", "text", "wonder", "credit") if lay not in ("statement", "quote") else ("notes",):
             txt(k, req=False)
         if lay in slides.FIGURES:
             figures.validate({**{k: v for k, v in s.items() if k != "title"}, "kind": lay}, where)
@@ -190,6 +191,14 @@ def validate(spec: dict) -> None:
             pick_row(s.get("highlight_row"), [slides._text_of(r[0]) for r in rows], where)
         elif lay == "image":
             txt("path")
+        elif lay in ("cover", "photo"):
+            txt("path")
+            _need(s.get("side") in (None, "left", "right", "bottom" if lay == "cover" else None), where, "'side' (where the words go) is left or right")
+            _need(s.get("frame") in (None, *scene.FRAMES), where, f"'frame' is {', '.join(scene.FRAMES)}")
+            for k, most, keys in (("facts", 4, ("value", "label")), ("insets", 3, ("path",))):
+                v = s.get(k) or []
+                _need(isinstance(v, list) and len(v) <= most and all(isinstance(i, dict) and all(str(i.get(q) or "").strip() for q in keys) for i in v),
+                      where, f"'{k}' is up to {most} {{{', '.join(keys)}}}")
         elif lay == "timeline":
             st = s.get("steps")
             _need(isinstance(st, list) and 3 <= len(st) <= 6, where, "'steps' needs 3-6 {label, text}")
@@ -221,7 +230,8 @@ class Ctx:
     def __init__(self, spec, root):
         self.spec, self.root, self.t = spec, root, theme.get(spec.get("theme"))
         self.warnings: list[str] = []
-        self.n = self.sections = 0
+        self.n = self.sections = self.photos = 0
+        self.stars = spec.get("backdrop") == "stars"
         self.section = None  # the latest section title, shown above later titles
 
 
@@ -468,8 +478,9 @@ def check(path, root=None) -> dict:
                     add(n, "mixed_units", f"chart {why}; never mix units on one chart: use kpis with deltas "
                         "or the 'scorecard' layout")
         content = layout not in NON_CONTENT and layout is not None
-        if words > 60:
-            add(n, "too_many_words", f"{words} words of body text; aim for 60 or fewer")
+        most = 85 if layout == "photo" else 60
+        if words > most:
+            add(n, "too_many_words", f"{words} words of body text; aim for {most} or fewer")
         if content and title and len(title.split()) < 4:
             add(n, "weak_title", f"title '{title}' is not an action title (full-sentence takeaway)")
         if title:

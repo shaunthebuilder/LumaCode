@@ -190,7 +190,8 @@ def s_statement(c, cv, s):
     t = cv.theme
     fill = "accent" if theme.contrast(t["accent"], t["on_dark"]) >= 4.5 else "dark"
     backdrop(cv, fill)
-    cv.box(0, 0, 0.35, H, fill="accent2" if fill == "accent" else "accent", name="marker")
+    if not c.stars:
+        cv.box(0, 0, 0.35, H, fill="accent2" if fill == "accent" else "accent", name="marker")
     tall = 3.5 if s.get("support") else 5.5
     title(cv, s["text"], "statement", 1.1, 1.0, 11.1, tall, 30, 50, "on_dark", "b" if s.get("support") else "m")
     if s.get("support"):
@@ -736,7 +737,136 @@ def l_timeline(c, cv, s, x, y, w, h):
             body(cv, cx + 0.2, ly + 0.6, cw - 0.4, ch - 0.4, str(k.get("text") or ""), 12, size, color="soft")
 
 
-FULL = {"title": s_title, "section": s_section, "statement": s_statement, "quote": s_quote, "closing": s_closing}
+# ---------- picture-led slides ----------
+
+def _picture(c, s, key="path"):
+    from .deck import safe
+    p = safe(s[key], c.root)
+    if not p.is_file():
+        raise ValueError(f"slide {c.n} ({s.get('layout', 'inset')}): picture not found: {s[key]}. Get it with find_pictures first")
+    return p
+
+
+def _behind(cv, data: bytes, alt: str) -> None:
+    import io
+    pic = cv.slide.shapes.add_picture(io.BytesIO(data), 0, 0, Inches(W), Inches(H))
+    pic.name = "figure backdrop"
+    describe(pic, alt)
+    tree = cv.slide.shapes._spTree
+    tree.remove(pic._element)
+    tree.insert(2, pic._element)  # under everything, after the two group properties
+
+
+def _credit(c, cv, s, p, side) -> None:
+    """The photographer, small, in the corner away from the words; the book find_pictures keeps knows who."""
+    import json
+    who = s.get("credit")
+    if not who:
+        try:
+            who = json.loads((p.parent / "credits.json").read_text())[p.name]["credit"].replace(", Wikimedia Commons", "")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return
+    who = "Picture: " + who
+    while text_width(who, 12) > 5.2:
+        who = who[:-6].rstrip(" ,/") + "…"
+    x = 0.5 if side == "right" else W - 5.9
+    body(cv, x, 7.08, 5.4, 0.28, who, 12, 12, color="muted", align="l" if side == "right" else "r", anchor="m", name="footer")
+
+
+def s_cover(c, cv, s):
+    from . import scene
+    p = _picture(c, s)
+    side = s.get("side") or "left"
+    data, col, _ = scene.bake(p, side, s.get("frame") or "horizon", cv.theme["dark"], c.stars, c.n)
+    _behind(cv, data, str(s.get("alt") or s["title"]))
+    x, w = (0.8, 7.6) if side != "right" else (W - 8.4, 7.6)
+    size, used, _ = fit_size(s["title"], w, 3.3, 40, 80, cv.theme["head_bold"])
+    sub = need_h(s["subtitle"], 22, w - 0.8) if s.get("subtitle") else 0
+    y = max(0.9, (H - used - sub - 1.0) / 2) if side != "bottom" else H - 0.9 - used - sub - 0.4
+    if s.get("kicker"):
+        body(cv, x, y - 0.5, w, 0.36, s["kicker"].upper(), 14, 14, color=col, bold=True, anchor="m", name="unit")
+    title(cv, s["title"], "cover", x, y, w, used + 0.1, size, size, "on_dark")
+    if sub:
+        cv.box(x, y + used + 0.28, 0.9, 0.05, fill=col, name="marker")
+        body(cv, x, y + used + 0.5, w - 0.8, sub + 0.1, s["subtitle"], 18, 22, color="soft")
+    _credit(c, cv, s, p, side)
+
+
+def l_photo(c, cv, s):
+    """One subject, one great picture: its name, the line that hooks you, a little to read, numbers, close-ups, a last thought."""
+    from . import scene
+    p = _picture(c, s)
+    c.photos += 1
+    side = s.get("side") or ("left" if c.photos % 2 else "right")
+    data, col, _ = scene.bake(p, side, s.get("frame") or "whole", cv.theme["dark"], c.stars, c.n)
+    _behind(cv, data, str(s.get("alt") or s["title"]))
+    x, w = (0.75 if side != "right" else W - 0.75 - 5.9), 5.9
+    facts, insets, gap = s.get("facts") or [], s.get("insets") or [], 0.2
+    low = 7.0
+    for lo in (18, 17, 16, 15, 14):  # smaller words before a crowded slide
+        hook_pt, text_pt = lo + 6, lo
+        ts, th, _ = fit_size(s["title"], w, 1.5, 34, 66 - 5 * (18 - lo), cv.theme["head_bold"])
+        hh = need_h(s["hook"], hook_pt, w) if s.get("hook") else 0
+        bh = need_h(s["text"], text_pt, w) if s.get("text") else 0
+        wh = need_h(s["wonder"], text_pt + 1, w - 0.3) if s.get("wonder") else 0
+        fw = (w - 0.2 * (len(facts) - 1)) / len(facts) if facts else 0
+        vs = min((fit_size(str(f["value"]), fw, 0.5, 16, 30, True)[0] for f in facts), default=0)
+        lh = max((need_h(str(f["label"]), 13, fw) for f in facts), default=0)
+        fh = 0.12 + vs * 1.25 / 72 + lh + 0.05 if facts else 0
+        ih = 1.25 + (0.3 if any(i.get("caption") for i in insets) else 0) if insets else 0
+        parts = [v for v in (0.3 if s.get("kicker") else 0, th, hh, bh, fh, ih, wh) if v]
+        need = sum(parts) + gap * (len(parts) - 1)
+        if need <= low - 0.45:
+            break
+    else:
+        cv.warn("too much on this slide: shorten the text, or drop the insets or a fact")
+    gap = min(0.34, gap + max(0, low - 0.45 - need) / max(1, len(parts) - 1) * .5)
+    y = max(0.4, (H - sum(parts) - gap * (len(parts) - 1)) / 2 - 0.05)
+    if s.get("kicker"):
+        body(cv, x, y, w, 0.3, s["kicker"].upper(), 14, 14, color=col, bold=True, anchor="m", name="unit")
+        y += 0.3 + gap * .5
+    title(cv, s["title"], "photo", x, y, w, th + 0.05, ts, ts, "on_dark")
+    y += th + gap * .7
+    if hh:
+        cv.text(x, y, w, hh + 0.05, s["hook"], lo=hook_pt, hi=hook_pt, color=col, font="head", italic=True, name="body")
+        y += hh + gap
+    if bh:
+        body(cv, x, y, w, bh + 0.05, s["text"], text_pt, text_pt, color="soft")
+        y += bh + gap
+    if facts:
+        cv.line(x, y, x + w, y, mix(col, cv.theme["dark"], .55), 1)
+        for k, f in enumerate(facts):
+            fx = x + k * (fw + 0.2)
+            cv.text(fx, y + 0.12, fw, vs * 1.25 / 72 + 0.03, str(f["value"]), lo=vs, hi=vs, color="on_dark", font="num", bold=True, name="number")
+            body(cv, fx, y + 0.14 + vs * 1.25 / 72, fw, lh + 0.05, str(f["label"]), 13, 13, color="muted", name="unit")
+        y += fh + gap
+    if insets:
+        import io
+        iw = min(1.9, (w - 0.2 * (len(insets) - 1)) / len(insets))
+        for k, i in enumerate(insets):
+            q, ix = _picture(c, i), x + k * (iw + 0.2)
+            pic = cv.slide.shapes.add_picture(io.BytesIO(scene.inset(q, 480, iw / 1.25)), Inches(ix), Inches(y), Inches(iw), Inches(1.25))
+            pic.name = "picture"
+            describe(pic, str(i.get("alt") or i.get("caption") or q.stem))
+            pic.line.color.rgb, pic.line.width = cv._rgb(mix(col, cv.theme["dark"], .4)), Pt(1)
+            if i.get("caption"):
+                body(cv, ix, y + 1.28, iw, 0.27, i["caption"], 12, 13, color="muted", name="unit")
+        y += ih + gap
+    if wh:
+        cv.box(x, y + 0.02, 0.05, wh, fill=col, name="marker")
+        cv.text(x + 0.25, y, w - 0.3, wh + 0.05, s["wonder"], lo=text_pt + 1, hi=text_pt + 1, color="on_dark", font="body", italic=True, name="body")
+    _credit(c, cv, s, p, side)
+
+
+def fade(slide) -> None:
+    """A soft cross-fade between picture slides: the plain 2007 transition, in its place in the schema."""
+    el = slide._element
+    t = parse_xml(f'<p:transition {nsdecls("p")} spd="med"><p:fade/></p:transition>')
+    after = el.find(qn("p:clrMapOvr"))
+    (after if after is not None else el.find(qn("p:cSld"))).addnext(t)
+
+
+FULL = {"cover": s_cover, "photo": l_photo, "title": s_title, "section": s_section, "statement": s_statement, "quote": s_quote, "closing": s_closing}
 CONTENT = {"summary": l_summary, "bullets": l_bullets, "two_col": l_two_col, "compare": l_compare, "kpis": l_kpis,
            "chart": l_chart, "table": l_table, "scorecard": l_scorecard, "image": l_image, "timeline": l_timeline}
 FIGURES = tuple(k for k in figures.KINDS if k != "chart")
@@ -778,6 +908,12 @@ def draw(c, slide, s: dict) -> None:
         c.section = s["title"]
     if lay in FULL:
         FULL[lay](c, cv, s)
+        if c.stars and lay not in ("cover", "photo", "quote", "section"):
+            import io
+            from . import scene
+            buf = io.BytesIO()
+            scene.sky(c.t["dark"], c.t["accent2"], (.75, .4), True, c.n).save(buf, "JPEG", quality=88)
+            _behind(cv, buf.getvalue(), "")
     else:
         kicker = s.get("kicker") or c.section
         if kicker:
@@ -795,6 +931,8 @@ def draw(c, slide, s: dict) -> None:
         else:
             CONTENT[lay](c, cv, s, M, top, CW, low - top)
         footer(c, cv, s)
+    if c.t["name"] == "night":
+        fade(slide)
     if s.get("notes"):
         slide.notes_slide.notes_text_frame.text = s["notes"]
 

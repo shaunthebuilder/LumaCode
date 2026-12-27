@@ -1,0 +1,257 @@
+"""find_pictures: real, free-to-use photographs and illustrations from Wikimedia Commons, for decks and pages.
+
+For each thing asked for, a few candidates are fetched small, the model looks at them side by side and picks one, and only
+that one is downloaded large. No key, no account; the search words are all that leaves the Mac."""
+from __future__ import annotations
+
+import asyncio
+import html
+import io
+import json
+import re
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+API = "https://commons.wikimedia.org/w/api.php"
+WIKI = "https://en.wikipedia.org/w/api.php"
+UA = "LumaCode/1.0 (desktop assistant; picture search)"
+HOSTS = ("en.wikipedia.org", "commons.wikimedia.org", "upload.wikimedia.org", "thumb.wikimedia.org")
+MOST, EACH = 16, 5         # subjects a call, candidates a subject
+SMALL, LARGE = 500, 1920   # widths Commons keeps ready; others are refused or slow
+MIN_SIDE, CAP = 640, 30 * 1024 * 1024
+_TAGS = re.compile(r"<[^>]+>")
+
+
+def _get(url: str, tries: int = 5) -> bytes:
+    host = urllib.parse.urlparse(url).hostname
+    if host not in HOSTS:
+        raise ValueError(f"refused: {host}")
+    for k in range(tries):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=25) as r:
+                data = r.read(CAP + 1)
+            if len(data) > CAP:
+                raise ValueError("picture too large")
+            return data
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 503) or k == tries - 1:
+                raise ValueError(f"HTTP {e.code} from {host}")
+            time.sleep(min(12, float(e.headers.get("Retry-After") or 0) or 2 * (k + 1)))  # asks for a pause when hurried
+        except OSError as e:
+            if k == tries - 1:
+                raise ValueError(f"{host} can't be reached: {e}")
+            time.sleep(1)
+    return b""
+
+
+def _plain(v, cap: int = 140) -> str:
+    return " ".join(html.unescape(_TAGS.sub(" ", str(v or ""))).split())[:cap]
+
+
+_turn, _last = threading.Lock(), [0.0]
+
+
+def _search(q: dict, get=_get) -> dict:
+    """One search at a time with a breath between: Commons is free, and answers 429 or "too busy" to anyone in a hurry."""
+    for k in range(4):
+        with _turn:
+            if get is _get:
+                time.sleep(max(0.0, _last[0] + 0.5 - time.monotonic()))
+            d = json.loads(get(API + "?" + urllib.parse.urlencode(q)))
+            _last[0] = time.monotonic()
+        if "error" not in d:
+            return d
+        if get is _get:
+            time.sleep(1 + k)
+    raise ValueError("Wikimedia Commons is too busy just now; try again in a minute")
+
+
+INFO = dict(prop="imageinfo", iiprop="url|size|mime|extmetadata", iiurlwidth=LARGE, iiextmetadatafilter="LicenseShortName|Artist|ImageDescription")
+
+
+def _rows(pages: dict) -> list[dict]:
+    """The usable pictures among Commons pages: photographs and paintings of a fair size, not icons, strips or animations."""
+    out = []
+    for p in sorted(pages.values(), key=lambda p: p.get("index", 99)):
+        i = (p.get("imageinfo") or [{}])[0]
+        m = {k: (v or {}).get("value") for k, v in (i.get("extmetadata") or {}).items()}
+        if i.get("mime") not in ("image/jpeg", "image/png") or min(i.get("width", 0), i.get("height", 0)) < MIN_SIDE \
+                or not .4 < i["width"] / i["height"] < 3.2:
+            continue
+        out.append({"title": _plain(p["title"].removeprefix("File:").rsplit(".", 1)[0], 90), "about": _plain(m.get("ImageDescription")),
+                    "by": _plain(m.get("Artist"), 60) or "Unknown", "license": _plain(m.get("LicenseShortName"), 30) or "see page",
+                    "width": i["width"], "height": i["height"], "url": i.get("thumburl") or i["url"], "page": i.get("descriptionurl", "")})
+    return out
+
+
+def candidates(query: str, n: int = EACH, get=_get) -> list[dict]:
+    """Free pictures for a query, best match first. A long query that finds nothing is tried again with fewer words."""
+    words = re.sub(r"[^\w\s'-]", " ", query).split()
+    while words:
+        q = dict(action="query", format="json", generator="search", gsrsearch=" ".join(words) + " filetype:bitmap", gsrnamespace=6, gsrlimit=24, **INFO)
+        out = _rows((_search(q, get).get("query") or {}).get("pages") or {})
+        if out:
+            return out[:n]
+        words = words[:-1]
+    return []
+
+
+def leads(titles: list[str], get=_get) -> dict[str, dict]:
+    """The picture at the top of each Wikipedia article: chosen by many editors, and found in two requests for all of them."""
+    titles = list(dict.fromkeys(t.strip() for t in titles if t.strip() and "|" not in t))
+    if not titles:
+        return {}
+    d = json.loads(get(WIKI + "?" + urllib.parse.urlencode(dict(action="query", format="json", redirects=1, prop="pageimages", piprop="name",
+                                                                 pilicense="free", pilimit=50, titles="|".join(titles))))).get("query") or {}
+    moved = {r["from"]: r["to"] for k in ("normalized", "redirects") for r in d.get(k) or []}
+    name = {p["title"]: p.get("pageimage") for p in (d.get("pages") or {}).values()}
+    files = {}
+    for t in titles:
+        to = t
+        for _ in range(3): to = moved.get(to, to)
+        if name.get(to): files[t] = "File:" + name[to].replace("_", " ")
+    if not files:
+        return {}
+    d = json.loads(get(API + "?" + urllib.parse.urlencode(dict(action="query", format="json", titles="|".join(dict.fromkeys(files.values())), **INFO))))
+    by = {p["title"]: r[0] for p in ((d.get("query") or {}).get("pages") or {}).values() if (r := _rows({"0": p}))}
+    return {t: by[f] for t, f in files.items() if f in by}
+
+
+def _small(url: str) -> str:
+    return re.sub(rf"/{LARGE}px-", f"/{SMALL}px-", url)
+
+
+def slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "picture"
+
+
+def sheet(datas: list[bytes | None], cell: int = 420, names: list[str] | None = None) -> bytes:
+    """Pictures side by side, numbered from 1, on mid grey so that a cut-out's own background shows."""
+    from PIL import Image, ImageDraw, ImageFont
+    cols = 3 if len(datas) > 4 else max(1, min(2, len(datas)))
+    rows = -(-len(datas) // cols)
+    im = Image.new("RGB", (cols * cell, rows * cell), "#777777")
+    dr, font = ImageDraw.Draw(im), ImageFont.load_default(26)
+    for k, d in enumerate(datas):
+        x, y = k % cols * cell, k // cols * cell
+        if d:
+            with Image.open(io.BytesIO(d)) as p:
+                p = p.convert("RGB"); p.thumbnail((cell - 12, cell - 12)); im.paste(p, (x + 6, y + 6))
+        label = names[k] if names else str(k + 1)
+        dr.rectangle((x + 6, y + 6, x + 20 + dr.textlength(label, font), y + 42), fill="#FFD400"); dr.text((x + 13, y + 8), label, fill="black", font=font)
+    buf = io.BytesIO(); im.save(buf, "JPEG", quality=85)
+    return buf.getvalue()
+
+
+ASK = ("These are {n} numbered pictures found for: {what}. They're for {use}. Which one is the best? It must really show that subject. "
+       "Then prefer: striking and beautiful, sharp, true colours, one clear subject. Avoid pictures with words, labels, diagrams, "
+       "collages, logos, watermarks, borders or people posing, unless that's what was asked for. "
+       "Reply with the numbers in order, best first, separated by commas, leaving out any that are wrong. If none fits, reply 0.")
+
+
+async def choose(what: str, use: str, picture: bytes, n: int, model: str | None, titles: list[str]) -> list[int]:
+    """The model's order, best first; [] when none fits. If the model can't be asked, the search order stands."""
+    import base64
+    from . import vision
+    text = ASK.format(n=n, what=what, use=use) + "\nTheir titles: " + "; ".join(f"{k + 1}. {t}" for k, t in enumerate(titles))
+    try:
+        said = await vision.ask(text, ["data:image/jpeg;base64," + base64.b64encode(picture).decode()], model)
+    except ValueError:
+        return list(range(1, n + 1))
+    nums = [int(x) for x in re.findall(r"\d+", said.strip().splitlines()[-1] if said.strip() else "")]
+    if nums[:1] == [0]:
+        return []
+    return list(dict.fromkeys(x for x in nums if 1 <= x <= n)) or list(range(1, n + 1))
+
+
+def tone(im) -> str:
+    """What's round the subject: "black" (a planet, a jewel on velvet), "white", or "full" when the scene fills the frame."""
+    g = im.convert("L").resize((100, 100))
+    e = [g.getpixel(p) for k in range(100) for p in ((k, 1), (k, 98), (1, k), (98, k))]
+    e.sort()
+    return "black" if e[int(len(e) * .8)] < 26 else "white" if e[int(len(e) * .2)] > 238 else "full"
+
+
+def save(c: dict, dst: Path, get=_get) -> dict:
+    from PIL import Image
+    with Image.open(io.BytesIO(get(c["url"]))) as im:
+        if im.mode in ("RGBA", "LA", "P"):
+            im = im.convert("RGBA"); back = Image.new("RGBA", im.size, "black"); back.alpha_composite(im); im = back
+        im = im.convert("RGB"); im.thumbnail((2400, 2400))
+        im.save(dst, "JPEG", quality=90)
+        return {"width": im.width, "height": im.height, "around": tone(im)}
+
+
+async def find(wanted, root, use: str = "a presentation or page", folder: str = "images", model: str | None = None, get=_get) -> dict:
+    """wanted: [{name, query, pick?}]. Saves <folder>/<name>.jpg for each, and keeps <folder>/credits.json."""
+    from .office.deck import safe
+    if not isinstance(wanted, list) or not wanted or len(wanted) > MOST:
+        raise ValueError(f"pictures must be a list of 1 to {MOST} {{name, query}}")
+    for w in wanted:
+        if not isinstance(w, dict) or not all(isinstance(w.get(k), str) and w[k].strip() for k in ("name", "query")):
+            raise ValueError("each picture needs a name (for the file) and a query (what to look for)")
+    out = safe(folder or "images", root); out.mkdir(parents=True, exist_ok=True)
+    book = out / "credits.json"
+    try: credits = json.loads(book.read_text())
+    except (OSError, ValueError): credits = {}
+    if not isinstance(credits, dict): credits = {}
+    pool = ThreadPoolExecutor(3)  # Commons answers 429 to more
+    loop = asyncio.get_running_loop()
+    try: top = await asyncio.to_thread(leads, [w["article"] for w in wanted if isinstance(w.get("article"), str)], get)
+    except (ValueError, KeyError): top = {}
+    def gather(w):
+        try:
+            lead = top.get(str(w.get("article") or "").strip())
+            try: cs = candidates(w["query"], get=get)
+            except ValueError:
+                if not lead: raise
+                cs = []
+            cs = ([lead] if lead else []) + [c for c in cs if not lead or c["page"] != lead["page"]][:EACH - bool(lead)]
+            thumbs = []
+            for c in cs:
+                try: thumbs.append(get(_small(c["url"])))
+                except ValueError: thumbs.append(None)
+            keep = [(c, t) for c, t in zip(cs, thumbs) if t]
+            return [c for c, _ in keep], [t for _, t in keep], ""
+        except (ValueError, KeyError, json.JSONDecodeError) as e:
+            return [], [], str(e)
+    rows, used = [], set()
+    try:
+        for w, job in [(w, loop.run_in_executor(pool, gather, w)) for w in wanted]:
+            cs, thumbs, why = await job
+            row = {"name": w["name"]}
+            rows.append(row)
+            if not cs:
+                row["problem"] = why or "nothing found; try fewer, plainer words, or the English name"
+                continue
+            pick = w.get("pick")
+            order = [pick] if isinstance(pick, int) and 1 <= pick <= len(cs) else \
+                await choose(w["query"], use, await asyncio.to_thread(sheet, thumbs), len(cs), model, [c["title"] for c in cs])
+            order = [k for k in order if cs[k - 1]["page"] not in used] or order
+            if not order:
+                row.update(problem="none of these shows it well; try other words", seen=[c["title"] for c in cs])
+                continue
+            for k in order:
+                c, dst = cs[k - 1], out / f"{slug(w['name'])}.jpg"
+                try: got = await loop.run_in_executor(pool, save, c, dst, get)
+                except (ValueError, OSError) as e: row["problem"] = str(e); continue
+                row.pop("problem", None); used.add(c["page"])
+                credit = f"{c['by']}, {c['license']}, Wikimedia Commons"
+                credits[dst.name] = {"title": c["title"], "credit": credit, "page": c["page"]}
+                row.update(path=str(dst.relative_to(Path(root).resolve())), shows=c["about"] or c["title"], credit=credit, **got,
+                           others=[f"{j + 1}. {x['title']}" for j, x in enumerate(cs) if j + 1 != k])
+                break
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    book.write_text(json.dumps(credits, indent=1, ensure_ascii=False))
+    good = [r for r in rows if r.get("path")]
+    look = None
+    if good:
+        look = Path(root).resolve() / ".luma" / "render" / "pictures.jpg"; look.parent.mkdir(parents=True, exist_ok=True)
+        look.write_bytes(await asyncio.to_thread(lambda: sheet([(Path(root) / r["path"]).read_bytes() for r in good], 360, [r["name"][:22] for r in good])))
+    return {"pictures": rows, "look": str(look) if look else None}

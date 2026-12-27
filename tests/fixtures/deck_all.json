@@ -773,6 +773,35 @@
     }
    ],
    "notes": "Keep it short."
+  },
+  {
+   "layout": "cover",
+   "path": "pic.png",
+   "title": "A cover led by a picture",
+   "subtitle": "And a line under it",
+   "kicker": "Small label",
+   "notes": "Say hello."
+  },
+  {
+   "layout": "photo",
+   "path": "pic.png",
+   "title": "Etna",
+   "hook": "People ski down it while it erupts.",
+   "text": "It has erupted on and off for half a million years.",
+   "facts": [
+    {
+     "value": "3,400 m",
+     "label": "high"
+    }
+   ],
+   "insets": [
+    {
+     "path": "pic.png",
+     "caption": "Close-up"
+    }
+   ],
+   "wonder": "Why does it blow rings?",
+   "notes": "Tell the story."
   }
  ]
 }

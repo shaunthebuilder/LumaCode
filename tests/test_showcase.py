@@ -1,0 +1,142 @@
+"""Picture-led decks: finding pictures, choosing one, and slides built round it. No network: Commons is played here."""
+import asyncio
+import io
+import json
+import re
+import urllib.parse
+
+import pytest
+from PIL import Image, ImageDraw
+
+from lumacode import crafts, pictures, skills
+from lumacode.office import deck, scene
+
+
+def jpeg(kind="planet", size=(1200, 1200)):
+    im = Image.new("RGB", size, "black" if kind == "planet" else "#88AACC")
+    if kind == "planet":
+        ImageDraw.Draw(im).ellipse((150, 150, size[0] - 150, size[1] - 150), fill="#D08040")
+    b = io.BytesIO(); im.save(b, "JPEG"); return b.getvalue()
+
+
+def commons(url, busy=()):
+    """en.wikipedia (lead pictures), Commons (search, details) and the pictures themselves."""
+    u = urllib.parse.urlparse(url); q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+    info = lambda t, w=3000, h=3000, mime="image/jpeg": {"title": f"File:{t}.jpg", "imageinfo": [{"width": w, "height": h, "mime": mime, "url": f"https://upload.wikimedia.org/{t}.jpg",
+        "thumburl": f"https://upload.wikimedia.org/1920px-{t}.jpg", "descriptionurl": f"https://commons.wikimedia.org/{t}",
+        "extmetadata": {"Artist": {"value": "<a href='x'>Ada &amp; Co</a>"}, "LicenseShortName": {"value": "CC0"}, "ImageDescription": {"value": "<b>About</b> it"}}}]}
+    if u.hostname == "en.wikipedia.org":
+        return json.dumps({"query": {"redirects": [{"from": "The Sun", "to": "Sun"}], "pages": {"1": {"title": "Sun", "pageimage": "Lead.jpg"}}}}).encode()
+    if q.get("generator") == "search":
+        if "nothing" in q["gsrsearch"] or q["gsrsearch"].startswith("busy"):
+            return b'{"error":{"code":"busy"}}' if "busy" in q["gsrsearch"] else b'{"batchcomplete":""}'
+        return json.dumps({"query": {"pages": {"1": {**info("small", 200, 200), "index": 1}, "2": {**info("strip", 9000, 900), "index": 2}, "3": {**info("clip", mime="image/gif"), "index": 3},
+                                               "4": {**info("good"), "index": 4}, "5": {**info("better"), "index": 5}}}}).encode()
+    if q.get("titles"):
+        return json.dumps({"query": {"pages": {"9": info("Lead")}}}).encode()
+    return jpeg()
+
+
+def find(wanted, root, monkeypatch, order=None):
+    async def choose(what, use, picture, n, model, titles): return order if order is not None else list(range(1, n + 1))
+    monkeypatch.setattr(pictures, "choose", choose)
+    return asyncio.run(pictures.find(wanted, root, get=commons))
+
+
+def test_the_articles_picture_comes_first_and_the_credit_is_kept(tmp_path, monkeypatch):
+    r = find([{"name": "The Sun!", "query": "sun flare", "article": "The Sun"}], tmp_path, monkeypatch)
+    p = r["pictures"][0]
+    assert p["path"] == "images/the-sun.jpg" and p["around"] == "black" and (tmp_path / p["path"]).is_file()
+    assert p["credit"] == "Ada & Co, CC0, Wikimedia Commons" and p["others"] == ["2. good", "3. better"]
+    assert json.loads((tmp_path / "images/credits.json").read_text())["the-sun.jpg"]["title"] == "Lead"
+
+
+def test_too_small_too_wide_and_moving_pictures_are_left_out():
+    assert [c["title"] for c in pictures.candidates("sun", get=commons)] == ["good", "better"]
+
+
+def test_the_models_order_and_the_users_pick_are_followed(tmp_path, monkeypatch):
+    assert "1. good" in find([{"name": "a", "query": "sun"}], tmp_path, monkeypatch, [2])["pictures"][0]["others"]
+    assert find([{"name": "a", "query": "sun", "pick": 1}], tmp_path, monkeypatch, [2])["pictures"][0]["others"] == ["2. better"]
+
+
+def test_one_picture_isnt_used_for_two_subjects(tmp_path, monkeypatch):
+    find([{"name": "a", "query": "sun"}, {"name": "b", "query": "sun"}], tmp_path, monkeypatch)
+    book = json.loads((tmp_path / "images/credits.json").read_text())
+    assert book["a.jpg"]["page"] != book["b.jpg"]["page"]
+
+
+def test_what_isnt_found_is_said_and_the_rest_still_arrives(tmp_path, monkeypatch):
+    r = find([{"name": "x", "query": "nothing"}, {"name": "y", "query": "sun"}, {"name": "z", "query": "sun", "pick": None}], tmp_path, monkeypatch, None)["pictures"]
+    assert "problem" in r[0] and "path" not in r[0] and r[1]["path"]
+    assert "problem" in find([{"name": "x", "query": "sun"}], tmp_path, monkeypatch, [])["pictures"][0]   # the model says none fits
+
+
+@pytest.mark.parametrize("bad", [None, [], [{}], [{"name": "a"}], [{"name": "a", "query": "b"}] * 17])
+def test_a_bad_request_is_refused(tmp_path, bad):
+    with pytest.raises(ValueError):
+        asyncio.run(pictures.find(bad, tmp_path, get=commons))
+
+
+def test_the_folder_stays_in_the_project_and_only_wikimedia_is_called(tmp_path):
+    with pytest.raises(ValueError):
+        asyncio.run(pictures.find([{"name": "a", "query": "b"}], tmp_path, folder="../out", get=commons))
+    with pytest.raises(ValueError):
+        pictures._get("https://example.com/x.jpg")
+
+
+def test_the_models_answer_is_read_and_a_model_that_cant_look_changes_nothing(monkeypatch):
+    from lumacode import vision
+    for said, want in (("3, 1", [3, 1]), ("I like these\n2", [2]), ("0", []), ("9", [1, 2, 3])):
+        async def ask(*a, said=said, **k): return said
+        monkeypatch.setattr(vision, "ask", ask)
+        assert asyncio.run(pictures.choose("a", "b", b"", 3, None, ["x"] * 3)) == want
+    async def broken(*a, **k): raise ValueError("down")
+    monkeypatch.setattr(vision, "ask", broken)
+    assert asyncio.run(pictures.choose("a", "b", b"", 3, None, ["x"] * 3)) == [1, 2, 3]
+
+
+@pytest.mark.parametrize("words", ["left", "right"])
+@pytest.mark.parametrize("frame", ["whole", "close", "horizon"])
+def test_a_cut_out_subject_never_sits_under_the_words(tmp_path, words, frame):
+    (tmp_path / "p.jpg").write_bytes(jpeg())
+    data, col, how = scene.bake(tmp_path / "p.jpg", words, frame)
+    im = Image.open(io.BytesIO(data)).convert("L")
+    assert im.size == scene.SIZE and how == frame
+    xs = range(140, 800, 60) if words == "left" else range(1130, 1780, 60)
+    assert max(im.getpixel((x, y)) for x in xs for y in range(100, 500, 40)) < 110
+
+
+def test_an_ordinary_photo_fills_the_slide_and_darkens_under_the_words(tmp_path):
+    (tmp_path / "p.jpg").write_bytes(jpeg("scene", (1600, 1000)))
+    data, _, how = scene.bake(tmp_path / "p.jpg", "left")
+    im = Image.open(io.BytesIO(data)).convert("L")
+    assert how == "full" and im.getpixel((200, 500)) < 40 < 120 < im.getpixel((1800, 500))
+
+
+def test_the_guides_example_builds_clean(tmp_path):
+    (spec,) = [json.loads(m) for m in re.findall(r"```json\n(.*?)```", (skills.BUILTIN / "showcase" / "SKILL.md").read_text(), re.S)]
+    (tmp_path / "images").mkdir()
+    for s in spec["slides"]:
+        for p in [s.get("path"), *(i["path"] for i in s.get("insets") or [])]:
+            p and (tmp_path / p).write_bytes(jpeg("scene"))
+    (tmp_path / "d.json").write_text(json.dumps({**spec, "backdrop": "stars"}))
+    r = deck.build("d.json", "d.pptx", tmp_path)
+    assert r["warnings"] == [] and deck.check("d.pptx", tmp_path)["issues"] == []
+
+
+def test_a_missing_picture_is_named(tmp_path):
+    (tmp_path / "d.json").write_text(json.dumps({"title": "x", "theme": "night", "slides": [{"layout": "photo", "path": "images/no.jpg", "title": "A", "hook": "b"}]}))
+    with pytest.raises(ValueError, match="find_pictures"):
+        deck.build("d.json", "d.pptx", tmp_path)
+
+
+@pytest.mark.parametrize("ask,want", [
+    ("Make a beautiful presentation on volcanoes with photos", "showcase"),
+    ("Slides about jazz for my niece", "showcase"),
+    ("Make a 10 slide deck for the leadership team that recommends X, with images", "deck"),
+    ("Turn notes.md into a stunning deck", "deck"),
+    ("A deck on Q3 revenue with pictures", "deck"),
+    ("Make a deck on our hiring plan", "deck")])
+def test_which_guide_a_deck_gets(ask, want):
+    assert [c for c in crafts.detect(ask) if c in ("deck", "showcase")] == [want]

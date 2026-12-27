@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lumacode import config, skills
 
-ORDER = ("CleanUp", "deck", "doc", "sheet", "study", "email", "game", "webapp", "macapp", "research")
+ORDER = ("CleanUp", "deck", "showcase", "doc", "sheet", "study", "email", "game", "webapp", "macapp", "research")
 MAX_PER_PROMPT = 2
 VOICE_CRAFTS = {"deck", "doc", "email"}
 
@@ -37,6 +37,18 @@ MADE_TOO = {k: re.compile(rf"\b(?:{_VERB})\w*\b(?:(?!\be-?mail|\bletter|\bmessag
 MADE_TOO["research"] = re.compile(r"\b(?:research|cite|look up|find out)\b", re.I)
 
 
+# A deck about a subject (volcanoes, jazz, the Mughals), made to be looked at, isn't a case for a decision. It gets the
+# picture-led guide. Words of work, or a file to work from, keep the business one.
+_LOOKED_AT = re.compile(r"\b(?:beautiful\w*|stunning|gorgeous|visual\w*|illustrat\w*|images?|photos?|photographs?|pictures?|themed?|cinematic|immersive|curious|curiosity|"
+                        r"intrigu\w*|inspir\w*|fascinat\w*|wonder|kids?|child\w*|school|class|birthday|family|for my (?!team|boss|manager|clients?|colleagues?|company|work)\w+|friends|history of|story of|(?:\d+|[a-z]+)[- ]year[- ]old)\b", re.I)
+_WORK = re.compile(r"\b(?:leadership|board|budget|steerco|stakeholders?|clients?|customers?|investors?|roadmap|proposal|recommend\w*|approv\w*|quarter\w*|kpis?|revenue|"
+                   r"strategy|business case|sales|okrs?|team|executives?|status update|brief\.md|notes\.md)\b", re.I)
+
+
+def showcase(ask: str, attachments=()) -> bool:
+    return bool(_LOOKED_AT.search(ask)) and not _WORK.search(ask) and not any(Path(str(a)).suffix.lower() in (".pptx", ".docx", ".xlsx", ".md", ".pdf", ".csv") for a in attachments or ())
+
+
 def asking(text: str) -> str:
     """The part of a message that says what to do: the start and end of a long one. What's pasted between them is
     material, and its words ("report", "policy", "latest") used to attach guides nobody had asked for."""
@@ -61,6 +73,8 @@ def detect(text: str, attachments=(), chat: bool = False) -> list[str]:
         hits.discard("webapp")
         if "macapp" in hits:
             hits.discard("game")
+    if "deck" in hits and not FILE_NAME.search(asking(text)) and showcase(ask, attachments):
+        hits = (hits - {"deck", "study"}) | {"showcase"}
     return [k for k in ORDER if k in hits]
 
 

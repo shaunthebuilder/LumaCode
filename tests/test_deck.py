@@ -100,7 +100,7 @@ def test_mcp_deck_build_and_refusals(tmp_path):
     project(tmp_path)
     s = Sess(tmp_path, "write")
     r = call(s, "tools/call", {"name": "deck_build", "arguments": {"spec_path": "deck.json", "out_path": "d.pptx"}})
-    assert not r["result"]["isError"] and json.loads(r["result"]["content"][0]["text"])["slides"] == 31
+    assert not r["result"]["isError"] and json.loads(r["result"]["content"][0]["text"])["slides"] == 33
     assert s.events[0][0] == "artifact"
     r = call(s, "tools/call", {"name": "deck_check", "arguments": {"path": "../../etc/passwd"}})
     assert r["result"]["isError"] and "outside" in r["result"]["content"][0]["text"]

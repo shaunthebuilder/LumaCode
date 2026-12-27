@@ -31,6 +31,17 @@ _WARM = dict(
     head_bold=False)
 
 
+_NIGHT = dict(  # picture-led decks: the photographs bring the colour, the page stays out of their way
+    bg="#05070F", panel="#0E1322", card="#10172A", ink="#F6F4EE", soft="#CFD5E1", muted="#98A2B5", line="#2A3348",
+    accent="#F2C14E", accent2="#6FA8FF", positive="#7CD6A2", negative="#FF8E7A", info="#8DBBFF", gold="#F2C14E",
+    dark="#05070F", on_dark="#F6F4EE", on_dark_muted="#B9C1D0", dark_accent="#F2C14E",
+    tint_accent="#2B2614", tint_positive="#12291F", tint_negative="#321A18", tint_info="#142238",
+    tint_neutral="#1A2134", tint_gold="#2B2614",
+    cats=["#F2C14E", "#6FA8FF", "#FF8E7A", "#7CD6A2", "#C6A2FF", "#6FDDE6"],
+    cat_tints=["#2B2614", "#142238", "#321A18", "#12291F", "#231B38", "#12292C"],
+    accents=["#F2C14E", "#6FA8FF", "#FF8E7A"], fonts=dict(head="Georgia", body="Calibri", num="Georgia"), head_bold=False)
+
+
 def _old(base: dict, **kw) -> dict:
     """An older theme: its own colours over a full set of roles."""
     t = {**base, **kw}
@@ -43,6 +54,7 @@ def _old(base: dict, **kw) -> dict:
 THEMES = {
     "blue": _BLUE,
     "warm": _WARM,
+    "night": _NIGHT,
     "cool": _old(_BLUE, bg="#FFFFFF", card="#F4F7FA", ink="#1F2A37", muted="#5B6B7B", line="#DCE3EA",
                  accents=["#2F6FB0", "#2E8B7A", "#C27B2F"]),
     "mono": _old(_BLUE, bg="#FFFFFF", card="#F5F5F5", ink="#222222", muted="#666666", line="#DDDDDD", dark="#222222",
