@@ -259,6 +259,11 @@ TEACHES = """The file teaches children, so wrong science is its worst fault. Che
 - Is exactly one option of each quiz question right, and does its "why" explain it?
 - Read each sentence aloud as a ten-year-old. Is there one that makes no sense, uses a verb that can't be true (a rope pulls, it never pushes), breaks off, or needs a second reading? Is a wrong quiz answer silly or nonsense instead of a mistake somebody could make? Here wording does count: give the better sentence.
 Quote the line that is wrong. A simplification that stays true isn't an error."""
+SHOWS = """The file teaches a room, so a false line, or an example that shows the opposite of its point, is its worst fault. Check every line against what you know for certain:
+- Work each example through: does it really show what the slide says it shows?
+- Does one slide contradict another, or a number the label under it? Does a comparison hold when you work it out?
+- Is there a sentence that makes no sense, or that a stranger has to read twice? Here wording does count: give the better sentence.
+Quote the line that is wrong. A simplification that stays true isn't an error."""
 
 
 async def read(ask: str, src: str, answer: str, model: str | None = None, effort: str = "low", earlier: str = "", more: str = "") -> dict:
@@ -334,7 +339,7 @@ async def look(ask: str, events: list[dict], root: str, answer: str, drafted: st
             whole += f"\n\n[The file it made: {Path(f).name}]\n{t}"
     t0 = time.monotonic()
     try:
-        r = await read(ask, sources(events, root), whole, model, effort, earlier, TEACHES if own and "explainer" in (crafts or ()) else "")
+        r = await read(ask, sources(events, root), whole, model, effort, earlier, TEACHES if own and "explainer" in (crafts or ()) else SHOWS if own and "showcase" in (crafts or ()) else "")
     except Exception as e:  # no second reader is no reason to lose the first answer
         log.warning("second reader failed: %s", e)
         r = {"problems": [], "lookup": []}
