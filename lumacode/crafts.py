@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lumacode import config, skills
 
-ORDER = ("CleanUp", "deck", "showcase", "doc", "sheet", "study", "email", "game", "explorable", "poster", "page", "webapp", "macapp", "research")
+ORDER = ("CleanUp", "deck", "showcase", "doc", "sheet", "study", "email", "game", "explainer", "explorable", "poster", "page", "webapp", "macapp", "research")
 MAX_PER_PROMPT = 2
 VOICE_CRAFTS = {"deck", "doc", "email"}
 
@@ -55,6 +55,25 @@ def showcase(ask: str, attachments=()) -> bool:
     return bool(_LOOKED_AT.search(ask)) and not _WORK.search(ask) and not any(Path(str(a)).suffix.lower() in (".pptx", ".docx", ".xlsx", ".md", ".pdf", ".csv") for a in attachments or ())
 
 
+# A page that makes someone understand how a thing works, with scenes to play with. Revising for school is the study
+# guide's; a page that sells or reports is a page or an app; one toy with no story is the explorable.
+_EXPLAINS = re.compile(r"\b(?:explain\w*|teach(?:es|ing)?|lessons?|how [^.?!\n]{2,60}? works?)\b", re.I)
+_ON_SCREEN = re.compile(r"\b(?:web ?pages?|web ?apps?|web ?sites?|html|3-?d|animat\w+|interactive)\b", re.I)
+_IN_3D = re.compile(r"\b3-?d\b|\bexplainers?\b", re.I)
+_NOT_EXPLAINER = re.compile(r"\b(?:our|dashboard|landing page|portfolio|invitation|video|study page|revision|worksheets?|exams?|grade \d+|class \d+|syllabus|textbook)\b", re.I)
+
+
+# "Explain how the web app logs in" is a question; "make a page that explains..." and "as a web page" ask for a thing.
+_MAKES = re.compile(r"\b(?:mak|build|creat|prepar|produc|design|generat|writ)\w*\b|\b(?:as|into) (?:an?|one)\b|\b(?:want|need|give me|show me) (?:an?|one)\b|^\W*(?:an?|one)\b", re.I)
+
+
+def explainer(ask: str) -> bool:
+    if not (_EXPLAINS.search(ask) and _ON_SCREEN.search(ask) and _MAKES.search(ask)):
+        return False
+    toy = PATTERNS["explorable"].search(ask) and not re.search(r"\b(?:explain|teach|lesson)", ask, re.I)
+    return bool(_IN_3D.search(ask)) or not (toy or _NOT_EXPLAINER.search(ask) or _WORK.search(ask))
+
+
 def asking(text: str) -> str:
     """The part of a message that says what to do: the start and end of a long one. What's pasted between them is
     material, and its words ("report", "policy", "latest") used to attach guides nobody had asked for."""
@@ -82,6 +101,8 @@ def detect(text: str, attachments=(), chat: bool = False) -> list[str]:
             hits.discard("game")
     if "macapp" in hits:
         hits -= {"webapp", "page", "explorable"}
+    if not hits & {"deck", "doc", "sheet", "email", "game", "macapp"} and explainer(ask):
+        hits = (hits - {"study", "webapp", "page", "explorable", "poster"}) | {"explainer"}
     # One guide for one page: something to play with, then a tool, then something to read.
     if "explorable" in hits:
         hits -= {"webapp", "page"}

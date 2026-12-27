@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -27,6 +28,7 @@ STEP_MS = 5000
 SCREENS = 8  # pictures of one long page, top to bottom
 OPEN_S = 150  # a page still busy after this is stuck in a loop of its own, and its browser is ended
 SIZES = {"desktop": (1280, 800), "phone": (390, 844), "tablet": (820, 1180)}
+GPU = ["--use-angle=metal", "--enable-gpu"] if sys.platform == "darwin" else []  # without these a headless Chrome draws 3D on the processor, at a third of the speed
 GAME = 0.12  # a canvas this big a share of the window makes the page a game or a canvas app
 
 
@@ -245,7 +247,7 @@ def _open(p: Path | None, base_dir: Path, size: tuple[int, int], scale: float = 
         with sync_playwright() as pw:
             # Everything but the page's own server goes to a proxy that isn't there: routing alone misses web sockets.
             # <-loopback> first: Chrome lets this Mac's own addresses past any proxy, and the last rule that fits wins.
-            browser = pw.chromium.launch(headless=True, args=[tag, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+            browser = pw.chromium.launch(headless=True, args=[tag, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", *GPU],
                                          proxy={"server": "http://127.0.0.1:9", "bypass": ",".join(["<-loopback>", *sorted(hosts)])})
             if stuck:
                 stuck.daemon = True
@@ -480,8 +482,11 @@ def _files(shots: list[tuple[str, bytes]], out: Path, stem: str) -> str:
 def look(path: str, root, actions: list | None = None, **where) -> tuple[str, list[Path], str]:
     """(type, pictures, what they show) for a reviewer: every screen of the page, then the page on a phone.
     A game is played for a while instead, since its first picture is only the title."""
-    from . import audit
+    from . import audit, explain
     p, base_dir = (None, Path(root).resolve()) if where else _target(path, root)
+    if p and not actions and explain.is_one(p):
+        r = explain.check(p, base_dir / ".luma" / "render" / p.stem)
+        return "web", [Path(x) for x in r["pictures"]], explain.SHOWN
     out = base_dir / ".luma" / "render" / (p.stem if p else "app")
     out.mkdir(parents=True, exist_ok=True)
     with _open(p, base_dir, SIZES["desktop"], **where) as (page, _):

@@ -47,7 +47,7 @@ SHEET_TOOLS = ["sheet_build", "sheet_check", "sheet_render", "sheet_read", "shee
 DRAFT_TOOLS = ["draft"]
 WEB_TOOLS = ["web_search", "fetch_page"]
 PICTURE_TOOLS = ["find_pictures"]
-MAKE_TOOLS = ["study_build", "app_check", "pdf_build", "picture_build"]
+MAKE_TOOLS = ["study_build", "explainer_build", "app_check", "pdf_build", "picture_build"]
 VISION_TOOLS = ["visual_review"]
 IMAGE_TOOLS = ["ocr_images", "ingest_photos"]
 MCP_TOOLS = (_BASE_MCP + DECK_TOOLS + DOC_TOOLS + SHEET_TOOLS + DRAFT_TOOLS + WEB_TOOLS + PICTURE_TOOLS + MAKE_TOOLS
@@ -77,6 +77,9 @@ HINTS = {
                      "Use it whenever pictures would make the work better; don't download pictures yourself.",
     "study_build": "build one offline .html study page (sections, diagrams, worked examples, scored quiz) "
                    "from a JSON study spec in the project.",
+    "explainer_build": "make one offline .html that explains something with real 3D scenes, controls and a quiz, from a short "
+                       "content file you write (the explainer skill says how). Opens it, tries every chapter and gives you "
+                       "pictures and faults.",
     "app_check": "open what you built and use it, offline: a project .html page, a web app (command and port; LumaCode "
                  "starts its server) or a Mac app (its folder, after swift build). You get a picture, errors, measured "
                  "faults, dead buttons and the controls by number. The page stays open: leave path out to go on. Game: play: 20.",
@@ -241,6 +244,10 @@ TOOL_DEFS = [
     {"name": "study_build", "description": HINTS["study_build"],
      "inputSchema": {"type": "object", "required": ["spec_path", "out_path"], "properties": {
          "spec_path": {"type": "string", "description": "study spec JSON inside the project"},
+         "out_path": {"type": "string", "description": "output .html inside the project"}}}},
+    {"name": "explainer_build", "description": HINTS["explainer_build"],
+     "inputSchema": {"type": "object", "required": ["spec_path", "out_path"], "properties": {
+         "spec_path": {"type": "string", "description": "the content .js file inside the project, with the X.page, X.chapter, X.quiz and X.end calls"},
          "out_path": {"type": "string", "description": "output .html inside the project"}}}},
     {"name": "app_check", "description": HINTS["app_check"],
      "inputSchema": {"type": "object", "properties": {
@@ -670,6 +677,19 @@ async def _make(sess, name: str, args: dict) -> str | list[dict]:
         from .office import study
         r = await asyncio.to_thread(study.build, s("spec_path"), s("out_path"), root)
         await sess.emit("artifact", {"path": r["path"], "kind": "html"})
+    elif name == "explainer_build":
+        from . import explain, preview
+        try:
+            r = await asyncio.to_thread(explain.build, s("spec_path"), s("out_path"), root)
+        except ValueError:
+            raise
+        except Exception as e:
+            raise ValueError(f"explainer_build failed: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+        if r.get("path"):
+            await sess.emit("artifact", {"path": r["path"], "kind": "html"})
+            preview.of(sess).keep(("file", r["path"]), await asyncio.to_thread(preview.stamp, os.path.dirname(r["path"])), r)  # seen and measured: the end-of-turn check needn't
+            _looked(sess, r["path"])
+        return _seen(sess, {k: v for k, v in r.items() if k in ("ok", "problems") or k not in ("pictures", "screenshot") and v}, r.get("pictures"), explain.SHOWN)
     elif name == "pdf_build":
         from . import appcheck
         try:
@@ -757,14 +777,14 @@ def small_jpeg(picture) -> bytes:
     return buf.getvalue()
 
 
-def _seen(sess, r: dict, pictures: str | list[str] | None) -> list[dict]:
+def _seen(sess, r: dict, pictures: str | list[str] | None, what: str = "") -> list[dict]:
     """A tool result with the picture in it, so that the model sees what it made without having to ask. The same
     picture twice is said in words: that costs nothing, and tells the model its change didn't show."""
     text = {"type": "text", "text": json.dumps(r, separators=(",", ":"))}
-    return [text, *new_pictures(sess, [pictures] if isinstance(pictures, str) else pictures or [])]
+    return [text, *new_pictures(sess, [pictures] if isinstance(pictures, str) else pictures or [], what)]
 
 
-def new_pictures(sess, paths: list[str]) -> list[dict]:
+def new_pictures(sess, paths: list[str], what: str = "") -> list[dict]:
     """The pictures the model hasn't been shown as they are now, and a word about the rest."""
     import base64
     import hashlib
@@ -781,7 +801,7 @@ def new_pictures(sess, paths: list[str]) -> list[dict]:
     if len(paths) > 1:
         same = f" The other {len(paths) - len(new)} look exactly as they did the last time you checked." if len(new) < len(paths) else ""
         phone = ", then on a phone" if any(Path(p).stem == "page-phone" for p in paths) else ""
-        out.insert(0, {"type": "text", "text": f"The page at full size, from top to bottom, two screens to a picture{phone}. Here: {', '.join(new)}.{same}"})
+        out.insert(0, {"type": "text", "text": f"{what or f'The page at full size, from top to bottom, two screens to a picture{phone}.'} Here: {', '.join(new)}.{same}"})
     return out
 
 

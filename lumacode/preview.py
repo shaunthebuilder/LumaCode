@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import appcheck, checks, policy
+from . import appcheck, checks, explain, policy
 from .server import Server, ports_of
 
 log = logging.getLogger("lumad.preview")
@@ -168,6 +168,10 @@ class Preview:
             if app and not (self.server and self.server.alive):
                 raise ValueError("the server has stopped: give its command and port again")
             now = await asyncio.to_thread(stamp, root if app else os.path.dirname((on or self.on)[1]))
+            if on and on[0] == "file" and not actions and await asyncio.to_thread(explain.is_one, on[1]):  # it knows its chapters
+                r = await asyncio.to_thread(explain.check, Path(on[1]), self.out(on))
+                self.keep(on, now, r)
+                return r
             stale = going_on and now != self.at
             self.timer and self.timer.cancel()
             try:
