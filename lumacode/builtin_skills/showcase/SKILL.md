@@ -21,12 +21,15 @@ Big pictures, few words, one surprise a slide. You write a JSON spec, and a shor
 - **The cover asks a puzzle** the audience has met without thinking about it: "What makes a mountain explode?" The subtitle hints at the answer.
 - **Each slide answers what the last one made them ask**: what's going on inside, why it happens, the twist nobody expects, the time it really happened, where it touches their own life.
 - **They should leave able to explain it to a friend.** Before you write, list the four or five things someone who knows the subject would insist on (the cause, the parts, the kinds and what tells them apart, how we know, what to watch for). Every one gets a place on a slide, and the notes carry the detail.
+- **Carry one example through.** When the subject is an idea or a process, follow the same sentence, coin, letter or drop of water from slide to slide, each slide one step further on.
 - **The last slide sends them off curious**: a picture, one thought to take home, one question that is still open.
 
 ## What makes it good
 
 - **A title says the point in words a child knows**: "Sticky lava explodes, runny lava flows". Never a riddle ("Melt, rise, blast") or a label ("Types of lava"). On a slide about one named thing, the name is the title and `hook` says the point.
 - **The hook makes someone say "wait, what?"** Concrete, true and short: "A day on Venus is longer than its year."
+- **Draw the real thing, never a stand-in.** If a label has to say what a ball or a glowing box stands for, draw something else. Show words with the words themselves (`tiles`, `bubble`), chances and amounts with `bars` that carry their names, a choice with the person who makes it.
+- **No photo that only hints at the subject**: a phone lying on banknotes, a hand on a keyboard, a glowing brain. When the subject is an idea, the cover is a drawn scene too.
 - **Compare with things people know**: a bus, a house, a flight to London, a human life. A bare number means little.
 - **Two sources, two figures?** Use the one from whoever measured it, or the newer one, and make every comparison on the slide fit it. Prefer pictures in true colour.
 - **Text is two or three short sentences** that explain the picture. Don't repeat the facts, and don't put on the slide what the speaker will say.

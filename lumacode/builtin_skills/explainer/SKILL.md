@@ -24,6 +24,8 @@ One offline `.html` with real 3D. You write one short file, `content.js`. `expla
 - **To explain a difference** between two things: a chapter for each, staged alike, then one where a `pick` swaps them in the same place, then which is used where and why.
 - **Be right at both ends of the control**, not only in the middle. Say it when sizes or speeds aren't real.
 - **Draw what the words say.** Two clocks in the text are two clocks in the scene; "it goes dark" means the glow goes out. Nothing stands in the scene that the words never mention.
+- **Draw the real thing, never a stand-in.** If a label has to say what a ball or a box stands for, draw something else. Words are shown with the words themselves (`tiles`, `bubble`), amounts with `bars` that carry their names.
+- **Carry one example through** when the subject is an idea or a process: the same sentence, coin, letter or drop of water, one step further in each chapter.
 
 ## What they play with
 
