@@ -50,6 +50,10 @@ def test_worth_it():
 
 
 # ---- in the chat ---------------------------------------------------------------------------------------------------
+async def nothing(s):
+    return None
+
+
 class Chat:
     """A session with a scripted agent: each prompt gets the next list of updates."""
     def __init__(self, tmp_path, monkeypatch, note, *turns):
@@ -72,7 +76,7 @@ class Chat:
         s.emit, s.flush, s.acp = emit, lambda: None, types.SimpleNamespace(request=request)
         monkeypatch.setattr(second, "look", look)
         monkeypatch.setattr(second, "on", lambda: True)
-        monkeypatch.setattr(daemon, "not_looked_at", lambda s: {})
+        monkeypatch.setattr(daemon.proof, "step", nothing)
 
     def run(self, answer):
         self.s.reply = answer

@@ -137,3 +137,37 @@ def test_guide_names_only_what_the_kit_has():
     page = (KIT / "kit/game.html").read_text()
     missing = [n for n in used if not re.search(rf"\bK\.{n} = |\bK = \{{[^\n]*\b{n}:", page)]
     assert used and not missing, missing
+
+
+def test_actions_said_the_way_other_tools_say_them():
+    from lumacode.appcheck import in_words
+    for said, meant in [
+        ({"click": "Save"}, [{"click": "Save"}]),
+        ([{"fill": 2, "text": "Ada"}], [{"fill": 2, "text": "Ada"}]),
+        ([{"type": "Ada", "into": "Name"}], [{"fill": "Name", "text": "Ada"}]),
+        ([{"type": "Name", "text": "Ada"}], [{"fill": "Name", "text": "Ada"}]),
+        ([{"action": "type", "selector": "#n", "text": "Ada"}], [{"fill": "#n", "text": "Ada"}]),
+        ([{"type": "click", "selector": "#go"}, {"action": "press", "key": "Enter"}], [{"click": "#go"}, {"press": "Enter"}]),
+        ([{"action": "click", "text": "Save"}, {"action": "wait", "ms": 200}], [{"click": "Save"}, {"wait_ms": 200}]),
+        ([{"action": "reload"}, {"tap": "Go"}], [{"reload": True}, {"click": "Go"}]),
+        ([{"fill": 1, "value": "Ada", "press": "Enter"}], [{"fill": 1, "text": "Ada"}, {"press": "Enter"}]),
+        ([{"click": "Save", "expect_text": "Ada"}], [{"click": "Save"}, {"expect_text": "Ada"}]),
+        ([{"drag": "#a", "to": "#b"}], [{"drag": "#a", "to": "#b"}]),
+        ([{"dance": 1}, 7], [{"dance": 1}, 7]),  # refused later, with the list of what there is
+        ('[{"click": "Save"}]', [{"click": "Save"}]),
+    ]:
+        assert in_words(said) == meant, said
+    with pytest.raises(ValueError):
+        in_words("click Save")
+
+
+def test_what_breaks_when_the_file_itself_is_opened(tmp_path):
+    (tmp_path / "app.js").write_text("document.getElementById('n').textContent = 'ready'")
+    (tmp_path / "d.json").write_text('{"n": "ready"}')
+    load = "<p id=n>waiting</p><script>fetch('d.json').then(r => r.json()).then(d => n.textContent = d.n)%s</script>"
+    for name, body, said in [("module.html", "<p id=n></p><script type=module src=app.js></script>", "app.js (a module)"),
+                             ("data.html", load % "", "d.json (fetch)"),
+                             ("fallback.html", load % ".catch(() => n.textContent = 'ready')", None),
+                             ("plain.html", "<p id=n></p><script src=app.js></script>", None)]:
+        r = appcheck.check(_page(tmp_path, name, body), tmp_path)
+        assert said in r["as_file"] if said else "as_file" not in r, (name, r)

@@ -125,6 +125,18 @@ The Mac app tells you when a task of a minute or more has ended, or failed, whil
 
 Files a chat made or changed are listed under the reply. Click one to preview it; right-click to open it in an app or show it in Finder. File names in the reply are links too.
 
+### It checks its own work
+
+When a task made or changed something you'd look at, LumaCode opens it before the task ends, whether or not the model did.
+
+- **A web page** is opened offline on a desktop window, on a phone and, if it has one, in its dark look. LumaCode measures what's wrong (cut-off, overlapping or unreadable text, a page that scrolls sideways, missing pictures, "undefined" where a value should be) and presses the buttons to find the ones that fail or do nothing. Things that may be intended, such as small text or a small button on a phone, are only pointed out to the model. A new page also has to work when you double-click the file, not only from a server.
+- **A web app with a server** (Vite, Flask, FastAPI and so on) is started in the sandbox and opened the same way, but its buttons aren't pressed for you, because they could change its data. A card under the reply says it's running, with **Open** and **Stop**. The preview pane shows an app's page without its server, and says so. The server can use only the ports it was given. It has no internet, so an app that needs an outside service can't be checked in full.
+- **A Mac app** is opened out of sight, and the model can click, type and press keys in it.
+- **Decks, documents, workbooks and PDFs** are shown to the model as pages.
+- **Code** that was changed and never run since goes back once to be run, and once more if that run fails. If it still hasn't run well, the line under the reply says so.
+
+What's wrong with a page or app goes back to the model, at most twice. Then a line under the reply says what was checked and anything that's still wrong, so "nothing wrong found" means those checks passed, not that the result is what you wanted. With the second reader switched on, someone who didn't build it (a fresh model call) also compares pictures of a new page, deck or PDF with what you asked for.
+
 ## Decks, documents and workbooks
 
 Ask for a PowerPoint deck, a Word document or an Excel workbook in plain words, or start with `/deck`, `/doc` or `/sheet`. The model writes the content, and LumaCode's own builders do the drawing, check the result and show you the pages.

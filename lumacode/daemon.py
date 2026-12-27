@@ -30,7 +30,7 @@ from pathlib import Path
 import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import apps, browser, clones, crafts, gate, memory, models, outputs, settings_api, skills, skills_api, upkeep
+from . import apps, browser, clones, crafts, gate, memory, models, outputs, preview, proof, settings_api, skills, skills_api, upkeep
 from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, LOG_FILE, PORT, PYTHON, QWEN_HOME_TEMPLATE,
@@ -58,7 +58,7 @@ log = logging.getLogger("lumad")
 RUN_WAIT = 180  # seconds a goal or loop waits for an approval before it carries on without; the user may well be looking
 HOLD = 60  # characters; second.STANDS is shorter
 MAX_DENIED = 6  # refused steps a turn may work round before they count as follow-ups
-MAX_FOLLOW_UPS = 3  # notes the harness may send to keep one turn going
+MAX_FOLLOW_UPS = 5  # notes the harness may send to keep one turn going
 EFFORTS = ("low", "medium", "high", "xhigh")  # Splash maps medium to high
 
 
@@ -418,7 +418,8 @@ class Session:
         s["model"]["chatCompression"] = {"contextPercentageThreshold": COMPACT_AT}
         s.setdefault("context", {})["autoCompactThreshold"] = COMPACT_AT
         s["mcpServers"] = {mcp_http.MCP_NAME: {"httpUrl": f"{self.address()}/mcp",
-                                               "trust": True, "alwaysLoadTools": True, "timeout": 30000},
+                                               # a visual review or a game being played takes minutes, and past this the call is dropped
+                                               "trust": True, "alwaysLoadTools": True, "timeout": 240000},
                            mcp_http.WEB_NAME: {"httpUrl": f"{self.address()}/mcp-web",
                                                "trust": False, "alwaysLoadTools": True, "timeout": 120000}}
         (qh / "system.md").write_text(mcp_http.render_prompt())
@@ -444,6 +445,23 @@ class Session:
                     "/usr/bin/env", "NO_PROXY=localhost,::1", "no_proxy=localhost,::1"] + base
         return base
 
+    def walls(self) -> dict:
+        """What this chat's commands may read and write: its shell, and a server started for its preview."""
+        pol = self.d.policy
+        return {
+            # The same list the permission check uses, so a script can't open what a tool call may not. The other
+            # chats are closed too. What's in allowRead stays open inside a closed folder.
+            "denyRead": [os.path.expanduser(x) for x in [*pol["paths"]["credential"], *PRIVATE]] + [str(SESSIONS), str(TOKEN_FILE)],
+            "allowRead": [os.path.expanduser(x) for x in ("~/.claude/skills", "~/.claude/plugins")] + [str(self.dir), self.meta["dir"]],
+            "allowWrite": [self.meta["dir"], str(self.dir / "qwen-home"), str(CACHE), "/tmp", "/private/tmp",
+                           os.path.realpath(os.environ.get("TMPDIR", "/tmp"))],
+            "denyWrite": [*(str(self.dir / x) for x in ("meta.json", "events.jsonl", "undo")),
+                          os.path.join(self.meta["dir"], ".git/hooks"),
+                          os.path.join(self.meta["dir"], ".luma/state.md"),
+                          os.path.join(self.meta["dir"], ".luma/project.md"),
+                          os.path.expanduser("~/Library/LaunchAgents")],
+        }
+
     def _srt_settings(self) -> Path:
         p = self.dir / "srt.json"
         pol = self.d.policy
@@ -455,19 +473,7 @@ class Session:
                         + [h for h in web_hosts if h not in ("127.0.0.1", "localhost")],
                         "deniedDomains": ["169.254.169.254", "127.0.0.1:7788", "localhost:7788"],
                         "allowLocalBinding": False},
-            "filesystem": {
-                # The same list the permission check uses, so a script can't open what a tool call may not. The other
-                # chats are closed too. What's in allowRead stays open inside a closed folder.
-                "denyRead": [os.path.expanduser(x) for x in [*pol["paths"]["credential"], *PRIVATE]] + [str(SESSIONS), str(TOKEN_FILE)],
-                "allowRead": [os.path.expanduser(x) for x in ("~/.claude/skills", "~/.claude/plugins")] + [str(self.dir), self.meta["dir"]],
-                "allowWrite": [self.meta["dir"], str(self.dir / "qwen-home"), str(CACHE), "/tmp", "/private/tmp",
-                               os.path.realpath(os.environ.get("TMPDIR", "/tmp"))],
-                "denyWrite": [*(str(self.dir / x) for x in ("meta.json", "events.jsonl", "undo")),
-                              os.path.join(self.meta["dir"], ".git/hooks"),
-                              os.path.join(self.meta["dir"], ".luma/state.md"),
-                              os.path.join(self.meta["dir"], ".luma/project.md"),
-                              os.path.expanduser("~/Library/LaunchAgents")],
-            },
+            "filesystem": self.walls(),
         }
         # A skill that reads the web (its scripts fetch feeds, then whatever articles and pictures those link to)
         # gets the open web through LumaCode's proxy: public sites on 80/443 only, nothing on this Mac or the LAN.
@@ -549,9 +555,12 @@ class Session:
                 # a build tool's spec is the tool's own working file, not a result to link beside what it made
                 if raw.get("spec_path") and ((u.get("_meta") or {}).get("toolName") or "").endswith("_build"):
                     self.spec_files.append(os.path.realpath(os.path.join(self.meta["dir"], raw["spec_path"])))
+                shell = ((u.get("_meta") or {}).get("toolName") or "") == "run_shell_command" or t.get("kind") == "execute"
+                if shell and proof.ran_something(cmd := str(raw.get("command") or "")):
+                    self.runs = [*getattr(self, "runs", [])[-20:], {"at": time.time(), "ok": u["status"] == "completed", "cmd": cmd}]
                 if u["status"] == "failed" and not getattr(self, "shell_hint", None):
                     # One at a time: the model reads the newest, on the call after the failure (gateway.fold).
-                    if ((u.get("_meta") or {}).get("toolName") or "") == "run_shell_command" or t.get("kind") == "execute":
+                    if shell:
                         self.shell_hint = outputs.shell_hint(outputs.tool_text(u), self.meta["dir"], str(raw.get("command") or ""))
                 if u["status"] == "completed" and t.get("kind") == "edit":
                     paths = [l.get("path") for l in t.get("locations") or [] if l.get("path")]
@@ -822,6 +831,7 @@ class Session:
         self.offer = " ".join(re.findall(r"[^.?!\n]+\?", (getattr(self, "reply", "") or "")[-600:])[-2:]).strip() if text else getattr(self, "offer", "")
         self.reply, self.turn_files, self.spec_files, wall0 = "", [], [], time.time() - 1
         self.turn_since = wall0
+        self.__dict__.pop("proof", None)
         t0 = time.monotonic()
         res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
                                                         "prompt": [{"type": "text", "text": prompt}, *(pictures or [])]})
@@ -835,6 +845,8 @@ class Session:
         except OSError as e:
             log.info("state: could not write: %s", e)
         if not pursue.live(self):  # a goal or loop links its files once, at the end
+            if pages := proof.receipt(self):
+                await self.emit("proof", {"state": "done", "pages": pages})
             await self.show_files(wall0)
         note_turn("run" if pursue.live(self) else "chat", secs)
         await self.emit("turn_end", {"stopReason": stop, "seconds": secs})
@@ -850,13 +862,14 @@ class Session:
             await self.emit("files", {"files": files})
 
     async def _follow_up(self, text: str, stop):
-        """Keep a turn going when it ended on a refused tool call (Qwen Code ends the turn on any refusal), and remind
-        the model once about files the user asked for that it didn't write, and once to look at what it made."""
-        reminded = looked = checked = False
+        """Keep a turn going when it ended on a refused tool call (Qwen Code ends the turn on any refusal), remind the
+        model once about files the user asked for that it didn't write, and check what it made (proof.py)."""
+        reminded = checked = False
         self.follow_ups = 0
         while self.follow_ups < MAX_FOLLOW_UPS:
             if stop != "end_turn":
                 return stop
+            pictures = []
             deny, self.last_deny = getattr(self, "last_deny", None), None
             ran, self.ran = getattr(self, "ran", None), None
             if ran:
@@ -878,10 +891,9 @@ class Session:
                     await self.emit("notice", {"text": f"Asked the model to save {names}"})
                 else:
                     # a goal or loop looks at the work itself after each pass
-                    blind = {} if looked or pursue.live(self) else await asyncio.to_thread(not_looked_at, self)
-                    if blind:
-                        looked, note = True, outputs.look_note(blind)
-                        await self.emit("notice", {"text": f"Asked the model to look at {', '.join(Path(f).name for f in blind)}"})
+                    found = None if checked or pursue.live(self) or getattr(self, "stop_asked", False) else await Session._prove(self)
+                    if found:
+                        note, pictures = found
                     else:
                         note = "" if checked else await Session._second_look(self, text)
                         if not note:
@@ -890,7 +902,7 @@ class Session:
             self.follow_ups += 1
             memory.log(self.meta["dir"], f"[{self.id}] follow-up: {note[:160]}")
             res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
-                                                            "prompt": [{"type": "text", "text": note}]})
+                                                            "prompt": [{"type": "text", "text": note}, *pictures]})
             stop = res.get("stopReason")
             if getattr(self, "held", None) is not None:  # nothing longer came: it stands, or the new answer is one line
                 if self.held.strip() and not second.stands(self.held):
@@ -900,6 +912,13 @@ class Session:
                     await self.emit("second", {"state": "same"})
         return stop
 
+    async def _prove(self) -> tuple[str, list[dict]] | None:
+        try:
+            return await proof.step(self)
+        except Exception:  # our own trouble: the work is there, and losing its check mustn't lose it
+            log.exception("chat %s: checking the work failed", self.id)
+            return None
+
     async def _second_look(self, text: str) -> str:
         """What a second reader found wrong with the answer, as a note for the agent; "" when there's nothing."""
         reply = getattr(self, "reply", "")
@@ -908,14 +927,17 @@ class Session:
         since = getattr(self, "turn_since", 0)
         drafted = next((d["text"] for d in reversed(self.meta.get("drafts") or []) if d.get("at", 0) >= since), "")
         files = await asyncio.to_thread(outputs.to_open, self.meta["dir"], since, reply, drop=getattr(self, "spec_files", []))
+        seen = None
         if not second.worth_it(text, drafted or reply, self.meta.get("crafts"), files):
-            return ""
+            if (seen := await asyncio.to_thread(proof.to_compare, self, text, files)) is None:
+                return ""
         await self.emit("second", {"state": "reading"})
         self.flush()
         root, asked = self.meta["dir"], self.meta.get("model")
         earlier = await asyncio.to_thread(pursue.history, self, text, 8_000) if self.meta.get("turns", 0) > 1 else ""
         events = await asyncio.to_thread(second.tail, self._events) if self._events.exists() else []
-        self.aside = asyncio.create_task(second.look(text, events, root, reply, drafted, model=asked, earlier=earlier, files=files))
+        self.aside = asyncio.create_task(proof.compare(self, seen) if seen is not None else
+                                         second.look(text, events, root, reply, drafted, model=asked, earlier=earlier, files=files))
         waiting = asyncio.create_task(self._next_message())
         try:
             await asyncio.wait({self.aside, waiting}, return_when=asyncio.FIRST_COMPLETED)
@@ -968,6 +990,8 @@ class Session:
     async def end_acp(self, reason: str) -> None:
         if br := getattr(self.d, "browser", None):
             await br.close_chat(self.id)
+        if pv := getattr(self, "preview", None):
+            await pv.close()
         if self.acp:
             await self.acp.close()
         if self.acp_sid:
@@ -978,11 +1002,6 @@ class Session:
 def going() -> Path:
     """Where a deleted chat's folder sits for the moment it takes to erase it."""
     return SESSIONS.parent / "sessions-deleting"
-
-
-def not_looked_at(s) -> dict[str, str]:
-    """What this turn changed, people will look at, and the model hasn't seen since."""
-    return outputs.unseen(memory.changed_since(s.meta["dir"], getattr(s, "turn_since", time.time())), getattr(s, "looks", {}))
 
 
 # ---- attachments ------------------------------------------------------------
@@ -1820,6 +1839,26 @@ class Daemon:
             r = await asyncio.to_thread(subprocess.run, argv, check=False, capture_output=True)
             return web.json_response({"ok": r.returncode == 0})
 
+        @r.post("/sessions/{sid}/app")
+        async def run_app(req):
+            """The app a chat has built, for the user: start it if need be and open it in their browser, or stop it."""
+            s = sess(req)
+            b, app = await req.json(), s.meta.get("app")
+            pv = preview.of(s)
+            if b.get("do") == "stop":
+                await pv.stop()
+            elif app:
+                try:
+                    if not (pv.server and pv.server.alive):
+                        async with pv.lock:  # the model may be starting it at this moment; serve() keeps one that runs
+                            await pv.serve(app["command"], app["port"], app.get("more_ports"))
+                except ValueError as e:
+                    return web.json_response({"ok": False, "error": str(e)}, status=400)
+                await asyncio.to_thread(subprocess.run, ["open", pv.server.url], check=False, capture_output=True)
+            else:
+                return web.json_response({"ok": False, "error": "this chat has no app"}, status=400)
+            return web.json_response({"ok": True, "running": bool(pv.server and pv.server.alive)})
+
         @r.post("/sessions/{sid}/exists")
         async def exists(req):
             s = sess(req)
@@ -2373,6 +2412,7 @@ class Daemon:
         if workers:
             await asyncio.gather(*workers, return_exceptions=True)
         closes = [s.acp.close() for s in self.sessions.values() if s.acp]
+        closes += [s.preview.close() for s in self.sessions.values() if getattr(s, "preview", None)]
         if closes:
             await asyncio.gather(*closes, return_exceptions=True)  # keep status active so the next start re-injects and resumes
 

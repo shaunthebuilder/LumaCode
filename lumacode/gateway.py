@@ -479,6 +479,16 @@ class Gateway:
     PREVIEW_CSP = ("default-src 'self' 'unsafe-inline' data: blob:; connect-src 'none'; "
                    f"frame-ancestors http://127.0.0.1:{PORT} http://localhost:{PORT}")
 
+    # The pane shows a page without an origin, so the page can't reach LumaCode. A browser then refuses it storage, and
+    # touching localStorage would end its script: it gets one that lasts as long as the pane shows the page.
+    PANE = (b"<script>(()=>{for(const k of['localStorage','sessionStorage'])try{window[k]}catch{const m=new Map(),s={getItem:i=>m.get(i+'')??null,"
+            b"setItem(i,v){m.set(i+'',v+'')},removeItem(i){m.delete(i+'')},clear(){m.clear()},key:i=>[...m.keys()][i]??null,get length(){return m.size}};"
+            b"Object.defineProperty(window,k,{value:new Proxy(s,{get:(t,p)=>p in t?t[p]:m.get(p),set:(t,p,v)=>(m.set(p,v+''),true),"
+            b"deleteProperty:(t,p)=>(m.delete(p),true),has:(t,p)=>p in t||m.has(p),ownKeys:()=>[...m.keys()],"
+            b"getOwnPropertyDescriptor:(t,p)=>m.has(p)?{value:m.get(p),enumerable:true,configurable:true}:undefined})})}"
+            b"try{document.cookie}catch{Object.defineProperty(document,'cookie',{value:'',writable:true})}})()</script>")
+    PARTS = {".js", ".mjs", ".css", ".woff", ".woff2", ".ttf", ".otf"}  # what a page without an origin loads only when told it may
+
     async def preview(self, req):
         """Serve one project file by preview key, so a card can show a page; 404 when missing or outside."""
         key = req.match_info["key"]
@@ -492,9 +502,15 @@ class Gateway:
             raise web.HTTPNotFound(text="not found")
         ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
         h = {"Content-Type": ctype, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"}
+        body = p.read_bytes()
         if ctype == "text/html":
             h["Content-Security-Policy"] = self.PREVIEW_CSP
-        return web.Response(body=p.read_bytes(), headers=h)
+            top = re.match(rb"\s*(?:<!--.*?-->\s*)*<!doctype[^>]*>", body, re.I | re.S)  # it has to stay first
+            at = top.end() if top else 0
+            body = body[:at] + self.PANE + body[at:]
+        elif p.suffix.lower() in self.PARTS:
+            h["Access-Control-Allow-Origin"] = "null"
+        return web.Response(body=body, headers=h)
 
     def _client(self) -> aiohttp.ClientSession:
         if self.http is None or self.http.closed:

@@ -53,9 +53,12 @@ def _safe(path: str, root) -> Path:
     return safe(path, root)
 
 
-def collect(path: str, root, actions: list | None = None) -> tuple[str, list[Path], str]:
-    """(type, pictures, a note on what they show) for anything people look at; renders it when no fresh pictures exist."""
+def collect(path: str, root, actions: list | None = None, where: dict | None = None) -> tuple[str, list[Path], str]:
+    """(type, pictures, a note on what they show) for anything people look at; renders it when no fresh pictures exist.
+    where: how to reach an app that its own server shows (preview.Preview.where)."""
     from . import appcheck, macshot
+    if where:
+        return appcheck.look(path, root, actions, **where)
     if macshot.package(path, root):
         r = macshot.shoot(path, root)
         if not r["ok"]:
@@ -123,11 +126,11 @@ def score(text: str) -> str | None:
 
 
 async def review(path: str, root, focus: str | None = None, upstream: str | None = None, model: str | None = None,
-                 actions: list | None = None, asks: str = "", refs: list | None = None) -> dict:
+                 actions: list | None = None, asks: str = "", refs: list | None = None, where: dict | None = None) -> dict:
     """asks: what the user wants, in their words. refs: pictures they attached to show what they mean."""
     import asyncio
     t0 = time.monotonic()
-    kind, pngs, note = await asyncio.to_thread(collect, path, root, actions)
+    kind, pngs, note = await asyncio.to_thread(collect, path, root, actions, where)
     total, pngs = len(pngs), pngs[:MAX_IMAGES]
     refs = [q for q in map(Path, refs or []) if q.resolve() not in {x.resolve() for x in pngs}][-MAX_REFS:]
     images = await asyncio.to_thread(lambda: [encode(p) for p in [*refs, *pngs]])

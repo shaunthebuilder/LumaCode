@@ -1303,6 +1303,48 @@ function secondLook(ev) {
   v.first = null;
 }
 
+// LumaCode's own check of what a turn made: a line while it looks, then under the reply what it did and what's still wrong.
+function proofLine(ev) {
+  const v = state.view;
+  if (ev.state === "looking") {
+    v.proving?.remove();
+    v.proving = el("div", "msg notice muted checking", `Checking ${(ev.files || []).slice(0, 3).join(", ") || "the work"}`);
+    v.proving.setAttribute("role", "status");
+    closeBlocks(); return append(v.proving);
+  }
+  v.proving?.remove(); v.proving = null;
+  for (const p of ev.pages || []) {
+    if (p.note) { append(el("div", "msg notice proof bad", p.note)); continue; }
+    const bad = p.problems || [], how = p.checked ? ` (${p.checked})` : "";
+    if (!bad.length) { append(el("div", "msg notice proof ok", `Checked ${p.name}${how}: nothing wrong found.`)); continue; }
+    const d = el("details", "msg notice proof bad"), list = el("ul");
+    d.append(el("summary", "", `${p.name} still has ${bad.length === 1 ? "a problem" : `${bad.length} problems`}${how}`), list);
+    for (const x of bad) list.append(el("li", "", x));
+    append(d);
+  }
+}
+function appButton(label, what) {
+  const b = el("button", "btn quiet", label); b.type = "button";
+  b.addEventListener("click", async () => {
+    b.disabled = true;
+    try { await api("POST", `/sessions/${state.current.id}/app`, { do: what }); }
+    catch (e) { notice(`The app didn't ${what === "stop" ? "stop" : "start"}: ${e.message}`, "error"); }
+    b.disabled = false;
+  });
+  return b;
+}
+// The app a chat has built and runs: the user opens it in their own browser, or stops it.
+function appCard(ev) {
+  const v = state.view;
+  v.app = { ...v.app, ...ev };
+  const c = v.appCard ||= el("div", "msg files-card app-card"), on = v.app.state === "running";
+  c.setAttribute("role", "group"); c.setAttribute("aria-label", "Your app");
+  const row = el("div", "fc-row"), open = appButton(on ? "Open" : "Start and open", "open"), stop = appButton("Stop", "stop");
+  row.append(el("span", "fc-name", on ? "Your app is running" : "Your app is stopped"), el("span", "muted mono", (v.app.url || "").replace(/^https?:\/\/|\/$/g, "") || v.app.command || ""), el("span", "spacer"), open);
+  if (on) row.append(stop);
+  c.replaceChildren(row);
+}
+
 function notice(text, cls = "") { append(el("div", "msg notice " + cls, text)); }
 
 // ---- steps: a run of thinking and tool calls folds into one row ---------------
@@ -1766,6 +1808,8 @@ function onEvent(ev) {
     case "parked": approvalCard(ev); break;
     case "memory": memoryCard(ev); break;
     case "second": secondLook(ev); break;
+    case "proof": proofLine(ev); break;
+    case "app": appCard(ev); v.appNew = ev.state === "running" || v.appNew; break;
     case "auto_approved": notice(`Auto-approved: ${ev.reason || short(ev.action)}`, "muted"); break;
     case "sent_back": notice(`Refused, and the model was told why: ${ev.reason || short(ev.action)}`, "muted"); break;
     case "permission":
@@ -1788,7 +1832,9 @@ function onEvent(ev) {
     case "run_end": v.working = false; append(runEndCard(ev)); v.sinceRun = false; break;
     case "turn_end": {
       closeBlocks(); settleSteps(); v.working = false;
+      v.proving?.remove(); v.proving = null;
       replyActions(v.lastMsg); v.lastMsg = null;
+      if (v.appNew) { append(v.appCard); v.appNew = false; }
       if (runLive() && ev.stopReason === "end_turn") break;  // the check comes next, and its line says how it went
       append(turnLine(ev, v));
       setRunning(false);
@@ -1973,6 +2019,10 @@ function pvSelect(path) {
     f.title = "Preview of " + pvRel(a.path);
     f.src = pvUrl(a.path, a.ts);
     body.replaceChildren(f);
+    if (state.view?.app) {  // its pages ask that server for their data, and this pane can't reach it
+      const bar = el("div", "pv-app"); bar.append(el("span", "", "This pane can't reach your app's server, so the page may be incomplete here."), appButton("Open the app", "open"));
+      body.prepend(bar);
+    }
   } else if (a.kind === "png") {
     const i = document.createElement("img"); i.src = pvUrl(a.path, a.ts); i.alt = pvRel(a.path);
     body.replaceChildren(i);

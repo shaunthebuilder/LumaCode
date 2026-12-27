@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from lumacode import appcheck, macshot, mcp_http, pursue, vision
+from lumacode import appcheck, macshot, mcp_http, proof, pursue, vision
 
 chrome = pytest.mark.skipif(not Path("/Applications/Google Chrome.app").exists(), reason="needs Chrome")
 A4 = "<style>@page{size:A4;margin:0}body{margin:0;font:12pt Arial}.page{height:297mm;overflow:hidden;break-after:page;padding:20mm;box-sizing:border-box}</style>"
@@ -30,12 +30,13 @@ def _pages(*bodies):
 def test_check_photographs_the_whole_page(tmp_path):
     _html(tmp_path, "long.html", "<h1>Top</h1><div style='height:2200px'></div><h1 id=end style='background:#f00;height:300px'>End</h1>")
     r = appcheck.check("long.html", tmp_path)
-    assert r["layout"]["screens"] == 4 and "screen-1.png to screen-4.png" in r["each_screen"]
-    last = Image.open(tmp_path / ".luma/render/long/screen-4.png").convert("RGB")
-    assert (255, 0, 0) in {c for _, c in last.getcolors(1 << 24)}  # the end of the page, which the old picture never reached
+    assert r["layout"]["screens"] == 4 and [Path(p).name for p in r["pictures"]] == ["page-1.jpg", "page-2.jpg", "page-phone.jpg"]
+    one, last = (Image.open(p).convert("RGB") for p in r["pictures"][:2])
+    assert one.size == (1280, 2 * 822) and any(c[0] > 240 and c[1] < 20 for _, c in last.getcolors(1 << 24))  # to the very end
     _html(tmp_path, "short.html", "<p>hi</p>")
     r = appcheck.check("short.html", tmp_path)
-    assert r["layout"]["screens"] == 1 and "each_screen" not in r and Image.open(r["screenshot"]).size == (1280, 800)
+    w, h = Image.open(r["screenshot"]).size  # the desktop, and the phone beside it
+    assert r["layout"]["screens"] == 1 and "pictures" not in r and 1600 < w < 1700 and h < 830
 
 
 @chrome
@@ -48,7 +49,52 @@ def test_check_scrolls_the_pane_of_an_app_that_fills_the_window(tmp_path):
 def test_check_shows_where_the_actions_ended(tmp_path):
     _html(tmp_path, "a.html", "<div style='height:1500px'></div><button id=b onclick=\"this.textContent='Saved'\">Save</button><div style='height:900px'></div>")
     r = appcheck.check("a.html", tmp_path, [{"click": "#b"}])
-    assert r["steps"][0]["ok"] and r["layout"]["screens"] == 3 and "screen-4.png" in r["each_screen"]  # one more than the page has
+    assert r["steps"][0]["ok"] and r["layout"]["screens"] == 3 and len(r["pictures"]) == 3  # four screens, one more than the page has, then the phone
+
+
+@chrome
+@pytest.mark.parametrize("wrap", ["%s", "<style>body{margin:0}main{height:100vh;overflow:auto}</style><main>%s</main>"])
+def test_no_row_is_photographed_twice(tmp_path, wrap):
+    """The last screen can't scroll its full height; Haiku took the rows it repeated for products listed twice."""
+    rows = "".join(f"<div style='height:100px;background:rgb({i * 10},0,200)'></div>" for i in range(1, 20))
+    _html(tmp_path, "r.html", wrap % f"<div style='width:600px'>{rows}</div>")
+    r = appcheck.check("r.html", tmp_path)
+    seen = []
+    for p in r["pictures"][:-1]:
+        im = Image.open(p).convert("RGB")
+        for y in range(6, im.height, 12):  # two readings alike are a row, one alone is the edge between two
+            a, b = im.getpixel((300, y - 6)), im.getpixel((300, y))
+            if a[1] < 25 and a[2] > 170 and b[1] < 25 and b[2] > 170 and (n := round(a[0] / 10)) == round(b[0] / 10) and seen[-1:] != [n]:
+                seen.append(n)
+    assert seen == list(range(1, 20))
+
+
+@chrome
+def test_a_table_that_can_be_swiped_is_said_to_be(tmp_path):
+    """A picture can't show it, and Haiku called the cut-off column a fault on good pages."""
+    row = "<tr>" + "".join(f"<td style='padding:12px'>Column {i}</td>" for i in range(9)) + "</tr>"
+    said = "On the phone, 1 table or box can be swiped sideways"
+    _html(tmp_path, "t.html", f"<div style='overflow-x:auto'><table>{row}</table></div>")
+    r = appcheck.check("t.html", tmp_path)
+    assert r["on_a_phone"].startswith(said) and said in vision.collect("t.html", tmp_path)[2]
+    assert said in proof.note([("t.html", {"checked": r["checked"], "phone": r["on_a_phone"]}, [], True)], [], {}, [])
+    _html(tmp_path, "u.html", f"<div style='overflow:hidden'><table>{row}</table></div>")  # this one really is cut off
+    r = appcheck.check("u.html", tmp_path)
+    assert "on_a_phone" not in r and r["problems"]
+
+
+def test_only_what_changed_is_shown_again(tmp_path):
+    import types
+    s, files = types.SimpleNamespace(), [str(tmp_path / f"page-{n}.jpg") for n in (1, 2, "phone")]
+    for i, f in enumerate(files):
+        Image.new("RGB", (40, 40), (i * 60, 0, 0)).save(f)
+    kinds = lambda: [b.get("text") or b["type"] for b in mcp_http.new_pictures(s, files)]
+    first = kinds()
+    assert first[1:] == ["image"] * 3 and "then on a phone" in first[0]
+    assert kinds() == ["It looks exactly as it did the last time you checked."]
+    Image.new("RGB", (40, 40), (0, 200, 0)).save(files[1])
+    again = kinds()
+    assert again[1:] == ["image"] and "Here: page-2. The other 2 look exactly" in again[0]
 
 
 @chrome
@@ -202,7 +248,7 @@ def test_mac_app_is_seen(tmp_path):
     async def emit(*a):
         pass
     out = asyncio.run(mcp_http._make(SimpleNamespace(meta={"dir": str(tmp_path)}, emit=emit), "app_check", {"path": ".", "actions": [{"click": "x"}]}))
-    assert "Nothing was clicked" in out[0]["text"]
+    assert "no control" in out[0]["text"] and json.loads(out[0]["text"])["ok"] is False  # it was tried, and says what there is
     assert red > 20_000 and (tmp_path / ".luma/render/Demo/window-1-dark.png").is_file()
     later = time.time() + 30
     os.utime(tmp_path / "Sources/Demo/DemoApp.swift", (later, later))
