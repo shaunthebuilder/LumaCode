@@ -34,7 +34,7 @@ const softBox = (K.softBox = (w, h, d, r = 0.06) => {
   for (let i = 0; i < p.length; i += 3) { v.fromArray(p, i); const s = [Math.sign(v.x), Math.sign(v.y), Math.sign(v.z)]; v.x -= s[0] * half; v.y -= s[1] * half; v.z -= s[2] * half; v.normalize(); for (let j = 0; j < 3; j++) { const e = v.getComponent(j); p[i + j] = b[j] * s[j] + e * r; q[i + j] = e; } }
   const uv = g.attributes.uv.array; for (let i = 0, k = 0; i < p.length; i += 3, k += 2) { const nx = Math.abs(q[i]), ny = Math.abs(q[i + 1]), nz = Math.abs(q[i + 2]); const [a, c] = nz >= nx && nz >= ny ? [p[i] / w, p[i + 1] / h] : nx >= ny ? [p[i + 2] / d, p[i + 1] / h] : [p[i] / w, p[i + 2] / d]; uv[k] = a + 0.5; uv[k + 1] = c + 0.5; } return g;
 });
-const placeRod = (m, a, b) => { const d = b.clone().sub(a), l = Math.max(1e-4, d.length()); m.position.copy(a).addScaledVector(d, 0.5); m.quaternion.setFromUnitVectors(UP, d.divideScalar(l)); m.scale.set(1, l, 1); return m; };
+const placeRod = K.placeRod = (m, a, b) => { const d = b.clone().sub(a), l = Math.max(1e-4, d.length()); m.position.copy(a).addScaledVector(d, 0.5); m.quaternion.setFromUnitVectors(UP, d.divideScalar(l)); m.scale.set(1, l, 1); return m; };
 const rod = (K.rod = (a, b, r, m, r2 = r) => placeRod(new T.Mesh(new T.CylinderGeometry(r2, r, 1, 20, 1), m), V(a), V(b)));
 const lathe = (pts, n = 64) => new T.LatheGeometry(pts.map(([x, y]) => new T.Vector2(x, y)), n);
 const shape = (o = {}, def) => ({ metal: o.metal, glow: o.glow, glass: o.glass, ghost: o.ghost, rough: o.rough, flat: o.flat, ...def });

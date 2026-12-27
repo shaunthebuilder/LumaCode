@@ -257,6 +257,7 @@ TEACHES = """The file teaches children, so wrong science is its worst fault. Che
 - Is each live line and meter right at the start and at the end of its control, units included?
 - Does one chapter contradict another? Does a comparison ("as heavy as...") hold when you work it out?
 - Is exactly one option of each quiz question right, and does its "why" explain it?
+- Read each sentence aloud as a ten-year-old. Is there one that makes no sense, uses a verb that can't be true (a rope pulls, it never pushes), breaks off, or needs a second reading? Is a wrong quiz answer silly or nonsense instead of a mistake somebody could make? Here wording does count: give the better sentence.
 Quote the line that is wrong. A simplification that stays true isn't an error."""
 
 
