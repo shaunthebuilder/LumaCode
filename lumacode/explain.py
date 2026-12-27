@@ -149,6 +149,7 @@ def check(html: Path, out: Path, content: str = "") -> dict:
         if parts and not crashed:
             page.set_viewport_size({"width": PHONE[0], "height": PHONE[1]})
             page.wait_for_timeout(350)
+            page.evaluate("() => X.test.begin()")
             for p in [x for x in parts if x["kind"] in ("cover", "chapter", "quiz")][:8]:
                 r = page.evaluate(_SEE, [p["i"], {"u": 0.7}])
                 page.wait_for_timeout(50)

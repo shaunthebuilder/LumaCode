@@ -58,3 +58,4 @@ nav{position:fixed;z-index:4;right:14px;top:50%;translate:0 -50%;display:grid;ga
 @media print{#stage,#tags,nav,.play,.hint{display:none}section{min-height:0;break-inside:avoid}}
 
 .still body{overflow:hidden}.still #tags{visibility:hidden}.still .tag{font-size:32px;padding:9px 20px 12px;border-radius:20px;max-width:460px}.still .tag.pin{width:54px;height:54px;font-size:28px}
+.held *,.held *::before,.held *::after{transition:none!important;animation-duration:.001s!important}
