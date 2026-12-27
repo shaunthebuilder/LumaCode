@@ -3,6 +3,7 @@ import asyncio
 import io
 import json
 import re
+import urllib.error
 import urllib.parse
 
 import pytest
@@ -22,18 +23,21 @@ def jpeg(kind="planet", size=(1200, 1200)):
 def commons(url, busy=()):
     """en.wikipedia (lead pictures), Commons (search, details) and the pictures themselves."""
     u = urllib.parse.urlparse(url); q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
-    info = lambda t, w=3000, h=3000, mime="image/jpeg": {"title": f"File:{t}.jpg", "imageinfo": [{"width": w, "height": h, "mime": mime, "url": f"https://upload.wikimedia.org/{t}.jpg",
-        "thumburl": f"https://upload.wikimedia.org/1920px-{t}.jpg", "descriptionurl": f"https://commons.wikimedia.org/{t}",
+    info = lambda t, w=3000, h=3000, mime="image/jpeg": {"title": f"File:{t}.jpg", "imageinfo": [{"width": w, "height": h, "mime": mime, "url": f"https://upload.wikimedia.org/wikipedia/commons/a/a1/{t}.jpg",
+        "descriptionurl": f"https://commons.wikimedia.org/{t}",
         "extmetadata": {"Artist": {"value": "<a href='x'>Ada &amp; Co</a>"}, "LicenseShortName": {"value": "CC0"}, "ImageDescription": {"value": "<b>About</b> it"}}}]}
     if u.hostname == "en.wikipedia.org":
-        return json.dumps({"query": {"redirects": [{"from": "The Sun", "to": "Sun"}], "pages": {"1": {"title": "Sun", "pageimage": "Lead.jpg"}}}}).encode()
+        if "Nowhere" in u.path: raise ValueError("HTTP 404")
+        img = lambda n, w=3000, where="commons", cap="": (f'<figure><img src="//thumb.wikimedia.org/wikipedia/{where}/thumb/a/a1/{n}/250px-{n}?utm=1" data-file-width="{w}" data-file-height="{w}" '
+                                                          f'class="x"/><figcaption id="1">{cap}</figcaption></figure>')
+        return (img("Lead.jpg") + img("Aaa.jpg") + img("Icon.svg") + img("Tiny.jpg", 200) + img("Poster.jpg", where="en") + img("Zzz.png", 1000, cap="A <b>flare</b> on it")).encode()
+    if u.path.startswith("/wiki/File:"):
+        return ('<td id="fileinfotpl&#95;aut" class="p">Author</td>\n<td>\n<a href="x">Ada &amp; Co</a></td><span class="licensetpl&#95;short" style="x">CC0 </span>').encode()
     if q.get("generator") == "search":
         if "nothing" in q["gsrsearch"] or q["gsrsearch"].startswith("busy"):
             return b'{"error":{"code":"busy"}}' if "busy" in q["gsrsearch"] else b'{"batchcomplete":""}'
         return json.dumps({"query": {"pages": {"1": {**info("small", 200, 200), "index": 1}, "2": {**info("strip", 9000, 900), "index": 2}, "3": {**info("clip", mime="image/gif"), "index": 3},
                                                "4": {**info("good"), "index": 4}, "5": {**info("better"), "index": 5}}}}).encode()
-    if q.get("titles"):
-        return json.dumps({"query": {"pages": {"9": info("Lead")}}}).encode()
     return jpeg()
 
 
@@ -47,12 +51,28 @@ def test_the_articles_picture_comes_first_and_the_credit_is_kept(tmp_path, monke
     r = find([{"name": "The Sun!", "query": "sun flare", "article": "The Sun"}], tmp_path, monkeypatch)
     p = r["pictures"][0]
     assert p["path"] == "images/the-sun.jpg" and p["around"] == "black" and (tmp_path / p["path"]).is_file()
-    assert p["credit"] == "Ada & Co, CC0, Wikimedia Commons" and p["others"] == ["2. good", "3. better"]
+    assert p["credit"] == "Ada & Co, CC0, Wikimedia Commons" and p["others"] == ["2. Zzz", "3. Aaa"]
     assert json.loads((tmp_path / "images/credits.json").read_text())["the-sun.jpg"]["title"] == "Lead"
+
+
+def test_no_such_article_falls_back_to_a_search(tmp_path, monkeypatch):
+    assert find([{"name": "a", "query": "sun", "article": "Nowhere"}], tmp_path, monkeypatch)["pictures"][0]["others"] == ["2. better"]
 
 
 def test_too_small_too_wide_and_moving_pictures_are_left_out():
     assert [c["title"] for c in pictures.candidates("sun", get=commons)] == ["good", "better"]
+
+
+def test_only_ready_made_sizes_are_fetched_never_the_original():
+    big = [c["url"].rsplit("/", 1)[1] for c in pictures.from_article("The Sun", "flare", get=commons) + pictures.candidates("sun", get=commons)]
+    assert big == ["1920px-Lead.jpg", "960px-Zzz.png", "1920px-Aaa.jpg", "1920px-good.jpg", "1920px-better.jpg"]
+
+
+def test_a_long_pause_isnt_waited_out(monkeypatch):
+    def opened(*a, **k): raise urllib.error.HTTPError("u", 429, "slow down", {"Retry-After": "600"}, None)
+    monkeypatch.setattr(pictures.urllib.request, "urlopen", opened)
+    monkeypatch.setattr(pictures.time, "sleep", lambda s: pytest.fail(f"slept {s}"))
+    with pytest.raises(ValueError, match="429"): pictures._get("https://upload.wikimedia.org/x.jpg")
 
 
 def test_the_models_order_and_the_users_pick_are_followed(tmp_path, monkeypatch):

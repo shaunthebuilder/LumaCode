@@ -18,16 +18,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 API = "https://commons.wikimedia.org/w/api.php"
-WIKI = "https://en.wikipedia.org/w/api.php"
 UA = "LumaCode/1.0 (desktop assistant; picture search)"
 HOSTS = ("en.wikipedia.org", "commons.wikimedia.org", "upload.wikimedia.org", "thumb.wikimedia.org")
 MOST, EACH = 16, 5         # subjects a call, candidates a subject
-SMALL, LARGE = 500, 1920   # widths Commons keeps ready; others are refused or slow
+SMALL, READY = 500, (1920, 1280, 960)   # widths Commons keeps ready. Others, and the originals, are refused after a few
+PAUSE = 8                  # the longest wait, in seconds, that a busy answer gets
 MIN_SIDE, CAP = 640, 30 * 1024 * 1024
 _TAGS = re.compile(r"<[^>]+>")
 
 
-def _get(url: str, tries: int = 5) -> bytes:
+def _get(url: str, tries: int = 3) -> bytes:
     host = urllib.parse.urlparse(url).hostname
     if host not in HOSTS:
         raise ValueError(f"refused: {host}")
@@ -39,9 +39,13 @@ def _get(url: str, tries: int = 5) -> bytes:
                 raise ValueError("picture too large")
             return data
         except urllib.error.HTTPError as e:
-            if e.code not in (429, 503) or k == tries - 1:
+            wait = e.headers.get("Retry-After") or ""
+            wait = int(wait) if wait.isdigit() else 2 * (k + 1)
+            if "api.php" in url and e.code == 429 and wait > PAUSE:
+                raise ValueError("Wikimedia's search is taking no more questions for a minute. Give the article's name instead: that needs no search")
+            if e.code not in (429, 503) or k == tries - 1 or wait > PAUSE:
                 raise ValueError(f"HTTP {e.code} from {host}")
-            time.sleep(min(12, float(e.headers.get("Retry-After") or 0) or 2 * (k + 1)))  # asks for a pause when hurried
+            time.sleep(wait)
         except OSError as e:
             if k == tries - 1:
                 raise ValueError(f"{host} can't be reached: {e}")
@@ -58,7 +62,7 @@ _turn, _last = threading.Lock(), [0.0]
 
 def _search(q: dict, get=_get) -> dict:
     """One search at a time with a breath between: Commons is free, and answers 429 or "too busy" to anyone in a hurry."""
-    for k in range(4):
+    for k in range(2):
         with _turn:
             if get is _get:
                 time.sleep(max(0.0, _last[0] + 0.5 - time.monotonic()))
@@ -71,7 +75,20 @@ def _search(q: dict, get=_get) -> dict:
     raise ValueError("Wikimedia Commons is too busy just now; try again in a minute")
 
 
-INFO = dict(prop="imageinfo", iiprop="url|size|mime|extmetadata", iiurlwidth=LARGE, iiextmetadatafilter="LicenseShortName|Artist|ImageDescription")
+INFO = dict(prop="imageinfo", iiprop="url|size|mime|extmetadata", iiurlwidth=SMALL, iiextmetadatafilter="LicenseShortName|Artist|ImageDescription")
+
+
+_FILE = re.compile(r"(?:https?:)?//(?:thumb|upload)\.wikimedia\.org/wikipedia/commons/(?:thumb/)?(\w/\w\w)/([^/?]+\.(?:jpe?g|png))(?:[/?]|$)", re.I)
+
+
+def _sizes(place: str, file: str, w: int) -> dict:
+    """The addresses of a file's small copy and of its largest ready-made one."""
+    at = f"https://thumb.wikimedia.org/wikipedia/commons/thumb/{place}/{file}/"
+    return {"small": f"{at}{SMALL}px-{file}", "url": f"{at}{next(x for x in READY if x < w or x == READY[-1])}px-{file}"}
+
+
+def _usable(w: int, h: int) -> bool:
+    return w > READY[-1] and h >= MIN_SIDE and .4 < w / h < 3.2
 
 
 def _rows(pages: dict) -> list[dict]:
@@ -80,12 +97,12 @@ def _rows(pages: dict) -> list[dict]:
     for p in sorted(pages.values(), key=lambda p: p.get("index", 99)):
         i = (p.get("imageinfo") or [{}])[0]
         m = {k: (v or {}).get("value") for k, v in (i.get("extmetadata") or {}).items()}
-        if i.get("mime") not in ("image/jpeg", "image/png") or min(i.get("width", 0), i.get("height", 0)) < MIN_SIDE \
-                or not .4 < i["width"] / i["height"] < 3.2:
+        f = _FILE.match(i.get("url") or "")
+        if i.get("mime") not in ("image/jpeg", "image/png") or not f or not _usable(i.get("width", 0), i.get("height", 0)):
             continue
         out.append({"title": _plain(p["title"].removeprefix("File:").rsplit(".", 1)[0], 90), "about": _plain(m.get("ImageDescription")),
                     "by": _plain(m.get("Artist"), 60) or "Unknown", "license": _plain(m.get("LicenseShortName"), 30) or "see page",
-                    "width": i["width"], "height": i["height"], "url": i.get("thumburl") or i["url"], "page": i.get("descriptionurl", "")})
+                    "width": i["width"], "height": i["height"], **_sizes(f[1], f[2], i["width"]), "page": i.get("descriptionurl", "")})
     return out
 
 
@@ -101,29 +118,48 @@ def candidates(query: str, n: int = EACH, get=_get) -> list[dict]:
     return []
 
 
-def leads(titles: list[str], get=_get) -> dict[str, dict]:
-    """The picture at the top of each Wikipedia article: chosen by many editors, and found in two requests for all of them."""
-    titles = list(dict.fromkeys(t.strip() for t in titles if t.strip() and "|" not in t))
-    if not titles:
-        return {}
-    d = json.loads(get(WIKI + "?" + urllib.parse.urlencode(dict(action="query", format="json", redirects=1, prop="pageimages", piprop="name",
-                                                                 pilicense="free", pilimit=50, titles="|".join(titles))))).get("query") or {}
-    moved = {r["from"]: r["to"] for k in ("normalized", "redirects") for r in d.get(k) or []}
-    name = {p["title"]: p.get("pageimage") for p in (d.get("pages") or {}).values()}
-    files = {}
-    for t in titles:
-        to = t
-        for _ in range(3): to = moved.get(to, to)
-        if name.get(to): files[t] = "File:" + name[to].replace("_", " ")
-    if not files:
-        return {}
-    d = json.loads(get(API + "?" + urllib.parse.urlencode(dict(action="query", format="json", titles="|".join(dict.fromkeys(files.values())), **INFO))))
-    by = {p["title"]: r[0] for p in ((d.get("query") or {}).get("pages") or {}).values() if (r := _rows({"0": p}))}
-    return {t: by[f] for t, f in files.items() if f in by}
+def _fits(words: set[str], file: str) -> float:
+    """How much of what's wanted a file's name mentions."""
+    have = set(re.findall(r"[a-z]{3,}|\d{4}", re.sub(r"[_-]", " ", file.lower())))
+    return len(words & have) + .5 * sum(any(h.startswith(w[:5]) for h in have) for w in words - have if len(w) > 5)
 
 
-def _small(url: str) -> str:
-    return re.sub(rf"/{LARGE}px-", f"/{SMALL}px-", url)
+_FIG = re.compile(r"<img\b[^>]*>", re.S)
+_ATTR = re.compile(r'([\w-]+)="([^"]*)"')
+
+
+def from_article(article: str, query: str, n: int = EACH, get=_get) -> list[dict]:
+    """The pictures of one Wikipedia article: the first (many editors chose it), then those whose name or caption fits the
+    query. One ordinary page is read; the search API allows an anonymous caller only a few requests a minute.
+    Only files that live on Commons count: Wikipedia's own uploads are often not free."""
+    page = get("https://en.wikipedia.org/wiki/" + urllib.parse.quote(article.strip().replace(" ", "_"), safe="(),'")).decode("utf-8", "replace")
+    words, out, seen = set(re.findall(r"[a-z]{3,}|\d{4}", query.lower())), [], set()
+    for m in _FIG.finditer(page):
+        a = {k: html.unescape(v) for k, v in _ATTR.findall(m[0])}
+        t = _FILE.match(a.get("src", ""))
+        try: w, h = int(a["data-file-width"]), int(a["data-file-height"])
+        except (KeyError, ValueError): continue
+        if not t or t[2] in seen or not _usable(w, h):
+            continue
+        seen.add(t[2])
+        after = page[m.end():m.end() + 3000]
+        cap = after.split("<figcaption", 1)[1].split("</figcaption>")[0].partition(">")[2] if "<figcaption" in after.split("</figure>")[0] else ""
+        name = urllib.parse.unquote(t[2])
+        out.append({"title": _plain(name.rsplit(".", 1)[0].replace("_", " "), 90), "about": _plain(cap or a.get("alt")), "width": w, "height": h, **_sizes(t[1], t[2], w),
+                    "page": "https://commons.wikimedia.org/wiki/File:" + t[2]})
+    return out[:1] + sorted(out[1:], key=lambda c: -_fits(words, c["title"] + " " + c["about"]))[:n - 1]
+
+
+def credit(c: dict, get=_get) -> str:
+    """Who made it and on what terms. A search result says so itself; for an article's picture its own page is read."""
+    if not c.get("license"):
+        try:
+            t = html.unescape(get(c["page"]).decode("utf-8", "replace"))
+            by, lic = re.search(r'id="fileinfotpl_aut".*?</td>\s*<td[^>]*>(.*?)</td>', t, re.S), re.search(r'class="licensetpl_short"[^>]*>(.*?)<', t, re.S)
+            c["by"], c["license"] = _plain(by and by[1], 60) or "see its page", _plain(lic and lic[1], 30) or "free licence"
+        except ValueError:
+            c["by"], c["license"] = "see its page", "free licence"
+    return f"{c['by']}, {c['license']}, Wikimedia Commons"
 
 
 def slug(name: str) -> str:
@@ -200,21 +236,22 @@ async def find(wanted, root, use: str = "a presentation or page", folder: str = 
     try: credits = json.loads(book.read_text())
     except (OSError, ValueError): credits = {}
     if not isinstance(credits, dict): credits = {}
-    pool = ThreadPoolExecutor(3)  # Commons answers 429 to more
+    pool = ThreadPoolExecutor(4)
     loop = asyncio.get_running_loop()
-    try: top = await asyncio.to_thread(leads, [w["article"] for w in wanted if isinstance(w.get("article"), str)], get)
-    except (ValueError, KeyError): top = {}
     def gather(w):
         try:
-            lead = top.get(str(w.get("article") or "").strip())
-            try: cs = candidates(w["query"], get=get)
-            except ValueError:
-                if not lead: raise
-                cs = []
-            cs = ([lead] if lead else []) + [c for c in cs if not lead or c["page"] != lead["page"]][:EACH - bool(lead)]
+            cs = []
+            if isinstance(w.get("article"), str) and w["article"].strip():
+                try: cs = from_article(w["article"], w["query"], get=get)
+                except ValueError: pass   # no such article: search instead
+            if len(cs) < 2:
+                have = {c["page"] for c in cs}
+                try: cs = cs + [c for c in candidates(w["query"], get=get) if c["page"] not in have][:EACH - len(cs)]
+                except ValueError:
+                    if not cs: raise
             thumbs = []
             for c in cs:
-                try: thumbs.append(get(_small(c["url"])))
+                try: thumbs.append(get(c["small"]))
                 except ValueError: thumbs.append(None)
             keep = [(c, t) for c, t in zip(cs, thumbs) if t]
             return [c for c, _ in keep], [t for _, t in keep], ""
@@ -241,9 +278,9 @@ async def find(wanted, root, use: str = "a presentation or page", folder: str = 
                 try: got = await loop.run_in_executor(pool, save, c, dst, get)
                 except (ValueError, OSError) as e: row["problem"] = str(e); continue
                 row.pop("problem", None); used.add(c["page"])
-                credit = f"{c['by']}, {c['license']}, Wikimedia Commons"
-                credits[dst.name] = {"title": c["title"], "credit": credit, "page": c["page"]}
-                row.update(path=str(dst.relative_to(Path(root).resolve())), shows=c["about"] or c["title"], credit=credit, **got,
+                who = await loop.run_in_executor(pool, credit, c, get)
+                credits[dst.name] = {"title": c["title"], "credit": who, "page": c["page"]}
+                row.update(path=str(dst.relative_to(Path(root).resolve())), shows=c["about"] or c["title"], credit=who, **got,
                            others=[f"{j + 1}. {x['title']}" for j, x in enumerate(cs) if j + 1 != k])
                 break
     finally:

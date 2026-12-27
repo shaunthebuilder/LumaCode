@@ -232,7 +232,7 @@ TOOL_DEFS = [
          "pictures": {"type": "array", "items": {"type": "object", "required": ["name", "query"], "properties": {
              "name": {"type": "string", "description": "short file name, e.g. saturn"},
              "query": {"type": "string", "description": "2 to 5 plain words naming the thing and the view, e.g. Saturn rings Cassini"},
-             "article": {"type": "string", "description": "the exact title of its English Wikipedia article, e.g. Mercury (planet)"},
+             "article": {"type": "string", "description": "the English Wikipedia article whose pictures to look through, e.g. Mercury (planet), or Olympus Mons for a close-up. Give it whenever there is one"},
              "pick": {"type": "integer", "description": "take this number from an earlier answer's others"}}}},
          "for": {"type": "string", "description": "what they're for, e.g. a dark space presentation for a curious adult"}}}},
     {"name": "study_build", "description": HINTS["study_build"],
