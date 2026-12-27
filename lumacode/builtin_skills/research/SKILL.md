@@ -5,7 +5,25 @@ description: Answer a question that needs current or outside facts, with every c
 
 # Research you can trust
 
-**Size it first.** A practical question somebody wants answered now (a price, a rule, what to buy, who to call) needs 2 to 4 searches, the best 2 or 3 pages, no plan, no notes file, and an answer in the chat of at most about 350 words. When pages give different figures for a rule, one is often the proposal or the old version: use the final, newest text and check its date. The steps below are for research the user wants written up.
+**Size it first.** A practical question somebody wants answered now (a price, a rule, what to buy, who to call) needs 2 to 4 searches, the best 2 or 3 pages, no plan, no notes file, and an answer in the chat of at most about 400 words, in the shape below. When pages give different figures for a rule, one is often the proposal or the old version: use the final, newest text and check its date. The steps under "Research to write up" are for a report or a file.
+
+**Health, food, exercise, medicine:** start with `web_search` and `papers: true`, one search for each part of the question ("creatine kidney function", then "creatine vegetarian strength"). It returns the strongest studies first, with their findings, so you can cite them straight away. Prefer reviews and trials in people over blogs and shops, and a trial of the very thing asked about over a general one. For a rule, a price or local advice, use the ordinary search and the official body.
+
+## The answer in the chat
+
+Someone reads it once, on a phone, and then does something. Write for them, not for a scientist.
+
+1. **The verdict in the first line, in bold:** what to do, with the brand-free name, the amount or the pick. One pick. It must fit how they'll really use it (their kitchen, their budget, their age).
+2. **Why, in two or three plain sentences.**
+3. **Every option they named, side by side**, when they asked you to choose: a table with one row each, its good side, its catch, and what to use it for. At most four short columns.
+4. **What the evidence says:** three to five bullets, each one finding in everyday words with its link. Say how sure it is ("a small trial of 30 people", "a review of 22 trials"). A percentage only when it means something to them; no hazard ratios, p-values or study codes. If sources pull in opposite directions, say why: that's often what confused them.
+5. **How to do it:** amounts, when, how often, what to look for on the label.
+6. **Who shouldn't, or when to ask a doctor**, when health is involved.
+7. **What nobody knows yet**, in one line.
+
+Leave out a part that has nothing to say. Cut anything they wouldn't miss.
+
+## Research to write up
 
 1. **Restate the question** in one line and list the 3 to 6 sub-questions that would settle it.
 2. **Search** with `web_search`, one sub-question per query, short and specific, with the year when recency matters.

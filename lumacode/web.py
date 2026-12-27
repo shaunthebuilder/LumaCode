@@ -1,6 +1,7 @@
 """web_search and fetch_page: search via Tavily or ddgs; fetch a public page safely and extract its text."""
 from __future__ import annotations
 
+import html
 import ipaddress
 import json
 import math
@@ -13,7 +14,7 @@ import urllib.error
 import urllib.request
 from collections import Counter
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urlencode, urljoin, urlparse
 
 TIMEOUT = 20
 MAX_BYTES = 2 * 1024 * 1024
@@ -194,9 +195,92 @@ def _open(url: str) -> tuple[int, dict, bytes]:
         if 300 <= e.code < 400:
             return e.code, dict(e.headers), b""
         raise ValueError(f"HTTP {e.code} from {url}")
+    except urllib.error.URLError as e:
+        if "CERTIFICATE_VERIFY_FAILED" in str(e.reason):
+            return _by_mac(url)
+        raise
     cap = PDF_MAX_BYTES if urlparse(url).path.lower().endswith(".pdf") else MAX_BYTES  # a paper's address ends with .pdf
     with r:
         return r.status, dict(r.headers), r.read(cap + 1)[:cap]
+
+
+def _by_mac(url: str) -> tuple[int, dict, bytes]:
+    """The same hop when Python's own list can't vouch for the site: macOS checks the certificate instead, as Safari does.
+    Many sites leave out a middle certificate, which macOS knows and Python doesn't. It is never skipped."""
+    r = subprocess.run(["/usr/bin/curl", "-qgsS", "--proto", "=https", "--max-time", str(TIMEOUT), "--max-filesize", str(PDF_MAX_BYTES), "--compressed",
+                        "-A", UA, "-w", "%{stderr}\n%{http_code}\n%{content_type}\n%{redirect_url}", "--url", url], capture_output=True, timeout=TIMEOUT + 5)
+    if r.returncode:
+        raise ValueError(f"can't open {url}: {r.stderr.decode(errors='replace').strip().splitlines()[0][:200]}")
+    code, kind, to = r.stderr.decode(errors="replace").rsplit("\n", 3)[1:]
+    if int(code) >= 400:
+        raise ValueError(f"HTTP {code} from {url}")
+    return int(code), {"Content-Type": kind, **({"Location": to} if to else {})}, r.stdout
+
+
+# ---- papers: Europe PMC's open service has the abstract of nearly every medical and life-science paper ----------------
+EPMC = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+_STRONG = (("practice guideline", "guideline", 3.0), ("meta-analysis", "meta-analysis", 3.0), ("systematic review", "systematic review", 2.6),
+           ("randomized controlled trial", "randomised trial", 2.2), ("clinical trial", "clinical trial", 1.4), ("review", "review", 1.0))
+_SKIP = {"the", "and", "for", "with", "from", "that", "what", "does", "how", "are", "who", "best", "evidence", "research", "study", "studies", "recent", "effect", "effects"}
+
+
+def _epmc(q: str, n: int) -> list[dict]:
+    a = urlencode({"query": q, "format": "json", "resultType": "core", "pageSize": n})
+    with urllib.request.urlopen(urllib.request.Request(f"{EPMC}?{a}", headers={"User-Agent": "LumaCode/1.0"}), timeout=TIMEOUT) as r:
+        return (json.loads(r.read()).get("resultList") or {}).get("result") or []
+
+
+def _paper(r: dict, cap: int = 900) -> dict:
+    """One paper as a row: what kind of study it is matters as much as what it says."""
+    kinds = " ".join((r.get("pubTypeList") or {}).get("pubType") or []).lower()
+    title = re.sub(r"<[^>]+>", "", html.unescape(r.get("title") or ""))
+    kind = next((name for k, name, _ in _STRONG if k in kinds or k != "review" and k in title.lower()), "study")
+    text = " ".join(re.sub(r"</?[a-zA-Z][^>]*>", " ", html.unescape(r.get("abstractText") or "")).split())
+    if len(text) > cap:   # the aim and the findings, not the methods
+        text = text[:cap // 4].rsplit(" ", 1)[0] + " [...] " + text[-(cap * 3 // 4):].split(" ", 1)[1]
+    url = f"https://pubmed.ncbi.nlm.nih.gov/{r['pmid']}/" if r.get("pmid") else f"https://doi.org/{r.get('doi')}"
+    return {"title": title, "url": url, "kind": kind, "year": r.get("pubYear"), "journal": ((r.get("journalInfo") or {}).get("journal") or {}).get("title", ""),
+            "cited": r.get("citedByCount", 0), "snippet": text}
+
+
+def papers(query: str, n: int = 6, ask=_epmc) -> list[dict]:
+    """The studies that best answer a question: on the subject first, then by how strong that kind of study is, how much it's
+    cited, and how new it is."""
+    import time
+    words = [w for w in dict.fromkeys(re.findall(r"[a-z0-9][\w-]+", query.lower())) if w not in _SKIP and not re.fullmatch(r"(19|20)\d\d", w)][:7]
+    got: list = []
+    while words and len(got) < 5:
+        got = ask("(" + " AND ".join(f'(TITLE:"{w}" OR ABSTRACT:"{w}")' for w in words) + ") AND SRC:MED AND HAS_ABSTRACT:Y", 60)
+        words = words[:-1]
+    rows = [_paper(r) for r in got if "retract" not in json.dumps(r.get("pubTypeList") or {}).lower()]
+    if not rows:
+        return []
+    fit = bm25(query, [r["title"] + " " + r["title"] + " " + r["snippet"] for r in rows])
+    top, now, weight = max(fit) or 1, time.localtime().tm_year, {name: w for _, name, w in _STRONG}
+    def worth(k):
+        r, age = rows[k], now - int(rows[k]["year"] or 1990)
+        return 4 * fit[k] / top + weight.get(r["kind"], .3) + .8 * math.log10(1 + r["cited"]) + max(0, 1.2 - .15 * age)
+    return [rows[k] for k in sorted(range(len(rows)), key=worth, reverse=True)][:max(1, min(n, 10))]
+
+
+def _known(url: str, ask=_epmc) -> dict | None:
+    """The abstract of a paper whose own page won't open, by the number in its address."""
+    if m := re.search(r"\b(10\.\d{4,9}/[^\s?#&]+)", unquote(url)):
+        q = f'DOI:"{re.sub(r"(/(full|abstract|pdf|epdf|meta)|[.]pdf)+$", "", m[1])}"'
+    elif m := re.search(r"/articles/(?:[\w-]+/)?([\w.-]+-\d{3,4}-\d{4,5}-[\w])\b", url):
+        q = f'DOI:"10.1186/{m[1]}"'
+    elif m := re.search(r"\b(PMC\d+)", url):
+        q = f"PMCID:{m[1]}"
+    elif m := re.search(r"(?:pubmed\.ncbi\.nlm\.nih\.gov|europepmc\.org/article/MED)/(\d+)", url):
+        q = f"EXT_ID:{m[1]} AND SRC:MED"
+    else:
+        return None
+    try: got = ask(q, 1)
+    except (OSError, ValueError): return None
+    if not got or not got[0].get("abstractText"):
+        return None
+    r = _paper(got[0], 6000)
+    return {"url": r["url"], "title": r["title"], "date": r["year"], "text": f"{PREFIX}\n(The page itself didn't open; this is the paper's abstract. {r['kind'].capitalize()}, {r['journal']}.)\n{r['snippet']}"}
 
 
 def _is_pdf(headers: dict, data: bytes) -> bool:
@@ -270,7 +354,12 @@ def fetch(url: str, query: str | None = None, opener=_open) -> dict:
     url = url.strip()
     for _ in range(MAX_REDIRECTS + 1):
         check_url(url)
-        status, headers, data = opener(url)
+        try:
+            status, headers, data = opener(url)
+        except (ValueError, OSError):
+            if opener is _open and (r := _known(url)):
+                return r
+            raise
         if 300 <= status < 400:
             loc = {k.lower(): v for k, v in headers.items()}.get("location")
             if not loc:

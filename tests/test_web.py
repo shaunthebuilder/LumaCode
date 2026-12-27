@@ -216,3 +216,42 @@ def test_a_chat_hears_once_that_tavily_failed(monkeypatch):
         await mcp_http._web(s, "web_search", {"query": "b"})
     asyncio.run(go())
     assert ev == [("notice", {"text": "Tavily has no searches left"})]
+
+
+def study(pmid, title, kinds, cited=5, year="2024", text="Aim. " + "Method. " * 200 + "It worked."):
+    return {"pmid": pmid, "title": title, "pubTypeList": {"pubType": kinds}, "citedByCount": cited, "pubYear": year, "abstractText": text}
+
+
+def test_papers_put_the_strongest_study_on_the_subject_first():
+    asked = []
+    def ask(q, n):
+        asked.append(q)
+        return [] if "strength" in q else [study("1", "Creatine in mice", ["Journal Article"]), study("2", "Creatine: a &lt;i&gt;review&lt;/i&gt; of trials", ["Meta-Analysis"]),
+                                           study("3", "Creatine", ["Retracted Publication"]), *[study(str(k), "Creatine in cells", ["Journal Article"], 0, "1990") for k in range(4, 9)]]
+    r = web.papers("creatine the strength", 3, ask)
+    assert len(asked) == 2 and "TITLE" in asked[0] and " the" not in asked[0]
+    assert r[0] == {"title": "Creatine: a review of trials", "url": "https://pubmed.ncbi.nlm.nih.gov/2/", "kind": "meta-analysis", "year": "2024", "journal": "", "cited": 5, "snippet": r[0]["snippet"]}
+    assert r[0]["snippet"].startswith("Aim.") and r[0]["snippet"].endswith("It worked.") and len(r[0]["snippet"]) < 950 and "3" not in [x["url"][-2] for x in r]
+
+
+@pytest.mark.parametrize("url,q", [
+    ("https://jissn.biomedcentral.com/articles/10.1186/s12970-017-0173-z", 'DOI:"10.1186/s12970-017-0173-z"'), ("https://x.org/doi/10.3389/fnut.2024.1424972/full", 'DOI:"10.3389/fnut.2024.1424972"'),
+    ("https://pmc.ncbi.nlm.nih.gov/articles/PMC5539089/", "PMCID:PMC5539089"), ("https://pubmed.ncbi.nlm.nih.gov/123/", "EXT_ID:123 AND SRC:MED"), ("https://shop.example/10-tips", None)])
+def test_a_paper_that_wont_open_gives_its_abstract(url, q):
+    asked = []
+    r = web._known(url, lambda a, n: asked.append(a) or [study("9", "T", [])])
+    assert (asked == [q] and "didn't open" in r["text"]) if q else r is None
+
+
+def test_macos_checks_a_certificate_python_cant_and_never_skips_it(monkeypatch):
+    import ssl, subprocess
+    class Bad:
+        def open(self, *a, **k): raise web.urllib.error.URLError(ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] x"))
+    ran = []
+    def run(cmd, **k):
+        ran.append(cmd); return subprocess.CompletedProcess(cmd, 0, b"<p>hi</p>", b"\n301\ntext/html\nhttps://b.test/")
+    monkeypatch.setattr(web.urllib.request, "build_opener", lambda *a: Bad()); monkeypatch.setattr(web.subprocess, "run", run)
+    assert web._open("https://a.test/") == (301, {"Content-Type": "text/html", "Location": "https://b.test/"}, b"<p>hi</p>")
+    assert not {"-k", "--insecure", "-L"} & set(ran[0]) and "k" not in ran[0][1]
+    monkeypatch.setattr(web.subprocess, "run", lambda c, **k: subprocess.CompletedProcess(c, 60, b"", b"curl: (60) self signed\n"))
+    with pytest.raises(ValueError, match="self signed"): web._open("https://a.test/")

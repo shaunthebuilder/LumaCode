@@ -23,7 +23,7 @@ _WORDS = {
     "page": r"(?<![-\d]page )(?:web ?pages?|web ?sites?|landing page|invitation|itinerary)|(?:an?|one|single|the|this|beautiful|nice|lovely|simple|little|small|\w+ful) page(?! (?:word|doc\w*|memo|report|pdf|summary|brief|note|letter|cv|resume))",
     "webapp": r"web app|webpage|html|artifact|dashboard",
     "macapp": r"swiftui|mac app|menu-bar|menubar|macos app",
-    "research": r"research|cite|sources|latest|what changed",
+    "research": r"research|cite|sources|latest|what changed|evidence says?|(?:the )?studies (?:say|show)|worth (?:taking|buying|eating)|should (?:I|we) (?:buy|eat|take|drink|cook with)|(?:safe|healthy|healthier|bad|good) (?:for (?:me|you|us|kids|children)|to (?:eat|take|drink))",
     # Only words about the Mac itself: "clean up this function" and "clear the cache on logout" are about code.
     "CleanUp": r"clean(?:ing)?[ -]?up (?:(?:my|the|this) )?(?:mac(?:book)?|computer|laptop|disk|hard drive|storage)|(?:free|clear|reclaim|get back)(?: up)? (?:(?:some|more|disk|storage|mac) )*space"
                r"|(?:disk|storage|mac|macbook|hard drive) is (?:almost |nearly |getting )?full|(?:running )?(?:out of|low on) (?:disk |storage )?space|junk files",
