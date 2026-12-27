@@ -28,7 +28,7 @@ description: Build or improve a small web app, page or interactive artifact. Gam
 - Use the window. Tools, boards, canvases and dashboards fill it edge to edge and refit when it's resized; only reading text, forms and simple lists keep a column (around 720 px).
 - **Picture the moment it's used, and let that decide.** In bed at night: near-black, dim warm or violet tones, no white and no large bright shape, no sound unless asked, the screen kept awake (`navigator.wakeLock`). In the sun: strong contrast. While cooking: huge targets.
 - **A thing with one job has one thing on the screen.** Tapping anywhere starts and pauses it. The words and numbers sit inside the thing that moves. Settings fade away while it runs, and the ones that matter (how long, which kind) are labelled. It starts at a useful length and ends gently.
-- System font stack, 16 px base, comfortable spacing on an 8 px grid.
+- **Follow the design guide**: choose a direction and write its five decisions down first. A tool people use every day starts from "Quiet tool" and gets one thing that is all its own; something for fun, a mood or a child gets more. `app_check` lists under `design` whatever looks machine-made. Text 16 px or more, spacing on an 8 px grid.
 - Light and dark via `prefers-color-scheme`, sufficient contrast.
 - Keyboard: Enter submits, Esc cancels, visible focus rings, every input labelled.
 - Design for a desktop window first, then make sure it still works at 375 px wide. One layout that adapts, not a phone layout shown on a desktop. Touch targets at least 40 px.

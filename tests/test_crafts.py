@@ -128,7 +128,7 @@ def test_named_skill_injected_first_even_when_off(home):
 
 def test_named_skill_counts_toward_max(home):
     pre, picked = crafts.preamble("@study /webapp write an email and a slide deck", [], home)
-    assert picked == ["study", "webapp"]
+    assert picked == ["study", "webapp", "design"]  # the design guide goes along with what it belongs to
 
 
 def test_projects_endpoint(home, monkeypatch):

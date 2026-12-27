@@ -21,6 +21,7 @@ One `.html` file, no libraries. The person changes something, sees what happens 
 - Work in the scene's own units: `const S = Math.min(W, H)`, and give every size and speed as a share of it (a star's radius is `0.16 * S`). Sizes in real units, or sizes that forget the window, end up as a blob that covers the screen or a dot nobody sees.
 - `ctx.setTransform(dpr, 0, 0, dpr, 0, 0)` at every resize. Never let scales pile up from one frame to the next.
 - Keep the main subject in the middle and clear of the panels. Panels sit at the edges, small, on a half-transparent ground, and never overlap each other: at phone width stack them in one bar at the bottom.
+- **Follow the design guide** for the colours, the words and the panels: choose a direction from the subject and write its five decisions down first.
 - Light makes it beautiful: radial gradients, additive glow (`globalCompositeOperation = "lighter"`), a few hundred particles, a soft vignette. Several layers that move at different speeds.
 - One `state`, one `update(dt)` with `dt` capped at 1/30, one `draw()`. Ease every change; nothing jumps.
 

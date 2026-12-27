@@ -12,7 +12,7 @@ One `.html` file with its CSS and any JavaScript inside. The content does most o
 1. **Picture the reader** in one line: who opens it, on what, where, and what they need in that moment. A trip page is read on a phone, in the sun, with no signal.
 2. **Get the facts.** `web_search`, then `fetch_page`, for everything that could be wrong or have changed: opening hours, prices, closing days, travel times, distances, train numbers, dates. Three to six pages are enough. What you can't confirm, leave out, or say "check before you go" beside it.
 3. **Get real pictures** with one `find_pictures` call: a wide one for the top, and one for each main place, dish or part, the most famous sight first. Look at them, and replace any that's dull or wrong. In the page, use them as `images/<name>.jpg`, with `alt` text and the credits in small print at the end.
-4. **Write the page**, then `app_check` it. Look at the pictures it returns, desktop and phone. Fix, then check again.
+4. **Decide the look** (the design guide), then **write the page** and `app_check` it. Look at the pictures it returns, desktop and phone. Fix, then check again.
 5. **`visual_review`** once, fix the high-severity issues, and stop.
 6. **Reply** in at most four short lines. If `app_check` named a `one_file`, that's the file to send to a phone: say so.
 
@@ -27,8 +27,7 @@ One `.html` file with its CSS and any JavaScript inside. The content does most o
 
 ## The look
 
-- Take the colours from the photos and the subject: one deep colour, one bright one, a warm or cool off-white. Not the default purple, not grey cards on white.
-- Two system typefaces with character: a serif such as Georgia or "Iowan Old Style" for titles, the system sans for text. Titles large (clamp(2.2rem, 8vw, 4.5rem)), text 17px or more, lines under 70 characters.
+- **Follow the design guide**: choose a direction, write the five decisions down, and build the page round its one thing to remember. Take the colours from the photos. `app_check` lists under `design` whatever makes the page look machine-made: change the design, not only that spot.
 - Vary the sections: a full-width photo, then a timeline, then a two-column block, then a short list. Not the same card ten times.
 - Photos at 3:2 or wider with `object-fit: cover`, rounded or running off the edge, never stretched, never tiny.
 - Good at 390 px first, then use the space on a desktop: wider photos, two columns. Nothing scrolls sideways. Touch targets 44 px. Text on photos always has shading under it.

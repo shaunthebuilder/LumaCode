@@ -21,6 +21,6 @@ Somebody glances at it for three seconds, on the move. Make those three seconds 
 - Headline 60 pt or more, everything else at least 22 pt. Nothing smaller, credits aside.
 - Fill the sheet: the picture and words reach all four parts of it, with even margins. No empty bottom third, no page dots, no decoration without a job.
 - Nothing cut off: every drawing has room inside its `viewBox`. Break headlines by sense with `<br>`, never leaving one word alone on a line.
-- Two or three colours with strong contrast. One typeface, two weights.
+- **Follow the design guide**: choose a direction that suits the subject and write its five decisions down first. Two or three colours with strong contrast, one or two typefaces, and one shape or picture so large that the edge crops it.
 - **Tone:** a neighbour with a sense of humour, not an office. A light joke or a kind picture gets more done than a rule. Never "please note", "kindly", "strictly" or red capitals, unless there's real danger.
 - Check it at thumbnail size: is it still clear what it's about?

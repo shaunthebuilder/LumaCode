@@ -437,6 +437,8 @@ def report(page, seen: dict, out: Path, actions: list | None = None, controls: C
     ok = not (seen["console"] or seen["page"] or seen["failed"] or a["problems"]) and all(s["ok"] for s in steps)
     r = {"ok": ok, "problems": a["problems"], "console_errors": list(seen["console"]), "page_errors": list(seen["page"]),
          "failed_requests": list(seen["failed"]), "steps": steps, "notes": a["notes"]}
+    if a.get("design"):
+        r["design"] = a["design"]
     if a["looked_at"]:
         r["checked"] = " and ".join(filter(None, [", ".join(a["looked_at"]), f"{a['pressed']} button{'s' if a['pressed'] != 1 else ''} pressed" if a["pressed"] else ""]))
     if a.get("as_file"):
@@ -644,6 +646,7 @@ _PRINT = """min => {
 def to_pdf(path: str, out_path: str, root) -> dict:
     """Print a project page as a PDF, on A4 unless its @page rule says otherwise, and look at every page of it.
     A Word, PowerPoint or Excel file goes through LibreOffice instead."""
+    from . import audit
     from .office import renderer
     dst = safe(out_path, root)
     if dst.suffix.lower() != ".pdf":
@@ -659,6 +662,11 @@ def to_pdf(path: str, out_path: str, root) -> dict:
         page.wait_for_timeout(500)
         _screens(page, 40)  # brings in pictures that load only when they're reached
         m = page.evaluate(_PRINT, MIN_PT)
+        try:
+            design = audit.taste(page, sheet=True)
+        except Exception as e:  # a page without a design check is still a page
+            log.info("taste skipped: %s", e)
+            design = []
         gap = "0" if m["own"] else "15mm"
         dst.parent.mkdir(parents=True, exist_ok=True)
         page.pdf(path=str(dst), format="A4", print_background=True, prefer_css_page_size=True,
@@ -670,7 +678,7 @@ def to_pdf(path: str, out_path: str, root) -> dict:
         bad.append(f"Text too small for paper, which needs {MIN_PT} pt or more: "
                    + ", ".join(f"{x['text']!r} {x['pt']} pt" for x in m["small"][:10])
                    + (f" and {len(m['small']) - 10} more styles" if len(m["small"]) > 10 else "") + ".")
-    return _pdf_result(dst, root, bad)
+    return {**_pdf_result(dst, root, bad), **({"design": design} if design else {})}
 
 
 def _pdf_result(dst: Path, root, bad: list[str]) -> dict:

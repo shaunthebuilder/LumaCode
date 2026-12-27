@@ -273,7 +273,7 @@ def discover(claude_home: Path | None = None, project: Path | None = None,
 
 BUILTIN = Path(__file__).parent / "builtin_skills"
 BUILTIN_KINDS = {"deck": ["write"], "showcase": ["write"], "page": ["build"], "poster": ["build"], "explorable": ["build"], "doc": ["write"], "sheet": ["write"], "email": ["write"], "study": ["build"], "explainer": ["build"],
-                 "webapp": ["build"], "game": ["build"], "macapp": ["build"], "research": ["research"], "CleanUp": ["build"]}
+                 "webapp": ["build"], "game": ["build"], "macapp": ["build"], "research": ["research"], "design": ["build"], "CleanUp": ["build"]}
 
 
 def ensure_builtins(home: Path | None = None, available=None) -> list[str]:

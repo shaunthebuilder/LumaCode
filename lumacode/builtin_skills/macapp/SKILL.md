@@ -18,6 +18,7 @@ description: Build a small native Mac app or menu-bar utility in SwiftUI with Sw
 
 - SwiftUI first; AppKit only for what SwiftUI can't do.
 - State in one `@Observable` model (macOS 14), views small.
+- **Taste on a Mac is restraint**: standard controls, materials and SF Symbols, one accent colour, generous margins (20 pt), and two or three text styles (`.title2`, `.body`, `.secondary`). Give its one important number, picture or list the most space, and let everything else step back.
 - Timers: `Timer.publish` or a `Task` loop with `try await Task.sleep(for:)`; keep time from a start date so sleep doesn't drift it.
 - Notifications: `UserNotifications`, ask permission once on first use, handle denial quietly.
 - Standard controls, SF Symbols, system colors so light and dark both work, keyboard shortcuts for the main actions.

@@ -109,3 +109,19 @@ def test_scenes_for_slides():
     x = ok["labels"][0]
     assert ok["subject"]["x0"] > 0.42 * 1920 and 0.42 < x["ax"] < 1 and x["x0"] < x["x1"] and ok["colors"]["--ink"].startswith("#")
     assert dark["dark"] and dark["stars"] and 'no X.scene("nope"' in missing["errors"][0]
+
+
+def test_fresh_eyes_hold_each_picture_against_its_words(built, monkeypatch):
+    import asyncio
+    from lumacode import vision
+    d, _ = built
+    asked = {}
+    async def ask(text, images, model=None, max_tokens=0, timeout=0):
+        asked.update(text=text, n=len(images), first=images[0][:30])
+        return '{"problems": [{"part": "Water pushes back", "seen": "one ball", "problem": "the arrow points down", "fix": "turn it"}, {"part": "x", "problem": ""}]}'
+    monkeypatch.setattr(vision, "ask", ask)
+    assert asyncio.run(explain.first_look(d / "ship.html", d)) == ["Water pushes back: the arrow points down Perhaps: turn it"]
+    assert asked["n"] == 5 and asked["first"].startswith("data:image/jpeg") and "Hide" not in asked["text"][:900] and "Now it pushes back hard!" in asked["text"]
+    async def down(*a, **k): raise ValueError("busy")
+    monkeypatch.setattr(vision, "ask", down)
+    assert asyncio.run(explain.first_look(d / "ship.html", d)) == [] == asyncio.run(explain.first_look(d / "other.html", d))

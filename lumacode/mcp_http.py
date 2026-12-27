@@ -688,6 +688,11 @@ async def _make(sess, name: str, args: dict) -> str | list[dict]:
             await sess.emit("artifact", {"path": r["path"], "kind": "html"})
             preview.of(sess).keep(("file", r["path"]), await asyncio.to_thread(preview.stamp, os.path.dirname(r["path"])), r)  # seen and measured: the end-of-turn check needn't
             _looked(sess, r["path"])
+        looks = sess.meta.setdefault("first_looks", {})
+        if r["ok"] and looks.get(r["path"], 0) < 2:  # the faults code can measure are gone: now what only an eye can tell
+            looks[r["path"]] = looks.get(r["path"], 0) + 1
+            if said := await explain.first_look(r["path"], root, sess.meta.get("model")):
+                r = {**r, "first_look": said, "about_first_look": explain.FIRST_LOOK}
         return _seen(sess, {k: v for k, v in r.items() if k in ("ok", "problems") or k not in ("pictures", "screenshot") and v}, r.get("pictures"), explain.SHOWN)
     elif name == "pdf_build":
         from . import appcheck

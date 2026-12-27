@@ -21,20 +21,30 @@ MAX_REFS = 3
 _FORMAT = ("List at most 8 issues, most severe first, one per line as "
            "\"{unit} N / area: problem -> concrete fix [high|medium|low]\". "
            "Be specific and visual; skip praise. End with one line \"Overall: x/5\".")
+_REMEMBERED = 'Begin with one line, "Remembered tomorrow: ...": the one thing that would stay with you, or "nothing" when nothing would. '
 PROMPTS = {
     "deck": "You are a demanding presentation designer reviewing slide images in order (slide 1 first). "
             "Judge each slide on alignment, spacing and empty space, text size and overflow, visual hierarchy, "
-            "chart readability, consistency across slides, and whether the title states a takeaway. ",
+            "chart readability, consistency across slides, and whether the title states a takeaway. "
+            "Cover the words in your mind: does the picture still make the point of its slide, and does each label sit on the thing it "
+            "names? Do the slides belong together without all being the same layout, and does each make you want the next? " + _REMEMBERED,
     "doc": "You are a demanding document designer reviewing page images in order (page 1 first). "
            "Judge page layout, heading hierarchy, tables, widows and orphans, and text density. ",
     "sheet": "You are a demanding analyst reviewing page images of an Excel workbook in order (page 1 first). "
              "Judge whether the main finding is clear at a glance, chart readability, number formats and units, column "
              "widths and cut-off text, alignment, spacing, and consistency across sheets. ",
-    "web": "You are a demanding UI designer reviewing a web page. "
-           "Judge layout, overlapping elements, clipped or misplaced elements, contrast, and visual hierarchy. ",
+    "web": "You are a demanding art director seeing a web page for the first time. Taste first. Does one thing clearly lead, then a second, "
+           "then the rest? Does the look belong to this subject, or would it fit any page with the words swapped? Were the typefaces, "
+           "colours and pictures chosen, or are they the defaults: plain white, the system font, a blue-violet gradient, rows of equal cards "
+           "with an icon each, emoji, a small capital label over every heading, everything centred? Is there enough difference in size, "
+           "enough space between groups, and an edge that things line up on? A tool may be quiet, but its one job must be obvious. "
+           "For a fault of taste give the single change that helps most: which element, and its new size, colour or place. "
+           "Then the craft: overlapping, clipped or misplaced elements, faint text, cramped or empty areas. " + _REMEMBERED,
     "pdf": "You are a demanding print designer reviewing the pages of a PDF in order (page 1 first). "
            "Judge page layout and margins, hierarchy, text too small to read on paper, badly cropped or wrong photos, "
-           "empty or half-empty pages, consistency from page to page, and things that only work on a screen, such as buttons. ",
+           "empty or half-empty pages, consistency from page to page, and things that only work on a screen, such as buttons. "
+           "A poster, sign or card on one page: would you stop for it two metres away? It needs one idea, one large picture or shape, "
+           "very large type, and colours chosen for the subject. " + _REMEMBERED,
     "game": "You are a demanding game artist reviewing pictures of a game in the order they were taken. "
             "Judge the title screen, how clearly the player, enemies and threats stand out, empty space, overlapping or "
             "unreadable text, and how rich the scene looks. ",
@@ -43,7 +53,8 @@ PROMPTS = {
            "The pictures leave out title bars, and a menu-bar panel never has one, so don't ask for one. "
            "macOS itself draws disabled buttons pale and segmented pickers grey: those aren't faults either. ",
     "image": "You are a demanding graphic designer reviewing one picture. "
-             "Judge composition, clipped or overlapping parts, contrast, legibility at a small size, and colour. ",
+             "Judge composition, clipped or overlapping parts, contrast, legibility at a small size, and colour, and whether it was made "
+             "for this subject or could stand for anything. ",
 }
 KINDS = {".pptx": "deck", ".docx": "doc", ".xlsx": "sheet", ".xlsm": "sheet", ".pdf": "pdf"}
 UNIT = {"deck": "slide", "doc": "page", "sheet": "page", "web": "picture", "pdf": "page", "game": "picture", "mac": "window", "image": "area"}

@@ -279,6 +279,61 @@ for (const [e, x, y] of moved) if (e.scrollLeft !== x || e.scrollTop !== y) e.sc
 return {problems, notes, skipped};
 }"""
 
+# ---- taste -------------------------------------------------------------------------------------------------------------
+# What makes a page look as if nobody chose anything: measured, so the agent hears of it even when its own eye likes it.
+_TASTE = "async sheet => {" + _SEE + r"""
+const out = [], say = (k, t) => out.push([k, t]), all = every().filter(e => !/^(script|style|title|desc|noscript|option|template)$/i.test(e.localName));
+const rgb = c => { const m = /rgba?\(([\d.]+),? ([\d.]+),? ([\d.]+)(?:,? \/? ?([\d.]+))?\)/.exec(c); return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : [0, 0, 0, 0]; };
+const hsl = ([r, g, b]) => { r /= 255; g /= 255; b /= 255; const x = Math.max(r, g, b), n = Math.min(r, g, b), d = x - n, l = (x + n) / 2;
+  return [d ? 60 * (x === r ? ((g - b) / d + 6) % 6 : x === g ? (b - r) / d + 2 : (r - g) / d + 4) : 0, d ? d / (1 - Math.abs(2 * l - 1)) : 0, l]; };
+const hex = c => '#' + c.slice(0, 3).map(v => Math.round(v).toString(16).padStart(2, '0')).join(''), area = e => { const r = e.getBoundingClientRect(); return r.width * r.height; };
+const own = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent.trim()).filter(Boolean).join(' ');
+const texts = all.filter(e => own(e) && visible(e) && !e.closest('svg,[aria-hidden=true]')).map(e => ({e, t: own(e), px: parseFloat(st(e).fontSize)})), count = t => t.split(/\s+/).length;
+const words = texts.reduce((n, x) => n + count(x.t), 0), controls = all.filter(e => e.matches('input,select,textarea,button,[role=button]') && visible(e)).length, tool = controls >= 5 && words < 260;
+if (!texts.length || sheet && words > 160) return out;  // a printed report has its own manners
+const face = e => (st(e).fontFamily.split(',')[0] || '').replace(/["']/g, '').trim(), emoji = /\p{Extended_Pictographic}/u, some = l => [...new Set(l)].slice(0, 3).join(', ');
+const by = new Map(); for (const x of texts) by.set(x.px, (by.get(x.px) || 0) + x.t.length);
+const body = [...by].sort((a, b) => b[1] - a[1])[0][0], top = texts.filter(x => x.t.length > 1 && !emoji.test(x.t)).sort((a, b) => b.px - a.px)[0] || texts[0];
+const steps = []; for (const p of [...by.keys()].sort((a, b) => a - b)) if (!steps.length || p > steps[steps.length - 1] * 1.07) steps.push(p);
+const big = all.filter(e => visible(e) && st(e).backgroundImage.includes('gradient(') && area(e) > 5000);
+const violet = big.filter(e => { const h = (st(e).backgroundImage.match(/rgba?\([^)]+\)/g) || []).map(rgb).filter(c => c[3] > 0.4).map(hsl).filter(c => c[1] > 0.35 && c[2] > 0.22 && c[2] < 0.86).map(c => c[0]); return h.length > 1 && h.some(x => x > 238 && x < 300) && h.every(x => x > 200 && x < 335); });
+if (violet.length) say(1, `a blue-violet gradient (${some(violet.map(sel))}), the mark of a machine-made page. Take the colours from the subject`);
+const clip = all.filter(e => visible(e) && /text/.test(st(e).webkitBackgroundClip || st(e).backgroundClip || '') && st(e).backgroundImage !== 'none');
+if (clip.length) say(1, `letters filled with a gradient (${some(clip.map(sel))}). Use one solid colour`);
+const kit = new Set('#3b82f6 #2563eb #1d4ed8 #60a5fa #6366f1 #4f46e5 #4338ca #818cf8 #8b5cf6 #7c3aed #6d28d9 #a78bfa #a855f7 #9333ea #667eea #764ba2 #007bff #0d6efd #0070f3 #1a73e8 #4285f4'.split(' ')), used = new Map();
+for (const e of all) if (visible(e)) for (const [c, k] of [[st(e).backgroundColor, Math.min(area(e), 60000)], [st(e).color, own(e).length * 60]]) { const v = rgb(c); if (v[3] > 0.5 && hsl(v)[1] > 0.3 && hsl(v)[2] > 0.2 && hsl(v)[2] < 0.85) used.set(hex(v), (used.get(hex(v)) || 0) + k); }
+const lead = [...used].sort((a, b) => b[1] - a[1])[0]; if (lead && kit.has(lead[0])) say(2, `the strong colour is ${lead[0]}, a framework's default. Choose one that belongs to the subject`);
+const signs = texts.filter(x => emoji.test(x.t) && (x.e.matches('h1,h2,h3,h4,button,button *,h1 *,h2 *,h3 *') || x.t.replace(/[\p{Extended_Pictographic}\uFE0F\u200D\s]/gu, '') === ''));
+if (signs.length > 1) say(2, `emoji used as icons in ${signs.length} places (${some(signs.map(x => cut(x.t, 22)))}). Draw them as inline SVG in the page's own line and colour, or leave them out`);
+const boxed = e => { const s = st(e); return parseFloat(s.borderTopLeftRadius) >= 5 && (rgb(s.backgroundColor)[3] > 0.03 || parseFloat(s.borderTopWidth) > 0 || s.boxShadow !== 'none') && area(e) > 9000; };
+const boxes = all.filter(e => visible(e) && !e.matches('img,button,input,canvas,video,svg') && boxed(e));
+const trio = new Set(); for (const b of boxes) { const k = [...b.parentElement.children].filter(c => boxes.includes(c)); if (k.length < 3 || k[0] !== b) continue; const w = k.map(c => c.getBoundingClientRect().width);
+  const mark = c => { const f = [...c.querySelectorAll('*')].find(x => visible(x) && (x.matches('svg,img') || own(x))); return f && (f.matches('svg') || f.matches('img') && f.getBoundingClientRect().width < 80 || own(f).length <= 3); };
+  if (Math.max(...w) - Math.min(...w) < 6 && k.filter(c => mark(c) && c.querySelector('h2,h3,h4,h5,strong,b')).length >= 3) trio.add(b.parentElement); }
+if (trio.size && !tool) say(2, `rows of equal cards, each with an icon, a heading and a line (${some([...trio].map(sel))}). Make one of them lead, or set them as plain text with space and a thin line between`);
+const stripe = all.filter(e => { const s = st(e), l = parseFloat(s.borderLeftWidth), r = rgb(s.borderLeftColor); return visible(e) && l >= 3 && l <= 8 && parseFloat(s.borderRightWidth) <= 1 && parseFloat(s.borderTopWidth) <= 1 && r[3] > 0.3 && (parseFloat(s.borderTopLeftRadius) > 0 || rgb(s.backgroundColor)[3] > 0.03) && own(e).length + e.innerText?.length > 20; });
+if (stripe.length > 1) say(3, `${stripe.length} boxes with a coloured stripe down the left side (${some(stripe.map(sel))}). Drop the stripes`);
+const deep = boxes.filter(b => boxes.filter(a => a !== b && a.contains(b)).length >= 2); if (deep.length) say(3, `boxes inside boxes inside boxes (${some(deep.map(sel))}). Two levels at most, better one`);
+const loose = boxes.filter(b => !boxes.some(a => a !== b && a.contains(b))); if (!tool && loose.length >= 9 && !trio.size) say(4, `${loose.length} rounded boxes. Group with space, a thin line or another ground colour, and keep boxes for what must stand out`);
+const kick = all.filter(e => { const s = st(e), n = e.nextElementSibling; return visible(e) && own(e) && n && n.matches('h1,h2,h3') && parseFloat(s.fontSize) <= 15 && (s.textTransform === 'uppercase' || own(e) === own(e).toUpperCase() && /[A-Z]{3}/.test(own(e))); });
+if (kick.length >= 3) say(4, `a small capital-letter label over ${kick.length} headings. Keep one at most: the heading should do that work`);
+if ((words > 60 || sheet) && !tool && top.px < body * (sheet ? 2.6 : 2.3)) say(2, `the largest text is ${Math.round(top.px)} px beside ${Math.round(body)} px body text, so nothing leads. Make the title 4 to 6 times the text`);
+if (steps.length > 7) say(4, `${steps.length} sizes of text (${steps.map(p => Math.round(p)).join(', ')} px). Keep four or five that differ clearly`);
+const blocks = texts.filter(x => count(x.t) >= 5 && x.e.matches('p,li,h1,h2,h3,blockquote,figcaption')); const mid = blocks.filter(x => st(x.e).textAlign === 'center'); if (!tool && !sheet && blocks.length >= 6 && mid.length > blocks.length * 0.6) say(3, `${mid.length} of ${blocks.length} texts are centred. Give the page one strong left edge and centre only what stands alone`);
+const plain = /^(system-ui|-apple-system|BlinkMacSystemFont|Inter|Roboto|Arial|Helvetica|Segoe UI|sans-serif|Open Sans|Poppins)$/i; if (!tool && (words > 60 || sheet) && plain.test(face(top.e))) say(3, `the title is set in ${face(top.e)}, the default. Choose a face with character that suits the subject`);
+const ground = [document.body, document.documentElement].map(e => rgb(st(e).backgroundColor)).find(c => c[3] > 0) || [255, 255, 255, 1], bare = [document.body, document.documentElement].every(e => st(e).backgroundImage === 'none'), wide = all.some(e => visible(e) && area(e) > innerWidth * innerHeight * 0.5 && (rgb(st(e).backgroundColor)[3] > 0.5 && hex(rgb(st(e).backgroundColor)) !== '#ffffff' || st(e).backgroundImage !== 'none'));
+if (bare && hex(ground) === '#ffffff' && !wide && words > 30) say(3, `the ground is plain white. Give it a tint that suits the subject`);
+return out;
+}"""
+
+
+def taste(page, sheet: bool = False) -> list[str]:
+    """Signs that no one chose the design, worst first. sheet: a poster or card, printed on one page. Not for things drawn
+    on a canvas."""
+    got = sorted(page.evaluate(_TASTE, sheet), key=lambda x: x[0])
+    return [t[0].upper() + t[1:] + "." for _, t in got[:6]]
+
+
 # How each kind is said, worst first.
 _PROBLEMS = {
     "blank": "the page shows nothing at all",
@@ -602,7 +657,7 @@ def run(page, url: str, seconds: float = 20, press: bool = True) -> dict:
     end = time.monotonic() + seconds
     site = "{0.scheme}://{0.netloc}/".format(urlsplit(url))
     found, shots, looked, web = {}, [], [], []
-    out = {"problems": [], "notes": [], "pressed": 0, "looked_at": looked, "phone": shots, "sideways": ""}
+    out = {"problems": [], "notes": [], "design": [], "pressed": 0, "looked_at": looked, "phone": shots, "sideways": ""}
 
     def failed(r):
         if r.resource_type in ("script", "stylesheet") and not r.url.startswith(site) and "font" not in r.url:
@@ -655,6 +710,7 @@ def run(page, url: str, seconds: float = 20, press: bool = True) -> dict:
         page.wait_for_timeout(150)
         attempt("desktop", lambda: look("desktop", DESKTOP))
         share = (attempt("layout", lambda: page.evaluate(_LAYOUT)) or {}).get("canvas_share") or 0
+        out["design"] = [] if share >= GAME else attempt("taste", lambda: taste(page)) or []
         attempt("phone", lambda: look("phone", PHONE))
         attempt("phone pictures", photograph)
         out["sideways"] = attempt("swiping", lambda: sideways(page)) or ""

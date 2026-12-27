@@ -3,7 +3,7 @@
 (() => {
 "use strict";
 const T = THREE, X = window.X, K = X._, S = K.Stage.prototype, V = K.V, { clamp, mix, smooth, TAU } = X, rnd = K.rnd, UP = new T.Vector3(0, 1, 0);
-const C = { red: "#f2553d", orange: "#ff8a3d", yellow: "#ffc53d", green: "#46b36b", teal: "#21b6a8", blue: "#3f8cff", violet: "#8a6bff", pink: "#ff7eb0", wood: "#c98f56", steel: "#a9b8c6", dark: "#38424f", cream: "#fff0d8", white: "#ffffff", rope: "#d8a866", skin: "#e8b08a" };
+const C = { red: "#f2553d", orange: "#ff8a3d", yellow: "#ffc53d", green: "#46b36b", teal: "#21b6a8", blue: "#3f8cff", violet: "#8a6bff", pink: "#ff7eb0", wood: "#c98f56", steel: "#a9b8c6", dark: "#38424f", black: "#000000", grey: "#9aa4b0", gray: "#9aa4b0", brown: "#8a5a3b", gold: "#f4b73a", silver: "#c3ccd6", cream: "#fff0d8", white: "#ffffff", rope: "#d8a866", skin: "#e8b08a" };
 const col = (c, d) => (c === undefined || c === null ? d : C[c] || c);
 
 /* ---------- surfaces ---------- */
@@ -41,7 +41,7 @@ const shape = (o = {}, def) => ({ metal: o.metal, glow: o.glow, glass: o.glass, 
 
 Object.assign(S, {
   box(o = {}) { const { w = 1, h = 1, d = 1 } = o; return this.add(mesh(softBox(w, h, d, o.round ?? 0.05), this.mat(col(o.color, C.blue), shape(o))), o); },
-  ball(o = {}) { return this.add(mesh(new T.SphereGeometry(o.r ?? 0.5, 48, 32), this.mat(col(o.color, C.red), shape(o))), o); },
+  ball(o = {}) { const m = this.mat(col(o.color, C.red), shape(o)); if (/^(black|#0{3}|#0{6})$/i.test(o.color)) { m.envMapIntensity = 0; m.roughness = 1; m.clearcoat = 0; } return this.add(mesh(new T.SphereGeometry(o.r ?? 0.5, 48, 32), m), o); },
   cylinder(o = {}) { const m = mesh(new T.CylinderGeometry(o.top ?? o.r ?? 0.5, o.r ?? 0.5, o.h ?? 1, 56, 1, !!o.open), this.mat(col(o.color, C.teal), shape(o))); if (o.open) m.material.side = T.DoubleSide; return this.add(m, o); },
   bowl(o = {}) { const r = o.r ?? 1, h = o.h ?? 0.7, w = o.thick ?? 0.07, P = [], n = 18, at = (k, s) => { const a = (k / n) * Math.PI / 2; P.push(new T.Vector2(Math.max(0, Math.sin(a) * (r - s)), h - Math.cos(a) * (h - s))); }; for (let i = 0; i <= n; i++) at(i, 0); for (let i = n; i >= 0; i--) at(i, w); return this.add(mesh(new T.LatheGeometry(P, 64), Object.assign(this.mat(col(o.color, C.teal), shape(o)), { side: T.DoubleSide })), o); }, // round at the bottom, open at the top
   cone(o = {}) { return this.add(mesh(new T.ConeGeometry(o.r ?? 0.5, o.h ?? 1, 56), this.mat(col(o.color, C.orange), shape(o))), o); },

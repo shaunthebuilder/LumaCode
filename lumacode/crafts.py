@@ -8,8 +8,9 @@ from pathlib import Path
 
 from lumacode import config, skills
 
-ORDER = ("CleanUp", "deck", "showcase", "doc", "sheet", "study", "email", "game", "explainer", "explorable", "poster", "page", "webapp", "macapp", "research")
+ORDER = ("CleanUp", "deck", "showcase", "doc", "sheet", "study", "email", "game", "explainer", "explorable", "poster", "page", "webapp", "macapp", "research", "design")
 MAX_PER_PROMPT = 2
+LOOKED_AT = {"page", "poster", "webapp", "explorable", "game"}  # these get the design guide beside their own; a Mac app keeps to the Mac's look
 VOICE_CRAFTS = {"deck", "doc", "email"}
 
 _WORDS = {
@@ -225,6 +226,10 @@ def preamble(text: str, done: list[str], home: Path | None = None, attachments=(
                   + (f"{voice_guide(c, home, project)}\n[End of guide]\n{WRITE_ONCE}" if c == voice and "email" in picked
                      else f"{body(c, home, project)}\n[End of guide]\n")
                   + f"{'' if c in skills.BUILTIN_KINDS else PASTE}\n" for c in picked)
+    if LOOKED_AT & set(picked) and "design" not in picked and "design" not in done and skills.enabled("design", home):
+        out += (f"[Harness] Design guide for everything people look at, from the design skill. Follow it together with the guide above.\n"
+                f"{body('design', home, project)}\n[End of guide]\n\n")
+        picked.append("design")
     if voice and voice not in picked and voice not in done and "email" in picked and skills.enabled(voice, home):
         try:
             out += (f"[Harness] Write in the owner's voice. This is the {voice} skill.\n{voice_guide(voice, home, project)}\n"
