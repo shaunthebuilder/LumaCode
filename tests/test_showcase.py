@@ -268,3 +268,44 @@ def test_a_stuck_picture_does_not_cost_the_others(tmp_path, monkeypatch):
     async def go(): return await pictures.find([{"name": "a", "query": "sun"}, {"name": "b", "query": "stuck"}], tmp_path, get=get), time.monotonic() - t0
     r, took = asyncio.run(go())
     assert r["pictures"][0]["path"] and "too slow" in r["pictures"][1]["problem"] and took < 3.5
+
+
+def test_a_small_slip_of_the_pen_is_mended():
+    from lumacode.office import deck
+    spec = {"slides": [{"title": "x", "text": " statisticians price a basket.", "hook": "iPhone sales rose.", "notes": "mRNA is a note. "}]}
+    deck.tidy(spec)
+    assert spec["slides"][0] == {"title": "x", "text": "Statisticians price a basket.", "hook": "iPhone sales rose.", "notes": "mRNA is a note."}
+
+
+@pytest.mark.parametrize("raw, name", [("Unknown author Unknown author", "Unknown"), ("Unknown", "Unknown"), ("Jane Doe", "Jane Doe"), ("", "Unknown")])
+def test_nobody_is_named_when_nobody_is_known(raw, name):
+    from lumacode import pictures
+    assert pictures._maker(raw) == name
+
+
+def test_a_person_never_stands_inside_a_thing():
+    from lumacode import explain
+    src = """X.scene("in", { look: "studio", scene(s) { const b = s.bowl({ r: 1.0, h: 0.55 }); b.position.set(0, 0.85, 0); s.person({}); } });
+X.scene("beside", { look: "studio", scene(s) { const b = s.bowl({ r: 0.5, h: 0.3 }); b.position.set(1.4, 0.4, 0); s.person({}); } });"""
+    a, b = explain.stills(src, [{"name": "in"}, {"name": "beside"}])
+    assert any("right inside" in x for x in a["odd"]) and not b["odd"], (a, b)
+
+
+def test_a_stranger_looks_at_every_slide_of_a_picture_deck(tmp_path, monkeypatch):
+    import asyncio
+    from lumacode import explain, vision
+    from lumacode.office import deck
+    seen = {}
+    async def ask(text, images, *a, **k):
+        seen.update(text=text, n=len(images))
+        return '{"problems": [{"part": "slide 1", "seen": "a hill", "problem": "The hill stands above the water.", "fix": "Lower it."}]}'
+    monkeypatch.setattr(vision, "ask", ask)
+    guide = (skills.BUILTIN / "showcase" / "SKILL.md").read_text()
+    (tmp_path / "scenes.js").write_text(re.search(r"```js\n(.*?)```", guide, re.S)[1])
+    spec = {"title": "V", "theme": "night", "scenes": "scenes.js", "slides": [{"layout": "scene", "draw": "inside", "title": "A chimney for melted rock", "text": "Magma creeps up."}]}
+    (tmp_path / "deck.json").write_text(json.dumps(spec)); out = deck.build("deck.json", "v.pptx", tmp_path); r = deck.render("v.pptx", tmp_path)
+    said = asyncio.run(explain.look_at_slides(out["path"], r["pngs"]))
+    assert said == ["slide 1: The hill stands above the water. Perhaps: Lower it."] and seen["n"] == 1 and "A chimney for melted rock" in seen["text"]
+    (tmp_path / "plain.json").write_text(json.dumps({"title": "W", "slides": [{"layout": "bullets", "title": "Work", "items": ["One", "Two"]}]}))
+    out = deck.build("plain.json", "w.pptx", tmp_path)
+    assert asyncio.run(explain.look_at_slides(out["path"], r["pngs"])) == []   # a deck of words isn't judged as pictures

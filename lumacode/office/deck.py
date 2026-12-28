@@ -107,6 +107,18 @@ def _number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+SENTENCES = ("title", "subtitle", "hook", "text", "wonder", "support", "takeaway", "kicker", "caption", "notes")
+
+
+def tidy(spec) -> None:
+    """Small slips of the pen: a stray space, a sentence that starts with a small letter. Names such as iPhone and mRNA stay."""
+    for s in (spec.get("slides") if isinstance(spec, dict) else None) or []:
+        for k in SENTENCES if isinstance(s, dict) else ():
+            if isinstance(s.get(k), str):
+                t = s[k].strip()
+                s[k] = t[:1].upper() + t[1:] if re.match(r"[a-z][a-z' ]", t) else t
+
+
 def validate(spec: dict) -> None:
     _need(isinstance(spec, dict), "spec", "must be a JSON object")
     _need(isinstance(spec.get("title"), str) and spec["title"].strip(), "spec", "needs a 'title'")
@@ -250,6 +262,7 @@ def load_spec(spec_path, root=None) -> tuple[dict, Path, list[str]]:
     if not sp.is_file():
         raise ValueError(f"spec not found: {spec_path}")
     spec, mended = spec_json.load(sp)
+    tidy(spec)
     validate(spec)
     return spec, sp, mended
 

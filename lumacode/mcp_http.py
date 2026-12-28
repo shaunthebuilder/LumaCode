@@ -440,6 +440,11 @@ async def _deck(sess, name: str, args: dict) -> str | list[dict]:
         r = await asyncio.to_thread(deck.render, s("path"), root)
         path = str(deck.safe(args["path"], root))
         await sess.emit("artifact", {"path": path, "kind": "pptx", "pngs": r["pngs"]})
+        from . import explain
+        looks = sess.meta.setdefault("first_looks", {})
+        if looks.get(path, 0) < 2 and (said := await explain.look_at_slides(path, r["pngs"], sess.meta.get("model"))):
+            looks[path] = looks.get(path, 0) + 1
+            r = {**r, "first_look": said, "about_first_look": explain.SLIDES_LOOK}
         return await asyncio.to_thread(_pages, sess, path, r)
     return json.dumps(r, separators=(",", ":"))
 

@@ -11,9 +11,9 @@ Big pictures, few words, one surprise a slide. You write a JSON spec, and a shor
 
 1. **Plan the slides.** A number of slides means that many in all, the cover included. If the user lists subjects instead, give each one a slide, plus a cover and one closing slide. For each slide write one line: the point in plain words, and the picture that proves it.
 2. **Check the facts.** Use `web_search` for every number you'll show and for what people usually get wrong. Rely on a space agency, university, museum, encyclopedia, or government or medical body, never a shop or somebody's blog.
-3. **Choose the pictures.** Something that can be photographed gets a photo: all in one `find_pictures` call, one hero for each slide, close-ups where a detail matters. Something nobody can photograph (what's inside, too small, too big, a force, a process, an idea) gets a drawn scene. A deck that explains how something works needs at least two scenes. Look at what comes back; where a photo is dull, wrong or full of labels, ask again with other words or `pick` another number.
+3. **Choose the pictures.** Something that can be photographed gets a photo: all in one `find_pictures` call, one hero for each slide, close-ups where a detail matters. Something nobody can photograph (what's inside, too small, too big, a force, a process, an idea) gets a drawn scene. Something that changes over the years gets a chart of the real figures. A deck that explains how something works needs at least two scenes. Look at what comes back; where a photo is dull, wrong or full of labels, ask again with other words or `pick` another number.
 4. **Write `scenes.js` and `deck.json`**, then `deck_build`, then `deck_check`. Fix what they report.
-5. **Run `deck_render`** and look at every slide as the user will. Cover the words: does the picture still tell you the point? Then run `visual_review` and fix what's really wrong. Two rounds at most.
+5. **Run `deck_render`** and look at every slide as the user will. Cover the words: does the picture still tell you the point? `first_look` in the answer is what a stranger saw; fix every point that holds. Then run `visual_review` and fix what's really wrong. Two rounds at most.
 6. **Reply** in at most three short lines: the file, what's in it, anything you couldn't confirm.
 
 ## A story, not a list
@@ -28,11 +28,13 @@ Big pictures, few words, one surprise a slide. You write a JSON spec, and a shor
 
 - **A title says the point in words a child knows**: "Sticky lava explodes, runny lava flows". Never a riddle ("Melt, rise, blast") or a label ("Types of lava"). On a slide about one named thing, the name is the title and `hook` says the point.
 - **The hook makes someone say "wait, what?"** Concrete, true and short: "A day on Venus is longer than its year."
+- **The picture proves the title.** Before you draw, say in one line what a stranger will see. If that isn't the title's point, draw something else, or take a photo or a chart. People stand beside things, never inside them.
 - **Draw the real thing, never a stand-in.** If a label has to say what a ball or a glowing box stands for, draw something else. Show words with the words themselves (`tiles`, `bubble`), chances and amounts with `bars` that carry their names, a choice with the person who makes it.
 - **No photo that only hints at the subject**: a phone lying on banknotes, a hand on a keyboard, a glowing brain. When the subject is an idea, the cover is a drawn scene too.
 - **Compare with things people know**: a bus, a house, a flight to London, a human life. A bare number means little.
 - **Two sources, two figures?** Use the one from whoever measured it, or the newer one, and make every comparison on the slide fit it. Prefer pictures in true colour.
 - **Text is two or three short sentences** that explain the picture. Don't repeat the facts, and don't put on the slide what the speaker will say.
+- **Say what a thing is before you lean on it**: what magma is before how fast it rises, what a "basis point" is before how many.
 - **Facts are one to three numbers**, each worth telling a friend. Keep the value short ("465 °C", "24 km"). Vary them from slide to slide.
 - **Leave room.** Beside the title and the hook or text, choose one or two of facts, insets and wonder, never all three.
 - **Speaker notes on every slide**: two or three sentences of story to tell, and where the facts came from.
@@ -54,7 +56,8 @@ Big pictures, few words, one surprise a slide. You write a JSON spec, and a shor
 - `cover` and `scene` take `draw`, the name of a scene. `cover` and `photo` take `path`, a photo.
 - `scene`: `title`, `text`, and optionally `kicker`, up to 2 `facts` ({value, label}) and `wonder`. About 50 words in all.
 - `photo`: `title`, `hook`, and optionally `kicker`, `text`, `facts` (up to 3), `insets` (up to 3 close-ups, each with a `caption` that says what to notice), `wonder`, `frame`. About 60 words in all. `frame`: `whole` (default) shows the entire subject, `close` fills half the slide with it, `horizon` lets a round subject rise from the bottom edge, `full` fills the slide.
-- One slide may be a `chart`, `timeline`, `kpis` or `compare` from the deck skill, when a comparison is the best surprise of all.
+- `chart`: when the subject lives in numbers that change (prices, population, temperature, a disease), give one slide to the real figures from whoever measures them, and let the title say what the curve shows. `{"layout": "chart", "type": "line", "title": "...", "categories": ["2000", "2010", "2020"], "series": [{"name": "...", "values": [1, 2, 3]}], "unit": "%", "number_format": "0.0", "takeaway": "...", "source": "..."}`. `type` is `line`, `column` or `bar`.
+- One slide may be a `timeline`, `kpis` or `compare` from the deck skill, when a comparison is the best surprise of all.
 - `"backdrop": "stars"` puts stars behind every slide, for space and night subjects.
 - The words' side alternates by itself. Colours, fonts, sizes and picture credits are done for you.
 

@@ -69,7 +69,7 @@ def _maker(v) -> str:
     s = re.sub(r"\s*\((?:born |b\. |c\. |circa )?\d{3,4}\s*[–-]?\s*(?:\d{2,4})?\)", "", s).strip(" ,;")
     if len(s) > 48:
         s = s[:48].rsplit("," if "," in s[8:48] else " ", 1)[0].strip(" ,;")
-    return s or "Unknown"
+    return "Unknown" if not s or re.fullmatch(r"(?i)(?:unknown(?: (?:author|artist|photographer|creator))?[\s,;]*)+", s) else s
 
 
 _turn, _last = threading.Lock(), [0.0]
