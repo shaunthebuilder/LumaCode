@@ -169,3 +169,33 @@ def test_words_hidden_in_a_scene_are_reported():
     hidden, plain, load = explain.stills(src, [{"name": n} for n in ("in", "out", "load")])
     assert any('"Too weak to hurt" is partly behind the cell' in x for x in hidden["odd"])
     assert plain["odd"] == [] == load["odd"]   # a machine's own ropes and label are its own business
+
+
+def test_the_sky_changes_when_the_words_say_so(tmp_path):
+    import io
+    from PIL import Image, ImageStat
+    from lumacode import appcheck
+    (tmp_path / "a.js").write_text('X.page({ title: "T", look: "sky", scene(s) { s.ball({ r: 0.5 }); } });\nX.chapter({ title: "Evening", look: "sky", text: "The sky turns orange.", scene(s) { s.ball({ r: 0.5 });'
+        ' return ({ v }) => { s.sky("sunset", Math.min(1, v * 2)); s.sky("night", v * 2 - 1); }; }, control: { slide: "Hour", from: "noon", to: "midnight" } });\n')
+    explain.build("a.js", "a.html", tmp_path)
+    with appcheck._open(tmp_path / "a.html", tmp_path, (1000, 640)) as (page, seen):
+        def top(u):
+            r = page.evaluate("u => X.test.see(1, { u })", u); page.wait_for_timeout(150)
+            assert not r["errors"], r["errors"]
+            return ImageStat.Stat(Image.open(io.BytesIO(page.screenshot())).convert("RGB").crop((20, 5, 300, 90))).mean
+        noon, evening, midnight = top(0), top(.5), top(1)
+    assert noon[2] > noon[0] + 40 and evening[0] > noon[0] and evening[2] < noon[2] - 30 and sum(midnight) < sum(noon) * .4, (noon, evening, midnight)
+
+
+def test_a_place_can_be_a_list_and_a_thing_that_is_nowhere_is_named(tmp_path):
+    ok, lost = explain.stills('X.scene("ok", { scene(s) { const b = s.ball({ r: 0.3 }), c = s.ball({ r: 0.3 }); b.position.set([1, 0.5, 0]); b.scale.set(1.5); s.label(b, "The Sun"); } });\n'
+        'X.scene("lost", { scene(s) { s.ball({ r: 0.3 }); const b = s.ball({ r: 0.3 }); b.position.set(NaN, 1, 0); s.label(b, "The Sun"); } });\n', [{"name": "ok"}, {"name": "lost"}])
+    assert not ok["errors"] and not ok["odd"] and [x["text"] for x in ok["labels"]] == ["The Sun"]
+    assert any('"The Sun" is nowhere to be seen' in x for x in lost["odd"]) and lost["labels"] == []
+
+
+def test_a_label_nobody_ever_sees_is_reported(tmp_path):
+    (tmp_path / "a.js").write_text('X.page({ title: "T", scene(s) { s.ball({ r: 0.5 }); } });\nX.chapter({ title: "Where the light comes from", text: "The Sun lights the ball.", view: { size: 2 }, scene(s) { s.ball({ r: 0.5 });'
+        ' const b = s.ball({ r: 0.2 }); b.userData.air = true; b.position.set([40, 0, 0]); s.label(b, "The Sun"); return () => {}; }, control: { slide: "Turn", from: "a", to: "b" } });\n')
+    r = explain.build("a.js", "a.html", tmp_path)
+    assert re.search(r"nobody ever sees .*The Sun", said(r)), said(r)

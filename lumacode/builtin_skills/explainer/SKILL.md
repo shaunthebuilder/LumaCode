@@ -117,6 +117,7 @@ X.end({
 ## The page
 
 - `look`: `studio` (soft daylight colours that change by chapter: machines, everyday things), `sky` (outdoors on grass), `sea`, `lab` (deep colours that change by chapter: atoms, cells, electricity, computers), `space` (stars), `dusk`. Set it on the page; a chapter can have its own. `accent`: one colour for buttons.
+- `s.sky("sunset", v)`, called in the function you return, takes the sky and the light from there to `day`, `sunset`, `night`, `space`, `storm` or `deep` (under water) as v goes from 0 to 1. When the words say the sky or the light changes, change it.
 - `scene(s)` builds the scene once and returns a function that runs every frame with `{ t, dt, v, pick, since, count }`. `v` is the control, gliding: 0 to 1, or your `min` to `max`, or the choice's number.
 - `control`: `{ slide: "Label", min, max, step, start, ends: ["left", "right"], show: v => v + " km" }`, `{ label, pick: ["A", "B"] }` or `{ press: "Label", again, seconds }`.
 - `now(v, { since })` is one live line that says what they are seeing. `meters: [{ label, value: v => number, unit, max, color }]`.

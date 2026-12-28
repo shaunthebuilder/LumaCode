@@ -63,10 +63,17 @@ def _plain(v, cap: int = 140) -> str:
     return " ".join(html.unescape(_TAGS.sub(" ", str(v or ""))).split())[:cap]
 
 
+LINKS = set("of the and for in at on by from to after with de la le les du des del di da do dos van von der den dem und et en el los las y zu zur bei".split())
+
+
 def _maker(v) -> str:
     """Who made it, short enough for a caption. Commons sometimes gives a whole biography in that field."""
     s = re.split(r"\s(?:Description|Details|Alternative names?|Date of birth|Location of|Work (?:period|location)|Authority file|creator QS|Unknown author\s)", _plain(v, 600))[0]
+    s = re.sub(r"^(?:English|Deutsch|Français|Español|Italiano|Português|Nederlands)\s*:\s*", "", s)
     s = re.sub(r"\s*\((?:born |b\. |c\. |circa )?\d{3,4}\s*[–-]?\s*(?:\d{2,4})?\)", "", s).strip(" ,;")
+    user, s = s[:5].lower() == "user:", re.sub(r"(?i)^user:\s*", "", s)
+    if not user and len([w for w in re.findall(r"(?<![\w-])[a-zà-ÿ]{2,}(?![\w-])", s) if w not in LINKS]) > 2:
+        return "Unknown"  # a description, not a name
     if len(s) > 48:
         s = s[:48].rsplit("," if "," in s[8:48] else " ", 1)[0].strip(" ,;")
     return "Unknown" if not s or re.fullmatch(r"(?i)(?:unknown(?: (?:author|artist|photographer|creator))?[\s,;]*)+", s) else s
@@ -171,10 +178,12 @@ def credit(c: dict, get=_get) -> str:
         try:
             t = html.unescape(get(c["page"]).decode("utf-8", "replace"))
             by, lic = re.search(r'id="fileinfotpl_aut".*?</td>\s*<td[^>]*>(.*?)</td>', t, re.S), re.search(r'class="licensetpl_short"[^>]*>(.*?)<', t, re.S)
-            c["by"], c["license"] = _maker(by and by[1]).replace("Unknown", "see its page"), _plain(lic and lic[1], 30) or "free licence"
+            c["by"], c["license"] = _maker(by and by[1]), _plain(lic and lic[1], 30) or "free licence"
         except ValueError:
-            c["by"], c["license"] = "see its page", "free licence"
-    return f"{c['by']}, {c['license']}, Wikimedia Commons"
+            c["by"], c["license"] = "Unknown", "free licence"
+    by = "" if c["by"] == "Unknown" else c["by"] + ", "
+    named = by or re.search(r"(?i)public domain|cc0|no restrictions", c["license"])
+    return f"{by}{c['license']}{'' if named else ' (maker: see its page)'}, Wikimedia Commons"
 
 
 def slug(name: str) -> str:

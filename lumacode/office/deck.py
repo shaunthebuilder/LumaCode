@@ -110,13 +110,21 @@ def _number(v) -> bool:
 SENTENCES = ("title", "subtitle", "hook", "text", "wonder", "support", "takeaway", "kicker", "caption", "notes")
 
 
+def _tidy(t: str) -> str:
+    t = t.strip()
+    return t[:1].upper() + t[1:] if re.match(r"[a-z][a-z' ]", t) else t
+
+
 def tidy(spec) -> None:
     """Small slips of the pen: a stray space, a sentence that starts with a small letter. Names such as iPhone and mRNA stay."""
     for s in (spec.get("slides") if isinstance(spec, dict) else None) or []:
         for k in SENTENCES if isinstance(s, dict) else ():
             if isinstance(s.get(k), str):
-                t = s[k].strip()
-                s[k] = t[:1].upper() + t[1:] if re.match(r"[a-z][a-z' ]", t) else t
+                s[k] = _tidy(s[k])
+            elif k == "text":
+                for i in s.get("items") if isinstance(s.get("items"), list) else ():
+                    if isinstance(i, dict) and isinstance(i.get("text"), str):
+                        i["text"] = _tidy(i["text"])
 
 
 def validate(spec: dict) -> None:
@@ -220,6 +228,9 @@ def validate(spec: dict) -> None:
                 v = s.get(k) or []
                 _need(isinstance(v, list) and len(v) <= most and all(isinstance(i, dict) and all(str(i.get(q) or "").strip() for q in keys) for i in v),
                       where, f"'{k}' is up to {most} {{{', '.join(keys)}}}")
+        elif lay == "gallery":
+            v = s.get("items")
+            _need(isinstance(v, list) and 3 <= len(v) <= 4 and all(isinstance(i, dict) and all(str(i.get(q) or "").strip() for q in ("path", "title", "text")) for i in v), where, "'items' is 3 or 4 {path, title, text}, each with its own picture")
         elif lay == "timeline":
             st = s.get("steps")
             _need(isinstance(st, list) and 3 <= len(st) <= 6, where, "'steps' needs 3-6 {label, text}")
@@ -501,7 +512,7 @@ def check(path, root=None) -> dict:
                     add(n, "mixed_units", f"chart {why}; never mix units on one chart: use kpis with deltas "
                         "or the 'scorecard' layout")
         content = layout not in NON_CONTENT and layout is not None
-        most = 85 if layout == "photo" else 65 if layout == "scene" else 60
+        most = 95 if layout == "gallery" else 85 if layout == "photo" else 65 if layout == "scene" else 60
         if words > most:
             add(n, "too_many_words", f"{words} words of body text; aim for {most} or fewer")
         if content and title and len(title.split()) < 4:

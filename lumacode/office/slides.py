@@ -5,6 +5,7 @@ body, an optional takeaway strip, and a footer. The spec never carries positions
 from __future__ import annotations
 
 import math
+import re
 from copy import deepcopy
 
 from pptx.chart.data import CategoryChartData
@@ -376,10 +377,11 @@ def l_chart(c, cv, s, x, y, w, h):
     if s.get("takeaway"):
         tw = 3.5
         w -= tw + 0.35
-        size, th, _ = fit_size(s["takeaway"], tw - 0.6, h - 1.0, 18, 26, True)
+        short = len(s["takeaway"].split()) < 16   # a line to remember is set big; a whole explanation reads better plain
+        size, th, _ = fit_size(s["takeaway"], tw - 0.6, h - 1.0, 18, 26 if short else 20, short)
         cv.box(x + w + 0.35, y, tw, h, fill="tint_accent", radius=R, name="card")
         cv.box(x + w + 0.35, y, 0.09, h, fill="accent", name="marker")
-        body(cv, x + w + 0.7, y + 0.3, tw - 0.6, h - 0.6, s["takeaway"], 18, size, font="head", bold=True, anchor="m")
+        body(cv, x + w + 0.7, y + 0.3, tw - 0.6, h - 0.6, s["takeaway"], 18, size, font="head" if short else "body", bold=short, anchor="m")
     kind, data = s["type"], CategoryChartData()
     unit, one = str(s.get("unit") or ""), len(s["series"]) == 1 and kind != "pie"
     what = ", ".join(v for v in (str(s["series"][0].get("name") or "") if one else "",
@@ -757,16 +759,21 @@ def _behind(cv, data: bytes, alt: str) -> None:
     tree.insert(2, pic._element)  # under everything, after the two group properties
 
 
-def _credit(c, cv, s, p, side) -> None:
-    """The photographer, small, in the corner away from the words; the book find_pictures keeps knows who."""
+def _who(p) -> str:
+    """Who made a picture, from the book find_pictures keeps beside it."""
     import json
-    who = s.get("credit")
+    try:
+        return json.loads((p.parent / "credits.json").read_text())[p.name]["credit"].replace(", Wikimedia Commons", "")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
+
+
+def _credit(c, cv, s, p, side) -> None:
+    """The photographer, small, in the corner away from the words."""
+    who = s.get("credit") or _who(p)
     if not who:
-        try:
-            who = json.loads((p.parent / "credits.json").read_text())[p.name]["credit"].replace(", Wikimedia Commons", "")
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return
-    who = "Picture: " + who
+        return
+    who = "Picture: " + (who if not re.match(r"(?i)public domain|cc0|cc |no restrictions|free licence", who) else f"Wikimedia Commons, {who}")
     while text_width(who, 12) > 5.2:
         who = who[:-6].rstrip(" ,/") + "…"
     if c.t["name"] == "day":  # under the words, on the paper: over a photo nobody can read it
@@ -917,7 +924,7 @@ def s_cover(c, cv, s):
         _behind(cv, data, str(s.get("alt") or s["title"]))
         x, w = (0.8, 7.6) if side != "right" else (W - 8.4, 7.6)
         if c.t["name"] == "day":
-            col, w = cv.theme["accent"], 5.6
+            col, w = cv.theme["accent"], 5.0 if (s.get("frame") or "horizon") == "horizon" else 5.9   # clear of the picture, which starts at 6.1 or 7.1
             x = 0.8 if side != "right" else W - 0.8 - w
     size, used, _ = fit_size(s["title"], w, 3.3, 40, 80, cv.theme["head_bold"])
     sub = need_h(s["subtitle"], 22, w - 0.4) if s.get("subtitle") else 0
@@ -1004,6 +1011,48 @@ def l_photo(c, cv, s):
     _credit(c, cv, s, p, side)
 
 
+def l_gallery(c, cv, s):
+    """The slide that goes wide: three or four pictures in a row, each with a name or a date and a sentence or two."""
+    import io
+    from . import scene
+    items, x0, gap, y, wide = s["items"], 0.75, 0.32, 0.55, W - 1.5
+    n = len(items)
+    w, col, ps = (wide - gap * (n - 1)) / n, cv.theme["accent" if c.t["name"] == "day" else "accent2"], [_picture(c, i) for i in items]
+    if s.get("kicker"):
+        body(cv, x0, y, wide, 0.3, s["kicker"].upper(), 14, 14, color=col, bold=True, anchor="m", name="unit")
+        y += 0.36
+    ts, th, _ = fit_size(s["title"], wide, 1.25, 30, 42, cv.theme["head_bold"])
+    title(cv, s["title"], "gallery", x0, y, wide, th + 0.05, ts, ts, "on_dark")
+    y += th + 0.08
+    if s.get("hook"):
+        hh = need_h(s["hook"], 20, wide)
+        cv.text(x0, y, wide, hh + 0.05, s["hook"], lo=20, hi=20, color=col, font="head", italic=True, name="body")
+        y += hh + 0.05
+    y += 0.17
+    for pt in (17, 16, 15, 14):
+        nh = max(need_h(str(i["title"]), pt + 4, w, True) for i in items)
+        bh = max(need_h(str(i.get("text") or " "), pt, w) for i in items)
+        tall = 6.9 - y - 0.12 - nh - bh
+        if tall >= (2.5 if pt > 14 else 0):
+            break
+    if tall < 1.5:
+        cv.warn("the words leave the pictures too little room: shorten the text under them")
+    tall = max(1.2, min(tall, w * 1.05))
+    y += max(0, (6.95 - y - tall - 0.12 - nh - bh) * 0.4)   # a little air when there's plenty
+    for k, (i, p) in enumerate(zip(items, ps)):
+        x = x0 + k * (w + gap)
+        pic = cv.slide.shapes.add_picture(io.BytesIO(scene.inset(p, 720, w / tall)), Inches(x), Inches(y), Inches(w), Inches(tall))
+        pic.name = "picture"
+        describe(pic, str(i.get("alt") or i["title"]))
+        body(cv, x, y + tall + 0.12, w, nh + 0.05, str(i["title"]), pt + 4, pt + 4, color="on_dark", font="head", bold=True, name="body")
+        body(cv, x, y + tall + 0.12 + nh, w, bh + 0.05, str(i.get("text") or ""), pt, pt, color="soft", name="body")
+    who = "; ".join(dict.fromkeys(v for v in map(_who, ps) if v))
+    while text_width(who, 12) > wide - 0.8:
+        who = who[:-6].rstrip(" ,;/") + "…"
+    if who:
+        body(cv, x0, 7.08, wide, 0.28, f"Pictures: {who}", 12, 12, color="muted", anchor="m", name="footer")
+
+
 def fade(slide) -> None:
     """A soft cross-fade between picture slides: the plain 2007 transition, in its place in the schema."""
     el = slide._element
@@ -1012,7 +1061,7 @@ def fade(slide) -> None:
     (after if after is not None else el.find(qn("p:cSld"))).addnext(t)
 
 
-FULL = {"cover": s_cover, "photo": l_photo, "scene": l_scene, "title": s_title, "section": s_section, "statement": s_statement, "quote": s_quote, "closing": s_closing}
+FULL = {"cover": s_cover, "photo": l_photo, "gallery": l_gallery, "scene": l_scene, "title": s_title, "section": s_section, "statement": s_statement, "quote": s_quote, "closing": s_closing}
 CONTENT = {"summary": l_summary, "bullets": l_bullets, "two_col": l_two_col, "compare": l_compare, "kpis": l_kpis,
            "chart": l_chart, "table": l_table, "scorecard": l_scorecard, "image": l_image, "timeline": l_timeline}
 FIGURES = tuple(k for k in figures.KINDS if k != "chart")
@@ -1065,7 +1114,7 @@ def draw(c, slide, s: dict) -> None:
         if kicker:
             body(cv, M, 0.3, CW, 0.26, kicker, 12, 12, color="accent", bold=True, anchor="m", name="footer")
         ty = 0.58 if kicker else 0.45
-        size, used, _ = fit_size(s["title"], CW, 0.95, 20, 28, cv.theme["head_bold"])
+        size, used, _ = fit_size(s["title"], CW, 0.95, 20, 28 if c.t["name"] not in ("night", "day") else 36, cv.theme["head_bold"])
         title(cv, s["title"], lay, M, ty, CW, 0.95, size, size)
         top = max(1.4, ty + used + 0.25)
         low = BOTTOM

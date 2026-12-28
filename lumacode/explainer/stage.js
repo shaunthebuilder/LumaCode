@@ -17,12 +17,14 @@ Object.assign(X, {
 let seed = 7; const rnd = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 X.rand = (a = 1, b) => (b === undefined ? rnd() * a : a + rnd() * (b - a));
 const V = (K.V = (a) => a && a.isVector3 ? a.clone() : Array.isArray(a) ? new T.Vector3(+a[0] || 0, +a[1] || 0, +a[2] || 0) : a && a.isObject3D ? a.getWorldPosition(new T.Vector3()) : a && typeof a === "object" ? new T.Vector3(+a.x || 0, +a.y || 0, +a.z || 0) : new T.Vector3());
+/* position.set([x, y, z]) and scale.set(2) are natural to write; Three turns them into no place at all, without a word. */
+{ const P = T.Vector3.prototype, set = P.set; P.set = function (x, y, z) { return y !== undefined || x === undefined ? set.call(this, x, y, z) : typeof x === "number" ? set.call(this, x, x, x) : this.copy(V(x)); }; const E = T.Euler.prototype, turn = E.set; E.set = function (x, y, z, o) { return Array.isArray(x) ? turn.call(this, +x[0] || 0, +x[1] || 0, +x[2] || 0) : turn.call(this, x, y, z, o); }; }
 K.rnd = rnd; K.reseed = (n) => { seed = n | 0; };
 
 /* ---------- looks: the light, the air and the ground of a scene ---------- */
 K.LOOKS = {
   studio: { dark: 0, top: "#fffaf2", bottom: "#eed9bd", glow: "#ffffff", gk: 0.35, floor: "shadow", shade: "#7a4d22", env: "day", envK: 0.75, key: ["#fff0d9", 2.6], fill: ["#cfe2ff", 0.5], rim: ["#ffffff", 0.7], bloom: 0.1, over: 1.6, ink: "#2a2118", card: "#fffdf9", accent: "#e2571e" },
-  sky: { dark: 0, top: "#5fb2f0", bottom: "#e8f5fc", glow: "#fff6dd", gk: 0.45, floor: "#8dbb70", shade: "#24501c", env: "day", envK: 0.7, key: ["#fff3d6", 3], fill: ["#bfe0ff", 0.7], rim: ["#ffffff", 0.5], bloom: 0.1, over: 1.6, ink: "#15304a", card: "#ffffff", accent: "#e2571e" },
+  sky: { dark: 0, top: "#4aa5ee", bottom: "#bfe1f8", glow: "#fff6dd", gk: 0.3, floor: "#8dbb70", shade: "#24501c", env: "day", envK: 0.7, key: ["#fff3d6", 3], fill: ["#bfe0ff", 0.7], rim: ["#ffffff", 0.5], bloom: 0.1, over: 1.6, ink: "#15304a", card: "#ffffff", accent: "#e2571e" },
   lab: { dark: 1, top: "#0c1a3c", bottom: "#050a1a", glow: "#1d5fa8", gk: 0.55, floor: "", env: "dark", envK: 0.8, key: ["#eef4ff", 2.3], fill: ["#5b7cff", 0.6], rim: ["#58d6ff", 2.2], white: 0.72, bloom: 0.55, over: 0.95, dust: 1, ink: "#eef4ff", card: "#0d1732", accent: "#ffb347" },
   space: { dark: 1, top: "#03040c", bottom: "#03040c", glow: "#1b2350", gk: 0.0, stars: 1, floor: "", env: "dark", envK: 0.16, key: ["#fff3dd", 3.1], fill: ["#34408a", 0.35], rim: ["#7fb4ff", 0.9], bloom: 0.42, over: 0.95, ink: "#f1f3ff", card: "#0b0e20", accent: "#ffb454" },
   dusk: { dark: 1, top: "#171a45", bottom: "#e07a52", glow: "#ffb27a", gk: 0.35, floor: "#2c2440", shade: "#0b0716", env: "dark", envK: 0.9, key: ["#ffc79a", 2.4], fill: ["#6a6cff", 0.8], rim: ["#ff9d6b", 1.4], white: 0.72, bloom: 0.45, over: 1.0, ink: "#fff3ea", card: "#1b1838", accent: "#ffb454" },
@@ -31,6 +33,11 @@ K.LOOKS = {
 
 /* The studio comes in soft colours, one after another through a page. */
 Object.entries({ sand: ["#f9ead0", "#eccf9f", "#fff6e2", "#8a5a2a"], ice: ["#dcf0f8", "#a9d6e8", "#f4fcff", "#2f6c86"], blush: ["#fde3d8", "#f4b9a4", "#fff3ec", "#94452c"], mint: ["#def3e0", "#abdab7", "#f6fff4", "#2f7550"], butter: ["#fff2c4", "#f8d679", "#fffbe6", "#8a6413"], lilac: ["#ebe4fa", "#c6b5ec", "#fbf8ff", "#5a4690"] }).forEach(([k, [top, bottom, glow, shade]]) => { K.LOOKS[k] = { ...K.LOOKS.studio, top, bottom, glow, shade }; });
+/* What s.sky(name, 0 to 1) turns the air and the light into while the control moves. */
+K.SKIES = {
+  day: K.LOOKS.sky, sunset: { top: "#46529a", bottom: "#ff9b52", glow: "#ffd28c", gk: 0.6, floor: "#6d7a45", key: ["#ffb27a", 2.2], fill: ["#8f7cff", 0.6], rim: ["#ff8a4a", 1.2] }, night: { top: "#050817", bottom: "#1a2c5c", glow: "#22356e", gk: 0.2, stars: 0.85, floor: "#1c3a3a", key: ["#a9c1ff", 1.0], fill: ["#3a4d9a", 0.5], rim: ["#8fb0ff", 0.9] },
+  space: { ...K.LOOKS.space, floor: "#0b1020" }, storm: { top: "#3c4753", bottom: "#8b97a1", glow: "#a9b4bd", gk: 0.2, floor: "#5b6c57", key: ["#dfe6ee", 1.3], fill: ["#8fa0b5", 0.5], rim: ["#ffffff", 0.3] }, deep: { top: "#07405f", bottom: "#01070f", glow: "#0b4f74", gk: 0.25, floor: "#08222e", key: ["#8fd8ff", 1.2], fill: ["#0f4f7a", 0.6], rim: ["#5fd0ff", 0.8] },
+};
 K.TINTS = ["sand", "ice", "blush", "mint", "butter", "lilac"];
 /* The lab's deep colours do the same. */
 Object.entries({ night: ["#0c1a3c", "#050a1a", "#1d5fa8", "#58d6ff", "#0d1732"], plum: ["#24103c", "#0d0518", "#7a3fb0", "#d79bff", "#201033"], lagoon: ["#07303a", "#021217", "#14909a", "#6ff0ea", "#08252c"], wine: ["#360f26", "#13040d", "#a83560", "#ff9dbd", "#2b0d1f"], moss: ["#0c3024", "#03120c", "#239164", "#8ff5c0", "#0b271d"], indigo: ["#1a1650", "#080620", "#4d43c4", "#a3a0ff", "#151240"] }).forEach(([k, [top, bottom, glow, rim, card]]) => { K.LOOKS[k] = { ...K.LOOKS.lab, top, bottom, glow, rim: [rim, 2.2], card }; });
@@ -113,7 +120,7 @@ const skyOf = (L) => {
     vertexShader: "varying vec3 d;void main(){d=position;vec4 p=projectionMatrix*vec4(mat3(viewMatrix)*position,1.);gl_Position=p.xyww;}",
     fragmentShader: `varying vec3 d;uniform vec3 top,bottom,glow;uniform float gk,stars;uniform vec2 mid,res;uniform samplerCube cube;
 void main(){vec3 n=normalize(d);vec3 c=mix(bottom,top,smoothstep(-.32,.6,n.y));vec2 q=(gl_FragCoord.xy/res-mid)*vec2(res.x/res.y,1.);c=mix(c,glow,gk*exp(-dot(q,q)*3.2));
-if(stars>.5)c=textureCube(cube,vec3(-n.x,n.y,n.z)).rgb;gl_FragColor=vec4(c,1.);}` }));
+if(stars>.003){vec3 s=textureCube(cube,vec3(-n.x,n.y,n.z)).rgb;c=stars>.999?s:c+s*stars*stars;}gl_FragColor=vec4(c,1.);}` }));
   m.frustumCulled = false; m.renderOrder = -1000; m.userData.air = true; return m;
 };
 const envs = {};
@@ -141,7 +148,7 @@ class Stage {
     const L = this.look; this.scene = new T.Scene(); this.root = new T.Group(); this.scene.add(this.root); this.camera = new T.PerspectiveCamera(30, 1, 0.1, 500);
     this.labels = []; this.ticks = []; this.view = {}; this.focus = { k: 1, at: null }; this.now = { k: 1, at: new T.Vector3() }; this.turn = { az: 0, el: 0 }; this.t = 0; this.free = free;
     if (!R) return;
-    this.scene.environment = envOf(L.env); this.sky = skyOf(L); this.scene.add(this.sky);
+    this.scene.environment = envOf(L.env); this.dome = skyOf(L); this.scene.add(this.dome);
     const light = (c, at, k = 1) => { const d = new T.DirectionalLight(c[0], c[1] * k); d.position.set(...at); this.scene.add(d, d.target); return d; };
     this.key = light(L.key, [4, 7, 6]); this.fill = light(L.fill, [-6, 2, 4]); this.rim = light(L.rim, [-3, 4, -7]);
     if (L.floor) { this.key.castShadow = true; this.key.shadow.mapSize.set(2048, 2048); this.key.shadow.bias = -0.0004; this.key.shadow.normalBias = 0.03; this.key.shadow.radius = 5; }
@@ -157,12 +164,19 @@ class Stage {
   tick(f) { this.ticks.push(f); return f; }
   motes() { const n = 160, g = new T.BufferGeometry(), p = new Float32Array(n * 3); for (let i = 0; i < n * 3; i++) p[i] = rnd() * 2 - 1; g.setAttribute("position", new T.BufferAttribute(p, 3));
     const m = new T.Points(g, new T.PointsMaterial({ color: new T.Color(this.look.rim[0]), size: 0.035, map: K.dot(), transparent: true, opacity: 0.35, depthWrite: false, blending: T.AdditiveBlending })); m.userData.air = true; m.frustumCulled = false; this.scene.add(m); return m; }
+  sky(name, k = 1) { if (!K.SKIES[name]) throw new Error(`there is no sky "${name}"; there are ${Object.keys(K.SKIES).join(", ")}`); (this.mood = this.mood || {})[name] = clamp(+k || 0); return this; }
+  air() { // the look's own sky and light, taken towards each sky asked for
+    if (!this.dome) return; const L = this.look, c = (x) => new T.Color(x), u = this.dome.material.uniforms, A = { top: c(L.top), bottom: c(L.bottom), glow: c(L.glow), floor: c(L.floor && L.floor !== "shadow" ? L.floor : "#777777"), gk: L.gk, stars: L.stars ? 1 : 0, lights: [L.key, L.fill, L.rim].map(([x, y]) => [c(x), y]) };
+    for (const [n, k] of Object.entries(this.mood)) { const M = K.SKIES[n]; for (const p of ["top", "bottom", "glow", "floor"]) A[p].lerp(c(M[p]), k); A.gk = mix(A.gk, M.gk, k); A.stars = mix(A.stars, M.stars || 0, k); [M.key, M.fill, M.rim].forEach(([x, y], i) => { A.lights[i][0].lerp(c(x), k); A.lights[i][1] = mix(A.lights[i][1], y, k); }); }
+    for (const p of ["top", "bottom", "glow"]) u[p].value.copy(A[p]); u.gk.value = A.gk; u.stars.value = A.stars; if (A.stars > 0.003 && !u.cube.value) u.cube.value = K.heavens();
+    [this.key, this.fill, this.rim].forEach((l, i) => { l.color.copy(A.lights[i][0]); l.intensity = A.lights[i][1]; }); if (this.ground && L.floor !== "shadow") this.ground.material.color.copy(A.floor);
+  }
   zoom(k = 1, at = null) { this.focus.k = k; this.focus.at = at; }       // called every frame by a scene that moves in on something
 
   /* The box round everything that matters, over the whole range of the control, so nothing leaves the picture. */
   extent(into = new T.Box3(), from) {
     if (!from) this.scene.updateMatrixWorld(true); const b = new T.Box3();
-    const walk = (o) => { if (!o.visible || o.userData.air) return; if (o.spread) { const r = o.spread(); if (r) into.union(r.applyMatrix4(o.matrixWorld)); return; } if (o.userData.round) { const s = o.userData.round * o.matrixWorld.getMaxScaleOnAxis() * 2; b.setFromCenterAndSize(new T.Vector3().setFromMatrixPosition(o.matrixWorld), new T.Vector3(s, s, s)); into.union(b); return; } if (o.userData.bounds) { b.copy(o.userData.bounds).applyMatrix4(o.matrixWorld); into.union(b); return; }
+    const walk = (o) => { if (!o.visible || o.userData.air || isNaN(o.matrixWorld.elements[12])) return; if (o.spread) { const r = o.spread(); if (r) into.union(r.applyMatrix4(o.matrixWorld)); return; } if (o.userData.round) { const s = o.userData.round * o.matrixWorld.getMaxScaleOnAxis() * 2; b.setFromCenterAndSize(new T.Vector3().setFromMatrixPosition(o.matrixWorld), new T.Vector3(s, s, s)); into.union(b); return; } if (o.userData.bounds) { b.copy(o.userData.bounds).applyMatrix4(o.matrixWorld); into.union(b); return; }
       if (o.isMesh || o.isLine || o.isPoints) { b.setFromObject(o, false); if (o.isInstancedMesh || !o.children.length) { if (!b.isEmpty() && isFinite(b.min.x)) into.union(b); } else { const g = o.geometry; if (!g.boundingBox) g.computeBoundingBox(); b.copy(g.boundingBox).applyMatrix4(o.matrixWorld); into.union(b); } }
       o.children.forEach(walk); };
     walk(from || this.root); return into;
@@ -195,7 +209,7 @@ class Stage {
     const k = 1 - Math.exp(-dt * 3.2), F = this.focus; const want = F.at ? V(F.at) : this.mid.clone().add(this.fit.off); if (!this.settled || !dt) { this.now.k = F.k; this.now.at.copy(want); this.settled = true; } this.now.k += (F.k - this.now.k) * k; this.now.at.lerp(want, k);
     const d = this.fit.d / Math.max(0.05, this.now.k * (v.zoom || 1)); cam.position.copy(this.now.at).addScaledVector(dir, d); cam.near = Math.max(0.02, d * 0.02); cam.far = d + this.radius * 30 + 80; cam.lookAt(this.now.at);
     cam.setViewOffset(f.W, f.H, f.W / 2 - (f.x + f.w / 2), f.H / 2 - (f.y + f.h / 2), f.W, f.H); cam.updateMatrixWorld();
-    if (this.sky) { const u = this.sky.material.uniforms; u.res.value.set(f.W * ratio, f.H * ratio); u.mid.value.set((f.x + f.w / 2) / f.W, 1 - (f.y + f.h / 2) / f.H); }
+    if (this.mood) this.air(); if (this.dome) { const u = this.dome.material.uniforms; u.res.value.set(f.W * ratio, f.H * ratio); u.mid.value.set((f.x + f.w / 2) / f.W, 1 - (f.y + f.h / 2) / f.H); }
     if (this.dust) { this.dust.position.copy(this.now.at); this.dust.scale.setScalar(this.radius * 1.9); this.dust.material.size = this.radius * 0.03; this.dust.rotation.y = this.t * 0.02; }
   }
   /* The surroundings' light at its set strength; Three has it per material. */

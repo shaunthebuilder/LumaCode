@@ -802,6 +802,30 @@
    ],
    "wonder": "Why does it blow rings?",
    "notes": "Tell the story."
+  },
+  {
+   "layout": "gallery",
+   "kicker": "What we saw",
+   "title": "Three sites, three ways of closing the month",
+   "hook": "The same books, closed at three speeds.",
+   "items": [
+    {
+     "path": "pic.png",
+     "title": "Pune",
+     "text": "Closes in three days with two people."
+    },
+    {
+     "path": "pic.png",
+     "title": "Manila",
+     "text": "Closes in five days, with one hand-over each night."
+    },
+    {
+     "path": "pic.png",
+     "title": "Gdansk",
+     "text": "Closes in eight days because every invoice is still printed."
+    }
+   ],
+   "notes": "Ask which of the three their own team looks like."
   }
  ]
 }

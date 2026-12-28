@@ -277,7 +277,9 @@ def test_a_small_slip_of_the_pen_is_mended():
     assert spec["slides"][0] == {"title": "x", "text": "Statisticians price a basket.", "hook": "iPhone sales rose.", "notes": "mRNA is a note."}
 
 
-@pytest.mark.parametrize("raw, name", [("Unknown author Unknown author", "Unknown"), ("Unknown", "Unknown"), ("Jane Doe", "Jane Doe"), ("", "Unknown")])
+@pytest.mark.parametrize("raw, name", [("Unknown author Unknown author", "Unknown"), ("Unknown", "Unknown"), ("Jane Doe", "Jane Doe"), ("", "Unknown"),
+    ("English: The colophon, at the inner end, reads: Reverently made for universal free distribution", "Unknown"), ("English: Jane Doe", "Jane Doe"), ("User:ali of the hills by the sea", "ali of the hills by the sea"),
+    ("Jean-Pierre Dalbéra from Paris, France", "Jean-Pierre Dalbéra from Paris, France"), ("The Metropolitan Museum of Art", "The Metropolitan Museum of Art")])
 def test_nobody_is_named_when_nobody_is_known(raw, name):
     from lumacode import pictures
     assert pictures._maker(raw) == name
@@ -325,3 +327,52 @@ def test_each_request_gets_two_looks_at_most(tmp_path, monkeypatch):
     deck.build("d.json", "w.pptx", tmp_path); chat = Chat()
     said = [json.dumps(asyncio.run(mcp_http._deck(chat, "deck_render", {"path": "w.pptx"}))) for _ in range(3)]
     assert len(calls) == 2 and "the hill is upside down" in said[0] and "first_look" not in said[1] + said[2]
+
+
+def test_what_the_slides_never_tell_is_said_too(monkeypatch):
+    from lumacode import explain, vision
+    async def ask(*a, **k): return '{"problems": [], "missing": ["Nothing on plague, which came the same way in the 1340s.", "", 3, "Nor paper.", "Nor glass."]}'
+    monkeypatch.setattr(vision, "ask", ask)
+    assert asyncio.run(explain._held_against("{words}", "w", [b"x"], None, 5)) == ["Never told: Nothing on plague, which came the same way in the 1340s.", "Never told: Nor paper."]
+
+
+def shapes(path, n=0):
+    from pptx import Presentation
+    return [(x.name, x.left / 914400, (x.left + x.width) / 914400, (x.top + x.height) / 914400, x) for x in Presentation(path).slides[n].shapes]
+
+
+def test_a_light_cover_keeps_its_title_off_the_photo(tmp_path):
+    (tmp_path / "a.jpg").write_bytes(jpeg("photo", (1600, 1000)))
+    for frame, edge in ((None, 13.333 * .46), ("whole", 13.333 * .53)):
+        (tmp_path / "d.json").write_text(json.dumps({"title": "T", "theme": "day", "slides": [{"layout": "cover", "path": "a.jpg", "title": "Who carried silk from China to Rome?", "subtitle": "Nobody did.", **({"frame": frame} if frame else {})}]}))
+        out = deck.build("d.json", "c.pptx", tmp_path)
+        assert all(right < edge - 0.1 for name, left, right, *_ in shapes(out["path"]) if name.startswith("title") or name == "body"), frame
+
+
+def test_a_long_takeaway_is_set_as_plain_text(tmp_path):
+    bold = []
+    for words in ("A ship cost a fifth of a caravan.", "Sea ran at about a fifth of the price of land, and a ship carried far more on each voyage than a whole caravan could."):
+        (tmp_path / "d.json").write_text(json.dumps({"title": "T", "theme": "day", "slides": [{"layout": "chart", "type": "column", "title": "A ship cost a fifth of a caravan", "categories": ["Land", "Sea"], "series": [{"name": "Cost", "values": [5, 1]}], "takeaway": words}]}))
+        out = deck.build("d.json", "c.pptx", tmp_path)
+        run = next(x for *_, x in shapes(out["path"]) if x.has_text_frame and x.text_frame.text == words).text_frame.paragraphs[0].runs[0]
+        bold.append((bool(run.font.bold), run.font.size.pt))
+    assert bold[0][0] and not bold[1][0] and bold[1][1] <= 20
+
+
+@pytest.mark.parametrize("theme", ["day", "night"])
+def test_a_gallery_sets_pictures_side_by_side_with_their_words(tmp_path, theme):
+    (tmp_path / "i").mkdir(); books = {}
+    for k in "abcd":
+        (tmp_path / f"i/{k}.jpg").write_bytes(jpeg("photo", (1200, 900))); books[f"{k}.jpg"] = {"credit": f"Ada {k}, CC0, Wikimedia Commons"}
+    (tmp_path / "i/credits.json").write_text(json.dumps(books))
+    item = lambda k: {"path": f"i/{k}.jpg", "title": "Paper", "text": " made in China by 105 AD. Baghdad had its first paper mill in the 790s."}
+    for some in ("abc", "abcd"):
+        (tmp_path / "d.json").write_text(json.dumps({"title": "T", "theme": theme, "slides": [{"layout": "gallery", "kicker": "What travelled", "title": "Silk was the least of it", "hook": "Ideas rode the same camels.", "items": [item(k) for k in some]}]}))
+        out = deck.build("d.json", "g.pptx", tmp_path); all_ = shapes(out["path"]); pics = [x for x in all_ if x[0] == "picture"]
+        assert out["warnings"] == [] and len(pics) == len(some) and all(b[1] > a[2] for a, b in zip(pics, pics[1:])) and pics[-1][2] < 12.7
+        assert all(x[3] <= 7.4 for x in all_) and "Pictures: Ada a, CC0; Ada b, CC0" in " ".join(x[4].text_frame.text for x in all_ if x[4].has_text_frame)
+        assert any(x[4].has_text_frame and x[4].text_frame.text.startswith("Made in China") for x in all_)
+        assert not [i for i in deck.check("g.pptx", tmp_path)["issues"] if i.get("kind") not in ("weak_title",)]
+    (tmp_path / "d.json").write_text(json.dumps({"title": "T", "theme": theme, "slides": [{"layout": "gallery", "title": "Two", "items": [item("a"), item("b")]}]}))
+    with pytest.raises(ValueError, match="3 or 4"):
+        deck.build("d.json", "g.pptx", tmp_path)
