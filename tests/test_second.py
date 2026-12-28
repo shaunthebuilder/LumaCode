@@ -197,3 +197,17 @@ def test_a_sellers_page_cant_carry_a_claim():
     two = "Honey ([a](https://zanducare.com/blogs/a)), jaggery ([c](https://cowberry.com/blogs/c))."
     assert "sells" in second.links(ask, two, ev)[0] and second.links(ask, "Honey ([b](https://www.nhs.uk/b)).", ev) == []
     assert second.links("Where can I buy honey cheap?", two, ev) == []
+
+
+def test_a_chart_of_numbers_nobody_read_is_named(tmp_path):
+    from lumacode.office import deck
+    spec = {"title": "Sleep", "theme": "night", "slides": [{"layout": "chart", "type": "column", "title": "Dreaming grows as the night goes on", "categories": ["1", "2", "3", "4"],
+                                                             "series": [{"name": "Minutes", "values": [1270, 60.5, 47, 35]}], "source": "NINDS"}]}
+    (tmp_path / "d.json").write_text(json.dumps(spec)); path = deck.build("d.json", "d.pptx", tmp_path)["path"]
+    def ev(tool, text): return {"update": {"sessionUpdate": "tool_call_update", "toolCallId": tool, "_meta": {"toolName": tool}, "content": [{"content": {"text": text}}]}}
+    own = [ev("read_file", json.dumps(spec)), ev("mcp__luma__deck_build", json.dumps(spec)), ev("mcp__luma__fetch_page", "REM comes after 90 minutes.")]
+    said = second.unread(path, own, "Make a deck on why we sleep")
+    assert len(said) == 1 and "Slide 1's chart shows 1270, 60.5, 47, 35" in said[0]
+    assert second.unread(path, [ev("mcp__luma__fetch_page", "Cycles: 1,270 then 60.5, 47 and 35 minutes")], "") == []
+    assert second.unread(path, [], "Chart these: 1270, 60.5, 47, 35") == []
+    assert "chart data: 1270, 60.5, 47, 35" in second.inside(path, str(tmp_path))

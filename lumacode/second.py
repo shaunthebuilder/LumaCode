@@ -199,6 +199,37 @@ def sources(events: list[dict], root: str) -> str:
     return "\n\n".join(reversed(out)) or "(none: it was answered from the ask and from memory)"
 
 
+def _plotted(slide) -> list[list[float]]:
+    return [[float(v) for r in q.chart.plots for x in r.series for v in x.values if v is not None] for q in slide.shapes if getattr(q, "has_chart", False) and q.has_chart]
+
+
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def unread(path: str, events: list[dict], said: str) -> list[str]:
+    """Charts whose numbers are on no page or file read in this chat, nor in the user's words: made up, whatever the slide names as its source."""
+    try:
+        from pptx import Presentation
+        charts = [(n, vs) for n, s in enumerate(Presentation(path).slides, 1) for vs in _plotted(s) if len(vs) >= 3]
+    except Exception as e:  # unreadable: nothing to say about it
+        log.info("can't read the charts in %s: %s", path, e)
+        return []
+    if not charts:
+        return []
+    for e in events:
+        u = e.get("update") or {}
+        if (u.get("_meta") or {}).get("toolName") in ("mcp__luma__web_search", "mcp__luma__fetch_page", "read_file", "run_shell_command"):
+            text = _said(u.get("content"))
+            said += "\n" + ("" if '"layout"' in text else text)  # its own spec is no source
+    known, out = {float(x.replace(",", "")) for x in _NUMBER.findall(said)}, []
+    for n, vs in charts:
+        lost = [v for v in vs if abs(v) not in known]
+        if len(lost) * 2 >= len(vs):
+            out.append(f"Slide {n}'s chart shows {', '.join(f'{v:g}' for v in lost[:6])}: numbers that are on no page or file read in this chat, so they can't be credited to a source. "
+                       "Look up the real figures and chart those, or take the chart off and show the point with a drawn scene or a photo, without numbers. Calling them typical doesn't mend it.")
+    return out
+
+
 def tail(path, cap: int = 4_000_000) -> list[dict]:
     """The newest events of a chat."""
     with open(path, "rb") as f:
@@ -234,7 +265,8 @@ def inside(path: str, root: str) -> str:
             return "\n".join(x for x in out if x.strip())[:FILE_CAP]
         if ext == ".pptx":
             from pptx import Presentation
-            return "\n".join(f"[slide {n}] " + " | ".join(" ".join(q.text_frame.text.split()) for q in s.shapes if q.has_text_frame and q.text_frame.text.strip())
+            return "\n".join(f"[slide {n}] " + " | ".join([" ".join(q.text_frame.text.split()) for q in s.shapes if q.has_text_frame and q.text_frame.text.strip()] +
+                                                         [f"chart data: {', '.join(f'{v:g}' for v in vs)}" for vs in _plotted(s)])
                              for n, s in enumerate(Presentation(str(p)).slides, 1))[:FILE_CAP]
         if ext == ".html" and (said := Path(root) / ".luma" / "render" / p.stem / "words.txt").is_file() and explain.is_one(p):
             return said.read_text(encoding="utf-8")[:FILE_CAP]
@@ -337,6 +369,8 @@ async def look(ask: str, events: list[dict], root: str, answer: str, drafted: st
             continue
         if t := await asyncio.to_thread(inside, f, root):
             whole += f"\n\n[The file it made: {Path(f).name}]\n{t}"
+        if own and "showcase" in (crafts or ()) and Path(f).suffix.lower() == ".pptx":
+            limits += await asyncio.to_thread(unread, f, events, ask + "\n" + earlier)
     limits += dates.wrong(whole, ask)
     t0 = time.monotonic()
     try:
