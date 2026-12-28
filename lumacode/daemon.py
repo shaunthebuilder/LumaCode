@@ -30,7 +30,7 @@ from pathlib import Path
 import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import apps, browser, clones, crafts, gate, memory, models, outputs, preview, proof, settings_api, skills, skills_api, upkeep
+from . import apps, browser, clones, crafts, dates, gate, memory, models, outputs, preview, proof, settings_api, skills, skills_api, upkeep
 from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, LOG_FILE, PORT, PYTHON, QWEN_HOME_TEMPLATE,
@@ -785,7 +785,7 @@ class Session:
         self.meta["turns"] = self.meta.get("turns", 0) + 1
         self.meta.pop("first_looks", None)  # what this message changes gets fresh eyes again
         had = self.meta.get("crafts", [])
-        model_text = await self._heard(text, attachments, run)
+        model_text = await self._heard(text, attachments, run) + dates.hint(text)
         try:
             # Skills the user names (/news) get their folders and sites in the sandbox before Qwen Code starts.
             # min: a skill first named after the session's Qwen Code process started gets its guide but not its

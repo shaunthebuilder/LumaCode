@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import unquote
 from xml.etree import ElementTree
 
-from . import checks, crafts, explain, web
+from . import checks, crafts, dates, explain, web
 
 log = logging.getLogger("lumad.second")
 FILE_CAP, TOOL_CAP, ALL_CAP = 16_000, 5_000, 44_000
@@ -337,6 +337,7 @@ async def look(ask: str, events: list[dict], root: str, answer: str, drafted: st
             continue
         if t := await asyncio.to_thread(inside, f, root):
             whole += f"\n\n[The file it made: {Path(f).name}]\n{t}"
+    limits += dates.wrong(whole, ask)
     t0 = time.monotonic()
     try:
         r = await read(ask, sources(events, root), whole, model, effort, earlier, TEACHES if own and "explainer" in (crafts or ()) else SHOWS if own and "showcase" in (crafts or ()) else "")

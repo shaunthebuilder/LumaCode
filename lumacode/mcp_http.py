@@ -702,13 +702,14 @@ async def _make(sess, name: str, args: dict) -> str | list[dict]:
                 r = {**r, "first_look": said, "about_first_look": explain.FIRST_LOOK}
         return _seen(sess, {k: v for k, v in r.items() if k in ("ok", "problems") or k not in ("pictures", "screenshot") and v}, r.get("pictures"), explain.SHOWN)
     elif name == "pdf_build":
-        from . import appcheck
+        from . import appcheck, dates, second
         try:
             r = await asyncio.to_thread(appcheck.to_pdf, s("path"), s("out_path"), root)
         except ValueError:
             raise
         except Exception as e:
             raise ValueError(f"pdf_build failed: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+        r["problems"] += dates.wrong(second.inside(str(appcheck.safe(s("path"), root)), str(root)), sess.meta.get("last_request") or "")
         sess.meta.setdefault("printed", {})[r["path"]] = str(appcheck.safe(s("path"), root))  # pursue.look judges the PDF
         await sess.emit("artifact", {"path": r["path"], "kind": "pdf"})
         _looked(sess, r["path"], appcheck.safe(s("path"), root))

@@ -637,9 +637,13 @@ _PRINT = """min => {
     && /hidden|clip/.test(getComputedStyle(e).overflowY)).slice(0, 5)
     .map(e => ({what: (e.querySelector('h1,h2,h3')?.innerText || e.className || e.tagName).toString().replace(/\\s+/g, ' ').slice(0, 40),
                 px: e.scrollHeight - e.clientHeight}));
+  const lines = [...document.querySelectorAll('body *')].filter(e => { // a line to write on that nobody can write on
+    const c = getComputedStyle(e), r = e.getBoundingClientRect(), said = (e.parentElement.textContent || '').trim();
+    return !e.childElementCount && !e.textContent.replace(/[\\s_.]/g, '') && parseFloat(c.borderBottomWidth) > 0 && !parseFloat(c.borderTopWidth) && r.width > 0 && r.width < 75 && said.endsWith(':');
+  }).slice(0, 5).map(e => ({after: e.parentElement.textContent.trim().slice(-30), mm: Math.round(e.getBoundingClientRect().width / 3.78)}));
   let own = false;
   for (const s of document.styleSheets) try { own = own || [...s.cssRules].some(r => r instanceof CSSPageRule) } catch {}
-  return {small: Object.values(small).sort((a, b) => a.pt - b.pt), cut, own};
+  return {small: Object.values(small).sort((a, b) => a.pt - b.pt), cut, lines, own};
 }"""
 
 
@@ -674,6 +678,7 @@ def to_pdf(path: str, out_path: str, root) -> dict:
     bad = [f"{x['url'].split('/', 3)[-1]} didn't load ({'only files in the project can be used' if x.get('blocked') else x['error']})"
            for x in seen["failed"][:5]]
     bad += [f"{c['what']!r} cuts off {c['px']} px of its content at the bottom: make it fit." for c in m["cut"]]
+    bad += [f"The line to write on after {x['after']!r} is only {x['mm']} mm long: give it 50 mm or more." for x in m["lines"]]
     if m["small"]:
         bad.append(f"Text too small for paper, which needs {MIN_PT} pt or more: "
                    + ", ".join(f"{x['text']!r} {x['pt']} pt" for x in m["small"][:10])
