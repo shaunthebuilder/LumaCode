@@ -309,3 +309,19 @@ def test_a_stranger_looks_at_every_slide_of_a_picture_deck(tmp_path, monkeypatch
     (tmp_path / "plain.json").write_text(json.dumps({"title": "W", "slides": [{"layout": "bullets", "title": "Work", "items": ["One", "Two"]}]}))
     out = deck.build("plain.json", "w.pptx", tmp_path)
     assert asyncio.run(explain.look_at_slides(out["path"], r["pngs"])) == []   # a deck of words isn't judged as pictures
+
+
+def test_each_request_gets_two_looks_at_most(tmp_path, monkeypatch):
+    import asyncio
+    from lumacode import explain, mcp_http
+    from lumacode.office import deck
+    calls = []
+    async def look(path, pngs, model=None): calls.append(path); return ["slide 1: the hill is upside down"] if len(calls) == 1 else []
+    monkeypatch.setattr(explain, "look_at_slides", look)
+    class Chat:
+        meta = {"dir": str(tmp_path)}
+        async def emit(self, *a): pass
+    (tmp_path / "d.json").write_text(json.dumps({"title": "W", "slides": [{"layout": "bullets", "title": "Work", "items": ["One", "Two"]}]}))
+    deck.build("d.json", "w.pptx", tmp_path); chat = Chat()
+    said = [json.dumps(asyncio.run(mcp_http._deck(chat, "deck_render", {"path": "w.pptx"}))) for _ in range(3)]
+    assert len(calls) == 2 and "the hill is upside down" in said[0] and "first_look" not in said[1] + said[2]

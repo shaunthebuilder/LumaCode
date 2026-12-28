@@ -783,6 +783,7 @@ class Session:
     async def _run_prompt(self, text: str, attachments: list | None = None, run: dict | None = None) -> None:
         attachments = list(attachments or [])
         self.meta["turns"] = self.meta.get("turns", 0) + 1
+        self.meta.pop("first_looks", None)  # what this message changes gets fresh eyes again
         had = self.meta.get("crafts", [])
         model_text = await self._heard(text, attachments, run)
         try:
