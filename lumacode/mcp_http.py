@@ -255,7 +255,7 @@ TOOL_DEFS = [
          "actions": {"type": "array", "items": {"type": "object"},
                      "description": "done in order; a control is its number, its words or a CSS selector: [{\"fill\": 2, \"text\": \"Ada\"}, "
                                     "{\"click\": \"Save\"}, {\"expect_text\": \"Hi Ada\"}]. Also select, press, hover, drag (to), scroll, "
-                                    "size (phone, desktop), dark, reload, wait_ms, eval"},
+                                    "size (phone, desktop), dark, reload, wait_ms, expect_gone, eval"},
          "command": {"type": "string", "description": "starts the app's server, e.g. npm run dev"},
          "port": {"type": "integer", "description": "the port that server listens on"},
          "more_ports": {"type": "array", "items": {"type": "integer"}, "description": "other ports it needs, such as its API's"},
@@ -743,6 +743,11 @@ async def _make(sess, name: str, args: dict) -> str | list[dict]:
         if path is not None and not isinstance(path, str):
             raise ValueError("path must be a path")
         actions = appcheck.in_words(actions) if actions else None
+        if b := sess.meta.get("build"):  # an UltraCode helper has no shell to build with
+            from . import ultra
+            ok, tail = await ultra.make(sess, Path(sess.meta["dir"]), {"build": b})
+            if not ok:
+                raise ValueError(f"it doesn't build:\n{tail}")
         pv, how = preview.of(sess), {"command": command, "port": args.get("port"), "more": args.get("more_ports")}
         try:
             mac = macshot.package(path, root) if path and not command and not path.startswith("/") or path and os.path.exists(path) else None

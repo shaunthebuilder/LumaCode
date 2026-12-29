@@ -98,7 +98,7 @@ class Controls:
             self.page.wait_for_timeout(120)
 
 
-ACTIONS = "click, fill, select, press, hover, drag, scroll, size, dark, reload, wait_ms, expect_text, eval"
+ACTIONS = "click, fill, select, press, hover, drag, scroll, size, dark, reload, wait_ms, expect_text, expect_gone, expect_disabled, eval"
 _SAME = {"tap": "click", "choose": "select", "key": "press", "wait": "wait_ms", "expect": "expect_text", "type": "fill"}
 _ON, _TEXT = ("into", "selector", "target", "control", "element", "field", "ref"), ("text", "value", "with", "option")
 
@@ -197,10 +197,19 @@ def _step(page, a: dict, deadline: float, controls: Controls | None = None) -> d
         page.wait_for_timeout(max(0, min(int(a["wait_ms"]), 10_000)))
     elif "expect_text" in a:
         try:
-            page.wait_for_function("t => document.body && document.body.innerText.toLowerCase().includes(t.toLowerCase())",
+            page.wait_for_function("t => document.body && document.body.innerText.replace(/[\\u00a0\\u2009\\u202f]/g, ' ').toLowerCase().includes(t.toLowerCase())",
                                    arg=str(a["expect_text"]), timeout=t)
         except Exception:
             raise ValueError(f"the page doesn't show {str(a['expect_text'])[:80]!r}")
+    elif "expect_gone" in a:
+        try:
+            page.wait_for_function("t => { const b = document.body && document.body.innerText.replace(/[\\u00a0\\u2009\\u202f]/g, ' '); return b != null && !b.includes(t) && !b.includes(t.toUpperCase()); }",
+                                   arg=str(a["expect_gone"]), timeout=t)
+        except Exception:
+            raise ValueError(f"the page still shows {str(a['expect_gone'])[:80]!r}")
+    elif "expect_disabled" in a:
+        if not controls.find(a["expect_disabled"], t).is_disabled():
+            raise ValueError(f"{str(a['expect_disabled'])[:80]!r} isn't disabled")
     elif "eval" in a:
         return {"result": repr(page.evaluate(a["eval"]))[:300]}
     else:

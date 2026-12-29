@@ -1,0 +1,21 @@
+#!/bin/zsh
+# First on a chat's PATH, so `swift build` works inside its sandbox:
+# - Swift's macro helper (swift-plugin-server) can't start there, so @State and @Observable don't compile. Loading the macro
+#   libraries into the compiler does the same job without the helper.
+# - A failed build repeats the compiler's whole command, 7,000 characters nobody needs to read. The errors stay.
+# - An edit that changes nothing in the program (a comment) leaves the built file as it was, and app_check would then call the
+#   app out of date. A build that worked marks it as new.
+P="$(/usr/bin/xcode-select -p 2>/dev/null)/Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins"
+case "$1" in build|run|test)
+  c=$1; shift; x=()
+  for n in SwiftUI Observation Previews Foundation SwiftData Swift; do
+    [[ -f "$P/lib${n}Macros.dylib" ]] && x+=(-Xswiftc -load-plugin-library -Xswiftc "$P/lib${n}Macros.dylib")
+  done
+  [[ $c != build ]] && exec /usr/bin/swift $c "${x[@]}" "$@"
+  /usr/bin/swift build "${x[@]}" "$@" 2>&1 | /usr/bin/awk '{gsub(/\033\[[0-9;]*m/, "")} /^Failed frontend command:$/ {next} length($0) > 600 {$0 = substr($0, 1, 400) " ..."} {print; fflush()}'
+  r=$pipestatus[1]
+  d=.; for ((i=1; i<$#; i++)); do [[ ${@[i]} == --package-path ]] && d=${@[i+1]}; done
+  (( r == 0 )) && for f in "$d"/.build/{debug,release}/*(N.x); do touch -c "$f"; done
+  exit $r;;
+esac
+exec /usr/bin/swift "$@"

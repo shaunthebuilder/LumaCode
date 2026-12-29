@@ -16,6 +16,7 @@ It has eight parts:
 - **Drafts**: an email, message, post or letter comes back as a card in the chat, with its subject line and a Copy button that keeps the formatting and takes nothing but the text. Ask for a change and the card shows a new version.
 - **Chats without a folder**: a new task starts with no folder, for questions and writing. Pick a folder when the result should be files, or hover over a project in the sidebar and press `+`.
 - **CleanUp**: say "clean up my Mac" and it finds junk that apps rebuild by themselves (browser and app caches, old logs, leftover update and package downloads) and shows a card with every item and its size. Nothing moves until you click Approve, also when LumaCode settles other permissions itself. It goes to the Trash, never further, and "undo that" puts it back. Old installers in Downloads are only listed, until you name one. It leaves alone anything an open app is using. Needs macOS 15 or later.
+- **UltraCode**: your strongest model plans, designs and finishes, while helpers on a fast model build and test the parts side by side.
 - **Goal and Loop**: two switches on any message. Goal keeps working until everything you asked for is there; Loop keeps improving the result for as long as you say.
 - **Eyes**: the agent sees what it makes, and checks it against what you asked for and any design picture you attached. Checking a page returns a picture of all of it, not just the first screen; `pdf_build` makes a PDF and shows its pages; `picture_build` (there when the visual-assets skill is on) turns a drawing into a sharp .png and lists text that's too small, cut off or overlapping; a Mac app is opened out of sight and shown in light and dark. Goal and Loop judge the same pictures.
 
@@ -150,6 +151,19 @@ If you change a file by hand after LumaCode made it, your changes stay: LumaCode
 The look is blue by default. Ask for "the warm theme" to get terracotta, olive and cream. To use your own fonts, add them to `settings.json` in the data folder: `{"office_fonts": {"blue": {"head": "...", "body": "...", "num": "..."}}}`.
 
 Page previews and formula results need [LibreOffice](https://www.libreoffice.org). The browser and diagrams in Word documents need Google Chrome.
+
+## UltraCode
+
+A strong model decides and finishes; helpers on a fast model do the building. It's for work that splits into parts, such as an app with several screens. Pick your strongest model for the chat, press **UltraCode** (or type `/ultra`), and choose the helpers' model and how many work at once: 2, 3 or 4. On one Mac 3 is the sweet spot, because the helpers share the model's speed.
+
+1. The chat's model works out what you want. If facts are missing, helpers look them up first.
+2. It writes a short plan, the shared code and look, and a task for each part: what, why, and when it's done.
+3. You get a minute to read the plan. Press **Review plan** to stop the clock, type what to change, or leave it and it starts.
+4. Helpers build the parts side by side, each in its own copy of the project. When all are in, other helpers write down how to try each one, and LumaCode does those steps itself on a fresh copy.
+5. A part or check that fails twice goes to the chat's model. It gets the product back with pictures and a list of what doesn't work, finishes it, and LumaCode goes through every check once more.
+6. A security look follows only if the plan says the work needs one.
+
+The bar above the message box shows each part, and a click opens the helper's chat. Stop ends all of it, and **Keep going** builds only what's missing. UltraCode works in folders of up to 3,000 files or 200 MB.
 
 ## Goal and Loop
 

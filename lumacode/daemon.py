@@ -34,8 +34,8 @@ from . import apps, browser, clones, crafts, dates, gate, memory, models, output
 from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, LOG_FILE, PORT, PYTHON, QWEN_HOME_TEMPLATE,
-                     QWEN_SH, SESSIONS, SRT)
-from . import drafts, mcp_http, outside, pursue, search, second, undo, webproxy
+                     QWEN_SH, SESSIONS, SHIMS, SRT)
+from . import drafts, mcp_http, outside, pursue, search, second, ultra, undo, webproxy
 from .improve import api as self_api, work as self_work
 CONTEXT_WINDOW = 131072  # the model's real limit
 VISION_MODELS = {"qwen4-35b-a3b"}  # Splash /v1/models: vision true, input text+image+pdf
@@ -309,7 +309,7 @@ class Session:
     def _tell_done(self) -> None:
         """Let the window and the Mac app know how a task ended; they decide whether it's worth a notification."""
         run, pulse = self.meta.get("run"), getattr(self.d, "pulse", None)
-        if not pulse or self.meta.get("self") or (self.last_stop == "cancelled" and not self.meta.get("error")) or not self.queue.empty():
+        if not pulse or self.meta.get("self") or self.meta.get("parent") or (self.last_stop == "cancelled" and not self.meta.get("error")) or not self.queue.empty():
             return
         if self.meta.get("error"):
             how, line = "failed", self.meta["error"]
@@ -432,6 +432,9 @@ class Session:
         # news run), keeping the model busy so it can't go to standby; LumaCode's UI never shows the suggestion.
         s.setdefault("ui", {})["enableFollowupSuggestions"] = False
         (qh / "settings.json").write_text(json.dumps(s, indent=1))
+        if self.meta.get("parent"):  # an UltraCode helper: the same to the letter for each, so the server reads it once
+            (qh / CONTEXT_FILE).write_text(f"Date {time.strftime('%Y-%m-%d')}. You're a helper with one task, given in the message.\n")
+            return qh
         # frozen per session: profile, then project card, then task state
         (qh / CONTEXT_FILE).write_text(memory.build_context(
             self.meta["dir"], mcp_http.startup_line(self.meta["dir"], chat=bool(self.meta.get("chat"))),
@@ -485,19 +488,23 @@ class Session:
         p.write_text(json.dumps(cfg, indent=1))
         return p
 
+    def shell_env(self) -> dict:
+        """What commands run with in the sandbox."""
+        return dict(os.environ, PATH=f"{SHIMS}:{os.environ.get('PATH', '')}",  # a swift that can build in there
+                    # Installers keep their files where the sandbox lets them write. pip brings its own certificates, because
+                    # macOS's certificate service is closed to the sandbox; npm's own settings file can hold a login.
+                    npm_config_cache=str(CACHE / "npm"), npm_config_userconfig=str(CACHE / "npmrc"), UV_CACHE_DIR=str(CACHE / "uv"),
+                    PIP_CACHE_DIR=str(CACHE / "pip"), PIP_USE_DEPRECATED="legacy-certs")
+
     async def ensure_acp(self) -> None:
         if self.acp and self.acp.alive and self.acp_sid:
             return
         promoted = memory.promote_auto(self.meta["dir"])
         self.tool_key = None
         qh = self._qwen_home()
-        env = dict(os.environ, QWEN_HOME=str(qh), QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS=str(mcp_http.QWEN_WAITS), LUMA_PROJECT=self.meta["dir"], QWEN_SYSTEM_MD=str(qh / "system.md"),
+        env = dict(self.shell_env(), QWEN_HOME=str(qh), QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS=str(mcp_http.QWEN_WAITS), LUMA_PROJECT=self.meta["dir"], QWEN_SYSTEM_MD=str(qh / "system.md"),
                    # Wait for our MCP tools at start-up; otherwise the first model call goes out without them.
                    QWEN_CODE_LEGACY_MCP_BLOCKING="1",
-                   # Installers keep their files where the sandbox lets them write. pip brings its own certificates, because
-                   # macOS's certificate service is closed to the sandbox; npm's own settings file can hold a login.
-                   npm_config_cache=str(CACHE / "npm"), npm_config_userconfig=str(CACHE / "npmrc"), UV_CACHE_DIR=str(CACHE / "uv"),
-                   PIP_CACHE_DIR=str(CACHE / "pip"), PIP_USE_DEPRECATED="legacy-certs",
                    **skills.project_env(self.meta["dir"], named=self.meta.get("named", [])))
         self.acp = AcpClient(self.on_request, self.on_notify)
         await self.acp.start(self._argv(), self.meta["dir"], env, str(self.dir / "qwen.stderr.log"))
@@ -654,6 +661,8 @@ class Session:
                 if pursue.live(self):
                     await pursue.finish(self, "failed", f"It ran into an error: {str(e)[:200]}")
             finally:
+                if lim := self.__dict__.pop("plan_limit", None):
+                    lim.stop()
                 await self._after(before)
                 self.busy = False
                 self.d.keep_awake()
@@ -671,7 +680,7 @@ class Session:
 
     async def _before(self) -> int | None:
         self.shared = self._others()
-        if self.meta.get("self"):  # its copy is a git clone, which keeps the earlier versions
+        if self.meta.get("self") or self.meta.get("parent"):  # a git clone, which keeps the earlier versions; a helper's copy
             return None
         try:
             async with self.files_lock:
@@ -707,6 +716,8 @@ class Session:
             if self.stop_asked or (self.last_stop == "cancelled" and not self.cut_off):
                 raise pursue.Stopped
             self.cut_off = False
+            if self.meta["run"].get("ultra"):
+                return await ultra.work(self)
             if not self.queue.empty():
                 return  # what the user just said is the next pass; the check follows it
             note = await pursue.next_note(self)
@@ -741,7 +752,7 @@ class Session:
             self.meta["latest"] = text
         self.save()
         await self.emit("user", {"text": text, **({"attachments": attachments} if attachments else {}),
-                                 **({"run": {"goal": run["goal"], "minutes": run["minutes"]}} if run else {})})
+                                 **({"run": {"goal": run["goal"], "minutes": run["minutes"], **({"ultra": True} if run.get("ultra") else {})}} if run else {})})
         if attachments:
             root = Path(self.meta["dir"]).resolve()
             text += "\n\n[Attached files]\n" + await asyncio.to_thread(attached, attachments, root)
@@ -781,6 +792,9 @@ class Session:
         return not (self.acp_sid and self.acp and self.acp.alive)
 
     async def _run_prompt(self, text: str, attachments: list | None = None, run: dict | None = None) -> None:
+        if self.meta.get("parent"):  # an UltraCode helper: ultra.py wrote all it needs, and text is what a person sees of it
+            await self.emit("user", {"text": text})
+            return await self._turn(self.__dict__.pop("brief", text))
         attachments = list(attachments or [])
         self.meta["turns"] = self.meta.get("turns", 0) + 1
         self.meta.pop("first_looks", None)  # what this message changes gets fresh eyes again
@@ -804,7 +818,7 @@ class Session:
         for c in picked:
             await self.emit("notice", {"text": f"Using the {c} guide"})
         if run:
-            model_text += await pursue.begin(self, run)
+            model_text += await (ultra if run.get("ultra") else pursue).begin(self, run)
             if self.stop_asked:
                 raise pursue.Stopped
         root = Path(self.meta["dir"]).resolve()
@@ -819,7 +833,7 @@ class Session:
         self.refused, self.follow_ups, self.sent_back, self.denied = 0, 0, False, 0
         asked = pursue.asks(self) if self._fresh() and self.meta.get("acp_sessions") else []
         said = (await asyncio.to_thread(pursue.history, self, self.last_request if text else "")
-                if self._fresh() and self.meta.get("acp_sessions") else "")
+                if self._fresh() and self.meta.get("acp_sessions") and not self.__dict__.pop("no_recap", False) else "")
         if len(asked) > 1:  # chats from before "latest" was kept get it here
             self.meta.setdefault("latest", asked[-1])
         await self.ensure_acp()
@@ -885,6 +899,8 @@ class Session:
                 self.denied = getattr(self, "denied", 0) + 1
                 if hands_off() and self.denied <= MAX_DENIED:
                     self.follow_ups -= 1  # nobody was asked, so the agent gets more tries at another way
+            elif self.meta.get("parent") or ultra.of(self):  # UltraCode checks the work itself
+                return stop
             else:
                 missing = [] if reminded else outputs.missing_outputs(text, Path(self.meta["dir"]))
                 if missing:
@@ -1349,6 +1365,9 @@ def hands_off() -> bool:
 
 def wanted(s) -> list[str]:
     """The user's own words, newest last. A bare yes stands for the question it answers."""
+    if getattr(s, "meta", {}).get("parent"):  # a helper's task is a model's words, not yours
+        p = s.d.sessions.get(s.meta["parent"])
+        return wanted(p) if p else []
     asks, last = pursue.asks(s), s.last_request or ""
     if last.strip() and not go_ahead(last) and (not asks or asks[-1] != last.strip()):
         asks.append(last.strip())
@@ -1569,7 +1588,7 @@ class Daemon:
             fut = asyncio.get_running_loop().create_future()
             self.waiters[aid] = fut
             audit({**rec, "final": "park", "approval": aid})
-            wait = RUN_WAIT if pursue.live(s) else None
+            wait = RUN_WAIT if pursue.live(s) or s.meta.get("parent") else None
             if wait:
                 # A loop doesn't stand still for an answer: a short wait to approve, then it finds another way.
                 try:
@@ -1652,13 +1671,15 @@ class Daemon:
                     "turns": m.get("turns", 0), "restarts": m.get("restarts", 0),
                     "acp_sessions": len(m.get("acp_sessions", [])), "chat": bool(m.get("chat")), "self": bool(m.get("self")),
                     "model": m.get("model", ""), "effort": m.get("reasoning_effort", ""),
-                    "run": pursue.public(m.get("run")),
+                    "run": pursue.public(m.get("run")), **({"parent": m["parent"]} if m.get("parent") else {}),
                     "usual": usual_secs("run" if pursue.live(s) else "chat"),
                     "queued": [t for t in ((i[0] if isinstance(i, tuple) else i) for i in getattr(s.queue, "_queue", ())) if t]
                     if getattr(s, "queue", None) else []}
 
         def apply_config(s: Session, b: dict) -> str | None:
             """Set a session's title, model and reasoning effort; returns an error message or None."""
+            if ultra.of(s) and any(k in b and (b[k] or "") != s.meta.get(m, "") for k, m in (("model", "model"), ("effort", "reasoning_effort"))):
+                return "the models stay as they are while UltraCode works"
             if "title" in b:
                 t = " ".join(str(b["title"] or "").split())[:120]
                 if t: s.meta["title"] = t
@@ -1698,7 +1719,9 @@ class Daemon:
             files = [UI_DIR / n for n in UI_FILES]
             return {"self": {**me.state(), "questions": len(me.book.d["questions"]), "ui": str(max(f.stat().st_mtime_ns for f in files))}}
 
-        self.pulse = Pulse(lambda: {s.id: summary(s) for s in self.sessions.values()}, parts, status_now)
+        yours = lambda: [s for s in self.sessions.values() if not s.meta.get("parent")]  # helpers' chats open from their run
+
+        self.pulse = Pulse(lambda: {s.id: summary(s) for s in yours()}, parts, status_now)
 
         @r.get("/pulse")
         async def pulse(req):
@@ -1718,7 +1741,7 @@ class Daemon:
 
         @r.get("/sessions")
         async def list_s(req):
-            return web.json_response([summary(s) for s in self.sessions.values()])
+            return web.json_response([summary(s) for s in yours()])
 
         @r.post("/sessions")
         async def new_s(req):
@@ -1735,7 +1758,7 @@ class Daemon:
 
         @r.get("/search")
         async def find_chats(req):
-            newest = sorted(self.sessions.values(), key=lambda s: s.meta.get("created") or "", reverse=True)
+            newest = sorted(yours(), key=lambda s: s.meta.get("created") or "", reverse=True)
             return web.json_response(await asyncio.to_thread(search.find, [(s.id, s.events) for s in newest], req.query.get("q", "")[:200]))
 
         @r.post("/sessions/{sid}/config")
@@ -1809,13 +1832,14 @@ class Daemon:
             s = sess(req)
             if s.busy:
                 return web.json_response({"error": "stop the session before deleting it"}, status=409)
-            await s.end_acp("deleted by user")
-            self.sessions.pop(s.id, None)
-            if s.dir.exists():
-                gone = going()
-                gone.mkdir(parents=True, exist_ok=True)
-                s.dir.rename(gone / s.id)
-                await asyncio.to_thread(shutil.rmtree, gone / s.id, ignore_errors=True)
+            for x in [s, *(x for x in list(self.sessions.values()) if x.meta.get("parent") == s.id)]:  # with its helpers
+                await x.end_acp("deleted by user")
+                self.sessions.pop(x.id, None)
+                if x.dir.exists():
+                    gone = going()
+                    gone.mkdir(parents=True, exist_ok=True)
+                    x.dir.rename(gone / x.id)
+                    await asyncio.to_thread(shutil.rmtree, gone / x.id, ignore_errors=True)
             return web.json_response({"deleted": s.id})
 
         @r.get("/sessions/{sid}")
@@ -1944,6 +1968,8 @@ class Daemon:
         async def prompt(req):
             s = sess(req)
             b = await req.json()
+            if s.meta.get("parent"):
+                return web.json_response({"error": "this is a helper's chat; write in the main one"}, status=409)
             if b.get("rewind"):  # the message went back in the box: the turn after it is dropped, not answered
                 if s.busy or s.queue.qsize():
                     return web.json_response({"error": "it's still working; wait for it to finish"}, status=409)
@@ -1959,7 +1985,9 @@ class Daemon:
                     return web.json_response({"error": f"attachment not in project: {a}"}, status=400)
                 clean.append(str(p.relative_to(root)))
             try:
-                run = pursue.options(b)
+                if b.get("ultra") and (b.get("loop") or pursue.live(s)):
+                    raise ValueError("UltraCode can't be combined with a loop" if b.get("loop") else "something is already running in this chat; stop it first")
+                run = await asyncio.to_thread(ultra.options, b["ultra"], s) if b.get("ultra") else pursue.options(b)
             except ValueError as e:
                 return web.json_response({"error": str(e)}, status=400)
             if run:
@@ -1980,9 +2008,11 @@ class Daemon:
                 m = (pursue.options({"loop": True, "minutes": b["minutes"]}) or {}).get("minutes") if b.get("minutes") is not None else None
             except ValueError as e:
                 return web.json_response({"error": str(e)}, status=400)
-            if act == "extend" and pursue.live(s) and m:
+            if act in ("review", "start") and await ultra.act(s, act):
+                pass
+            elif act == "extend" and pursue.live(s) and m and not run.get("ultra"):
                 await pursue.tell(s, deadline=run["deadline"] + m * 60, minutes=(run["minutes"] or pursue.GOAL_CAP) + m)
-            elif act == "resume" and not s.busy and not pursue.live(s):
+            elif act == "resume" and not s.busy and not pursue.live(s) and not (run.get("ultra") and run["status"] == "done"):
                 await pursue.resume(s, m)
                 await s.submit(None, run={"resume": True})
             elif act == "restore" and not s.busy and run.get("good"):

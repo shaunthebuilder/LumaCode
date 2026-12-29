@@ -398,7 +398,7 @@ async function startFromHome() {
   let dir = $("h-dir").value.trim();
   const err = $("h-error"); err.hidden = true;
   if (!loopTimeOk("h")) { $("h-mm").focus(); return; }
-  const opts = runOpts("h"), ask = opts.goal || opts.loop ? stripRun(text) : text;
+  const opts = runOpts("h"), ask = opts.goal || opts.loop || opts.ultra ? stripRun(text) : text;
   if (!ask && (text || !att.pending.length)) { err.textContent = "Say what you would like to make."; err.hidden = false; $("h-input").focus(); return; }
   $("h-start").disabled = true;
   try {
@@ -631,14 +631,30 @@ function runWords(text) {
     || /(?<!\b(?:for|while|game|main|render|event|the|a|this) )\bloop (?:un?till?|for|through it until)\b/i.test(text);
   const t = loop && text.match(new RegExp(String.raw`(?:[/@]loop|\bfor|\bnext|\bspend|\bwithin)\s+(?:for\s+|about\s+|the next\s+)?` + RUN_TIME, "i"));
   const minutes = t ? Math.round(t[1] ? Number(t[1]) * 60 + Number(t[2] || 0) : t[3] ? Number(t[3]) : t[4] ? 30 : 60) : null;
-  return { goal, loop, minutes };
+  return { goal, loop, minutes, ultra: /(?:^|\s)[/@]ultra(?:code)?\b/i.test(text) };
 }
 // The commands at the front have done their job once the buttons are on.
-const stripRun = (text) => text.replace(new RegExp(String.raw`^\s*(?:[/@](?:goal|loop)\b(?:\s+(?:for\s+)?` + RUN_TIME + String.raw`)?[\s:,]*)+`, "i"), "").trim();
+const stripRun = (text) => text.replace(new RegExp(String.raw`^\s*(?:[/@](?:goal|loop|ultra(?:code)?)\b(?:\s+(?:for\s+)?` + RUN_TIME + String.raw`)?[\s:,]*)+`, "i"), "").trim();
 // runWords:end
 const runBy = { h: {}, c: {} };  // who switched goal and loop on: "text", "click", or "off" when the user clicked it away
 const runOn = (p, k) => $(`${p}-${k}`)?.getAttribute("aria-pressed") === "true";
 const loopOn = (p) => runOn(p, "loop");
+// UltraCode: which model the helpers use and how many work at once, kept from one time to the next.
+const ultraPref = () => { try { return JSON.parse(localStorage.getItem("luma-ultra") || "{}"); } catch { return {}; } };
+function ultraFields(p) {
+  const box = $(p + "-ultraf"), row = el("div", "lf-row"), models = localModels(), pref = ultraPref();
+  const agents = models.includes(pref.agents) ? pref.agents : models[0] || "", side = pref.side || 3, main = pickCur(p).model || models[0] || "";
+  const keep = (patch) => { localStorage.setItem("luma-ultra", JSON.stringify({ ...ultraPref(), ...patch })); ultraFields(p); };
+  const choice = (label, items, on, pick) => {
+    const g = el("span", "lf-presets"); g.setAttribute("role", "group"); g.setAttribute("aria-label", label);
+    for (const [v, t] of items) { const b = el("button", "lf-pre", t); b.type = "button"; b.setAttribute("aria-pressed", String(v === on)); b.addEventListener("click", () => pick(v)); g.append(b); }
+    return g;
+  };
+  row.append(el("span", "lf-label", "Helpers"), choice("The helpers' model", models.map((id) => [id, modelName(id)]), agents, (v) => keep({ agents: v })),
+    choice("How many work at once", [2, 3, 4].map((n) => [n, `${n} at once`]), side, (v) => keep({ side: v })));
+  box.replaceChildren(row, el("p", "lf-note", main === agents ? `${modelName(main)} would plan and build. Pick a stronger model for the chat to get the most out of this.`
+    : `${modelName(main)} plans, designs and finishes. ${modelName(agents)} builds and tests the parts. You can read the plan before they start.`));
+}
 function loopFields(p) {
   const box = $(p + "-loopf"), row = el("div", "lf-row");
   const num = (id, label, max) => {
@@ -687,6 +703,8 @@ function setRun(p, k, on, by = "click") {
   const was = runOn(p, k);
   $(`${p}-${k}`).setAttribute("aria-pressed", String(on));
   runBy[p][k] = on ? by : by === "click" ? "off" : "";
+  if (on) for (const x of k === "ultra" ? ["goal", "loop"] : ["ultra"]) if (runOn(p, x)) setRun(p, x, false, "");  // UltraCode has an end of its own
+  if (k === "ultra") { $(p + "-ultraf").hidden = !on; if (on) ultraFields(p); }
   if (k === "loop") {
     $(p + "-loopf").hidden = !on;
     if (on && !was) setLoopMin(p, LOOP_START);
@@ -697,7 +715,7 @@ function setRun(p, k, on, by = "click") {
 const setLoop = (p, on) => setRun(p, "loop", on);
 function syncWords(p) {
   const w = runWords($(p === "h" ? "h-input" : "input").value), by = runBy[p];
-  for (const k of ["goal", "loop"]) {
+  for (const k of ["goal", "loop", "ultra"]) {
     if (w[k] && !runOn(p, k) && by[k] !== "off") setRun(p, k, true, "text");
     else if (!w[k] && by[k] === "text") setRun(p, k, false, "text");
     else if (!w[k] && by[k] === "off") by[k] = "";
@@ -706,16 +724,18 @@ function syncWords(p) {
   by.minutes = w.minutes;
 }
 function runOpts(p) {  // what the buttons add to a prompt
+  if (runOn(p, "ultra")) { const { agents, side } = ultraPref(); return { ultra: { ...(localModels().includes(agents) && { agents }), ...(side && { side }) } }; }
   const goal = runOn(p, "goal"), loop = loopOn(p), check = loop ? $(p + "-check").value.trim() : "";
   return { ...(goal && { goal }), ...(loop && { loop, minutes: loopMin(p) }), ...(check && { check }) };
 }
 function clearRun(p) {
-  for (const k of ["goal", "loop"]) setRun(p, k, false, "");
+  for (const k of ["goal", "loop", "ultra"]) setRun(p, k, false, "");
   runBy[p] = {}; $(p + "-check").value = "";
 }
 function putRun(p, run) {  // the buttons as they were left
   clearRun(p);
   if (!run) return;
+  if (run.ultra) setRun(p, "ultra", true);
   if (run.goal) setRun(p, "goal", true);
   if (run.loop) { setRun(p, "loop", true); setLoopMin(p, run.minutes); }
   if (run.check) { $(p + "-check").value = run.check; $(p + "-check").hidden = false; }
@@ -724,7 +744,7 @@ function putRun(p, run) {  // the buttons as they were left
 
 // The bar above the composer while a goal or loop works, and when one was cut off.
 const RUN_PHASE = { planning: "Writing the checklist", checking: "Checking the result", choosing: "Choosing what to improve" };
-const runName = (r) => r.goal && r.minutes ? "Goal and loop" : r.goal ? "Goal" : "Loop";
+const runName = (r) => r.ultra ? "UltraCode" : r.goal && r.minutes ? "Goal and loop" : r.goal ? "Goal" : "Loop";
 const runLive = (r = state.view?.run) => r?.status === "running";
 function runLeft(r) {
   if (r.extra) return "time is up, making it work first";
@@ -732,32 +752,52 @@ function runLeft(r) {
   const s = r.deadline - Date.now() / 1000;
   return s <= 60 ? "wrapping up" : fmtMin(s / 60) + " left";
 }
+function ultraLine(r) {
+  const u = r.ultra, left = u.until ? Math.max(0, Math.round(u.until - Date.now() / 1000)) : 0;
+  const what = u.step !== "ready" ? `${u.line || "Working"} \u00b7 ${fmtMin(Math.max(1, (Date.now() / 1000 - r.started) / 60))}` : u.until ? `Plan ready, starts in ${left} s` : "Plan ready. Say what to change, or start";
+  return `UltraCode \u00b7 ${what}`;
+}
 function runLine(r) {
+  if (r.ultra) return ultraLine(r);
   return [runName(r), `pass ${r.pass}`, RUN_PHASE[r.phase], runLeft(r)].filter(Boolean).join(" \u00b7 ");
+}
+const TASK_STATE = { waiting: "Waiting", building: "Building", built: "Built", testing: "Testing", done: "Tested", failed: "For the main model" };
+function ultraTask(t) {  // a part, its state, and the chat of the helper on it
+  const li = el("li", t.state === "done" ? "met" : ""), m = el("span", "rb-mark"), chat = t.tester || t.chat;
+  if (t.state === "done") m.append(svgIcon(ICON.ok, 11));
+  li.append(m, chat ? Object.assign(el("button", "lf-link rb-part", t.title), { type: "button", title: "Open this helper's chat", onclick: () => openSession(chat) }) : el("span", "", t.title), el("span", "rb-state", TASK_STATE[t.state] || t.state));
+  return li;
 }
 const runAct = (body) => api("POST", `/sessions/${state.current.id}/run`, body);
 function renderRun() {
   const bar = $("run-bar"), v = state.view, r = state.current && v?.run, live = runLive(r);
+  if (state.current?.parent && !state.panel) {  // a helper's chat is only for reading
+    bar.hidden = false; if (bar.dataset.sig === "helper") return;
+    const row = el("div", "rb-row"); row.append(el("span", "rb-text", "One of UltraCode's helpers"), el("span", "spacer"), loopBtn("Back to the main chat", "", () => openSession(state.current.parent)));
+    bar.classList.remove("over"); bar.replaceChildren(row); bar.dataset.sig = "helper"; return;
+  }
   const over = r && !live && r.status !== "done" && !v.sinceRun;  // cut off, stopped or stuck, and nothing said since
   bar.hidden = !r || !(live || over) || !!state.panel; bar.classList.toggle("over", !!over);
   if (bar.hidden) { bar.replaceChildren(); bar.dataset.sig = ""; return; }
-  const sig = JSON.stringify([r.id, r.status, r.checks]);
+  const u = r.ultra, sig = JSON.stringify([r.id, r.status, r.checks, u && [u.step, u.until, u.tasks]]);
   if (bar.dataset.sig !== sig) {
     const open = !bar.querySelector(".rb-checks")?.hidden && !!bar.dataset.sig;
     const row = el("div", "rb-row"), text = el("span", "rb-text"), ic = el("span", "dot " + (live ? "running" : "approval"));
     ic.setAttribute("aria-hidden", "true"); row.append(ic, text, el("span", "spacer"));
     const list = el("ul", "rb-checks"); list.id = "run-checks"; list.hidden = !open;
-    for (const c of r.checks) {
+    if (u) list.append(...u.tasks.map(ultraTask));
+    for (const c of u?.step === "build" || u?.step === "ready" ? [] : r.checks) {
       const li = el("li", c.met ? "met" : ""), m = el("span", "rb-mark"); if (c.met) m.append(svgIcon(ICON.ok, 11));
       li.append(m, el("span", "sr-only", c.met ? "Met: " : "Not yet: "), document.createTextNode(c.text)); list.append(li);
     }
     if (r.checks.length) {
-      const t = el("button", "btn quiet rb-count", r.checks.some((c) => c.met != null) ? `${r.checks.filter((c) => c.met).length} of ${r.checks.length} checks met` : "Checklist");
+      const t = el("button", "btn quiet rb-count", u && ["ready", "build"].includes(u.step) ? `${u.tasks.filter((x) => x.state === "done").length} of ${u.tasks.length} parts done` : r.checks.some((c) => c.met != null) ? `${r.checks.filter((c) => c.met).length} of ${r.checks.length} checks met` : "Checklist");
       t.type = "button"; t.title = "Show or hide the checklist"; t.setAttribute("aria-expanded", String(open)); t.setAttribute("aria-controls", "run-checks");
       t.addEventListener("click", () => { list.hidden = !list.hidden; t.setAttribute("aria-expanded", String(!list.hidden)); });
       row.append(t);
     }
     if (live) {
+      if (u?.step === "ready") row.append(loopBtn("Review plan", "", async () => { if (u.until) await runAct({ action: "review" }); await pvOpenFile("ultraplan/PLAN.md"); }), loopBtn("Start now", "primary", () => runAct({ action: "start" })));
       if (r.minutes) row.append(loopBtn("+15 min", "", () => runAct({ action: "extend", minutes: 15 })));
       row.append(loopBtn("Stop", "danger", () => stop()));
     } else {
@@ -778,7 +818,7 @@ function passLine(ev) {
 }
 function runEndCard(ev) {
   const c = el("div", "msg run-end" + (ev.status === "done" && !ev.open?.length ? " done" : "")), word = { done: ev.open?.length ? "Ended" : "Finished", stuck: "Stopped", stopped: "Stopped", failed: "Stopped", interrupted: "Paused" }[ev.status] || "Finished";
-  c.append(el("div", "re-head", `${word} after ${fmtMin(ev.minutes)} and ${ev.passes} ${ev.passes === 1 ? "pass" : "passes"}`), el("div", "", ev.why));
+  c.append(el("div", "re-head", `${word} after ${fmtMin(ev.minutes)}` + (ev.ultra ? "" : ` and ${ev.passes} ${ev.passes === 1 ? "pass" : "passes"}`)), el("div", "", ev.why));
   const list = (label, items) => { if (!items?.length) return; c.append(el("div", "re-label", label)); const ul = el("ul"); ul.append(...items.map((t) => el("li", "", t))); c.append(ul); };
   list("Improved along the way", ev.improved); list("Still open", ev.open);
   return c;
@@ -803,10 +843,11 @@ window.lumaOpenLoop = (id) => openSession(id.replace(/^run-/, ""));
 function bootLoops() {
   for (const p of ["h", "c"]) {
     loopFields(p);
-    for (const k of ["goal", "loop"]) $(`${p}-${k}`).addEventListener("click", () => setRun(p, k, !runOn(p, k)));
+    for (const k of ["goal", "loop", "ultra"]) $(`${p}-${k}`).addEventListener("click", () => setRun(p, k, !runOn(p, k)));
     $(p === "h" ? "h-input" : "input").addEventListener("input", () => { syncWords(p); wakeModel(); });
   }
   setInterval(renderRun, 5000);
+  setInterval(() => { if (state.view?.run?.ultra?.until) renderRun(); }, 1000);  // the countdown
 }
 
 // ---- command palette --------------------------------------------------------
@@ -962,6 +1003,7 @@ function syncComposer() {
     : has(/\.pptx$/i) ? "Ask for changes to the deck" : has(/\.docx$/i) ? "Ask for changes to the document"
     : has(/\.xlsx$/i) ? "Ask for changes to the workbook" : "Reply to LumaCode";
   syncModelLabel("c");
+  $("composer").hidden = !!s.parent;
 }
 
 // ---- model and effort picker ------------------------------------------------
@@ -1004,6 +1046,7 @@ function syncModelLabel(p) {
   const { model, effort } = pickCur(p), eff = EFFORT_INFO[effort]?.[0] || effort;
   $(p + "-model-label").replaceChildren(modelName(model), ...(eff ? [" ", el("span", "effort", eff)] : []));
   $(p + "-model-btn").setAttribute("aria-label", `Model ${modelName(model)}${eff ? `, effort ${eff}` : ""}. Change`);
+  if (runOn(p, "ultra")) ultraFields(p);
 }
 async function setModelPref(p, patch) {
   if (p === "h") { localStorage.setItem("luma-model", JSON.stringify({ ...modelPref(), ...patch })); syncModelLabel(p); return; }
@@ -1395,7 +1438,7 @@ function turnLine(ev, v) {
 function editLast() {
   for (const n of document.querySelectorAll(".re-edit")) n.remove();
   const m = [...document.querySelectorAll(".msg.user")].at(-1);
-  if (!m?.dataset.text || state.running) return;
+  if (!m?.dataset.text || state.running || state.current?.parent) return;
   const b = el("button", "btn quiet re-edit", "Edit and resend"); b.type = "button";
   b.addEventListener("click", () => {
     const box = att.box(state.current.id);
@@ -1769,7 +1812,7 @@ function onEvent(ev) {
       closeBlocks(); settleSteps();
       { const m = el("div", "msg user", ev.text || ""); m.dataset.text = ev.text || "";
         if (ev.attachments?.length) { const row = el("div", "chips sent"); for (const a of ev.attachments) row.append(sentChip(a)); m.append(row); }
-        if (ev.run) { const row = el("div", "run-tags"); if (ev.run.goal) row.append(el("span", "", "Goal")); if (ev.run.minutes) row.append(el("span", "loop", `Loop, ${fmtMin(ev.run.minutes)}`)); m.append(row); }
+        if (ev.run) { const row = el("div", "run-tags"); if (ev.run.ultra) row.append(el("span", "", "UltraCode")); else if (ev.run.goal) row.append(el("span", "", "Goal")); if (ev.run.minutes) row.append(el("span", "loop", `Loop, ${fmtMin(ev.run.minutes)}`)); m.append(row); }
         append(m); }
       { const i = v.queued.indexOf(ev.text); if (i >= 0) { v.queued.splice(i, 1); renderQueued(); } }
       v.sinceRun = true; v.drafts = []; v.lastMsg = null; v.working = true;
@@ -2344,7 +2387,7 @@ async function sendFrom(id, opts = null) {
   const { by, ...run } = opts || b.run || {}, said = b.text, items = b.items, attachments = items.map((i) => i.path);
   let text = said.trim();
   if (!text && !attachments.length) { draw(); return; }
-  if (run.goal || run.loop) text = stripRun(text) || "Keep going";  // "/loop 30m" on its own: more of the same
+  if (run.goal || run.loop || run.ultra) text = stripRun(text) || "Keep going";  // "/loop 30m" on its own: more of the same
   const v = state.view, midway = isOpen(id) && state.running;
   if (midway && text) { v.queued.push(text); renderQueued(); }
   const rw = b.rewind;

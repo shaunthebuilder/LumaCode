@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <dlfcn.h>
 
 static NSString *out;
 static NSArray<NSDictionary *> *actions;
@@ -74,13 +75,17 @@ static id ask(id e, NSString *what) {
 static NSString *str(id v) {
   if ([v isKindOfClass:NSAttributedString.class]) v = [v string];
   if ([v isKindOfClass:NSNumber.class]) v = [v stringValue];
-  return [v isKindOfClass:NSString.class] ? [v stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
+  if (![v isKindOfClass:NSString.class]) return @"";
+  // "9:30 AM" is written with a narrow space that nobody types
+  for (NSString *space in @[@"\u202f", @"\u00a0", @"\u2009"]) v = [v stringByReplacingOccurrencesOfString:space withString:@" "];
+  return [v stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
+static BOOL has(NSString *all, NSString *text, BOOL exact) { return [all rangeOfString:text options:exact ? 0 : NSCaseInsensitiveSearch].location != NSNotFound; }
 
 @interface LumaItem : NSObject
 @property id e;
 @property NSWindow *w;
-@property NSString *kind, *label, *value;
+@property NSString *kind, *label, *value, *tip;
 @property NSRect box;
 @property BOOL off;
 @end
@@ -95,6 +100,40 @@ static NSString *kindOf(NSString *role, NSString *sub) {
            @"AXComboBox": @"text", @"AXPopUpButton": @"menu", @"AXMenuButton": @"menu", @"AXSlider": @"slider", @"AXLink": @"link",
            @"AXIncrementor": @"stepper", @"AXDisclosureTriangle": @"disclosure", @"AXDateTimeArea": @"date", @"AXColorWell": @"color",
            @"AXStaticText": @"words", @"AXImage": @"words"}[role ?: @""];
+}
+// A date or time field of AppKit, also inside a SwiftUI DatePicker.
+static NSDatePicker *dates(id e) {
+  id v = [e isKindOfClass:NSCell.class] ? [e controlView] : e;
+  return [v isKindOfClass:NSDatePicker.class] ? v : nil;
+}
+static BOOL hasDay(NSDatePicker *p) { return (p.datePickerElements & NSDatePickerElementFlagYearMonth) != 0; }
+static BOOL hasTime(NSDatePicker *p) { return (p.datePickerElements & NSDatePickerElementFlagHourMinute) != 0; }
+static NSDateFormatter *form(NSString *f) {
+  NSDateFormatter *d = [NSDateFormatter new];
+  d.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]; d.dateFormat = f;
+  return d;
+}
+static NSString *dated(NSDatePicker *p) {
+  return [form(hasDay(p) && hasTime(p) ? @"yyyy-MM-dd HH:mm" : hasDay(p) ? @"yyyy-MM-dd" : @"HH:mm") stringFromDate:p.dateValue];
+}
+static NSString *setDate(NSDatePicker *p, NSString *text) {
+  NSCalendar *c = NSCalendar.currentCalendar;
+  NSCalendarUnit day = NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay, hour = NSCalendarUnitHour | NSCalendarUnitMinute;
+  for (NSString *f in @[@"yyyy-MM-dd HH:mm", @"yyyy-MM-dd'T'HH:mm", @"yyyy-MM-dd h:mm a", @"yyyy-MM-dd", @"MM/dd/yyyy", @"d MMMM yyyy", @"EEEE, d MMMM yyyy", @"MMMM d, yyyy", @"MMM d, yyyy", @"HH:mm", @"h:mm a"]) {
+    NSDate *d = [form(f) dateFromString:text];
+    if (!d) continue;
+    BOOL gaveDay = [f containsString:@"y"], gaveTime = [f containsString:@"mm"];
+    if ((gaveDay && !hasDay(p)) || (!gaveDay && !hasTime(p))) break;
+    NSDateComponents *to = [c components:day | hour fromDate:p.dateValue], *from = [c components:day | hour fromDate:d];
+    if (gaveDay) { to.year = from.year; to.month = from.month; to.day = from.day; }
+    if (gaveTime && hasTime(p)) { to.hour = from.hour; to.minute = from.minute; }
+    d = [c dateFromComponents:to];
+    if ((p.minDate && [d compare:p.minDate] < 0) || (p.maxDate && [d compare:p.maxDate] > 0)) return [NSString stringWithFormat:@"the field doesn't allow %@", text];
+    p.dateValue = d;
+    [p sendAction:p.action to:p.target];
+    return nil;
+  }
+  return hasDay(p) ? @"write a date as 2026-12-27" : @"write a time as 14:30";
 }
 static void walk(id e, NSWindow *w, NSMutableArray *into, int depth) {
   if (depth > 60 || (depth && [e isKindOfClass:NSWindow.class])) return;
@@ -122,7 +161,13 @@ static void walk(id e, NSWindow *w, NSMutableArray *into, int depth) {
                    (title ? ask(title, @"Label") : nil) ?: @"", ask(e, @"PlaceholderValue") ?: @"", ask(e, @"Help") ?: @""])
       if (!l.length) l = str(v);
     for (id k in l.length || [kind isEqual:@"words"] ? @[] : kids) if (!l.length) l = str(ask(k, @"Value"));
+    NSDatePicker *p = [kind isEqual:@"date"] ? dates(e) : nil;
+    if (p) {
+      i.value = dated(p);
+      if (!l.length || l.doubleValue) l = hasDay(p) ? @"Date" : @"Time";  // without a label its value came up, a bare number
+    }
     i.label = l;
+    i.tip = str(ask(e, @"Help"));
     if (i.box.size.width > 0 && i.box.size.height > 0) [into addObject:i];
     if (![kind isEqual:@"stepper"]) return;
     NSUInteger from = into.count;
@@ -159,7 +204,7 @@ static void wake(void) {
 static void list(void) {
   int n = 0;
   for (LumaItem *i in everything(NO))
-    if (++n <= 60) say("CONTROL", @{@"n": @(n), @"kind": i.kind, @"label": i.label, @"value": i.value, @"off": @(i.off)});
+    if (++n <= 60) say("CONTROL", @{@"n": @(n), @"kind": i.kind, @"label": i.label, @"value": i.value, @"tip": i.tip ?: @"", @"off": @(i.off)});
 }
 
 static LumaItem *match(NSArray<LumaItem *> *all, NSString *name) {
@@ -170,7 +215,14 @@ static LumaItem *match(NSArray<LumaItem *> *all, NSString *name) {
     if ([l caseInsensitiveCompare:name] == NSOrderedSame) return i;
     if (name.length && [l.lowercaseString hasPrefix:name.lowercaseString]) [starts addObject:i];
   }
-  return starts.count == 1 ? starts[0] : nil;
+  if (starts.count == 1) return starts[0];
+  for (LumaItem *i in all) if (i.tip.length && [i.tip caseInsensitiveCompare:name] == NSOrderedSame) return i;  // an icon can have a name of its own, "Selected"
+  return nil;
+}
+// With a sheet or an alert open, nothing behind it can be used.
+static BOOL behind(LumaItem *i) {
+  NSWindow *m = NSApp.modalWindow;
+  return i.w.attachedSheet || (m && i.w != m && i.w.sheetParent != m);
 }
 static LumaItem *pick(id which, BOOL typing, NSString **err) {
   NSArray<LumaItem *> *all = everything(NO);
@@ -180,21 +232,23 @@ static LumaItem *pick(id which, BOOL typing, NSString **err) {
     if (n >= 1 && n <= (NSInteger)all.count) i = all[n - 1];
     else *err = [NSString stringWithFormat:@"no control %@. There are %lu.", which, all.count];
   } else {
-    // with a sheet open, the same label behind it isn't the one that's meant
-    NSPredicate *free = [NSPredicate predicateWithBlock:^BOOL(LumaItem *x, id b) { return !x.w.attachedSheet; }];
-    NSPredicate *field = [NSPredicate predicateWithBlock:^BOOL(LumaItem *x, id b) { return [@[@"text", @"password", @"menu"] containsObject:x.kind]; }];
+    // the same label behind an open sheet or alert isn't the one that's meant
+    NSPredicate *free = [NSPredicate predicateWithBlock:^BOOL(LumaItem *x, id b) { return !behind(x); }];
+    NSPredicate *field = [NSPredicate predicateWithBlock:^BOOL(LumaItem *x, id b) { return [@[@"text", @"password", @"menu"] containsObject:x.kind] || [x.kind isEqual:@"date"]; }];
     NSArray *some = typing ? [all filteredArrayUsingPredicate:field] : all;
     i = match([some filteredArrayUsingPredicate:free], str(which)) ?: match(some, str(which));
     // a list row or a tappable text is no control, but it can be clicked
     if (!i && !typing) i = match([everything(YES) filteredArrayUsingPredicate:free], str(which));
+    // a field with no name of its own, by its number as a word
+    if (!i && typing && [str(which) rangeOfString:@"^[0-9]+$" options:NSRegularExpressionSearch].length) return pick(@([str(which) integerValue]), typing, err);
     if (!i) {
       NSMutableArray *names = [NSMutableArray array];
-      for (LumaItem *x in some) if (x.label.length && names.count < 60) [names addObject:x.label];
+      for (LumaItem *x in some) if (x.label.length && names.count < 60) [names addObject:x.tip.length && ![x.tip isEqual:x.label] ? [NSString stringWithFormat:@"%@ (%@)", x.label, x.tip] : x.label];
       *err = [NSString stringWithFormat:@"no %@ \"%@\". There are: %@", typing ? @"field" : @"control", which, names.count ? [names componentsJoinedByString:@", "] : @"none"];
     }
   }
   if (i.off) *err = [NSString stringWithFormat:@"\"%@\" is disabled", i.label];
-  else if (i.w.attachedSheet) *err = [NSString stringWithFormat:@"\"%@\" is behind an open sheet", i.label];
+  else if (i && behind(i)) *err = [NSString stringWithFormat:@"\"%@\" is behind an open %@", i.label, i.w.attachedSheet ? @"sheet" : @"alert"];
   return *err ? nil : i;
 }
 
@@ -220,6 +274,7 @@ static NSString *click(id which) {
   if ([i.e isKindOfClass:NSTabViewItem.class]) { [[i.e tabView] selectTabViewItem:i.e]; return nil; }
   BOOL arrow = [ask(i.e, @"Subrole") hasSuffix:@"crementArrow"];  // it does press, and says it didn't
   if (arrow) [i.e accessibilityPerformPress];
+  else if ([i.e isKindOfClass:NSSwitch.class]) [i.e performClick:nil];  // a mouse click only ever turns it on
   else if ([i.kind isEqual:@"words"] || ![i.e respondsToSelector:@selector(accessibilityPerformPress)] || ![i.e accessibilityPerformPress]) mouse(i);
   return nil;
 }
@@ -240,6 +295,7 @@ static NSString *fill(id which, NSString *text) {
   if (!i) return err;
   id v = [i.e isKindOfClass:NSCell.class] ? [i.e controlView] : i.e;
   if ([i.kind isEqual:@"menu"]) return choose(i, v, text);
+  if (dates(i.e)) return setDate(dates(i.e), text);
   if (![@[@"text", @"password"] containsObject:i.kind]) return [NSString stringWithFormat:@"\"%@\" is a %@, not a text field", i.label, i.kind];
   if ([v isKindOfClass:NSView.class]) [i.w makeFirstResponder:v]; else mouse(i);
   NSTextView *t = (NSTextView *)i.w.firstResponder;
@@ -283,10 +339,10 @@ static NSString *press(NSString *combo) {
   return nil;
 }
 
-static BOOL sees(NSString *text) {
-  for (NSWindow *w in shown()) if ([w.title containsString:text]) return YES;
+static BOOL sees(NSString *text, BOOL exact) {  // exact for what must be gone: "0 of 0 done" isn't the heading "Done"
+  for (NSWindow *w in shown()) if (has(str(w.title), text, exact)) return YES;
   for (LumaItem *i in [everything(YES) arrayByAddingObjectsFromArray:everything(NO)])
-    if ([i.label containsString:text] || (![i.kind isEqual:@"password"] && [i.value containsString:text])) return YES;
+    if (has(i.label, text, exact) || (![i.kind isEqual:@"password"] && has(i.value, text, exact))) return YES;
   return NO;
 }
 
@@ -297,22 +353,32 @@ static void done(int n, NSString *err) {
   if (err || n + 1 == (int)actions.count) after(0.6, ^{ hide(); shoot(); }); else step(n + 1);
 }
 static void await(int n, NSString *text, int tries) {
-  if (sees(text)) { done(n, nil); return; }
+  if (sees(text, NO)) { done(n, nil); return; }
   if (!tries) { done(n, [NSString stringWithFormat:@"\"%@\" didn't show up within 3 s", text]); return; }
   after(0.2, ^{ await(n, text, tries - 1); });
+}
+static void awaitGone(int n, NSString *text, int tries) {
+  if (!sees(text, YES)) { done(n, nil); return; }
+  if (!tries) { done(n, [NSString stringWithFormat:@"\"%@\" was still showing after 3 s", text]); return; }
+  after(0.2, ^{ awaitGone(n, text, tries - 1); });
 }
 static void step(int n) {
   NSDictionary *a = actions[n];
   say("STEP", @{@"i": @(n), @"doing": @YES});
   if (a[@"expect_text"]) { await(n, str(a[@"expect_text"]), 15); return; }
+  if (a[@"expect_gone"]) { awaitGone(n, str(a[@"expect_gone"]), 15); return; }
   if (a[@"wait_ms"]) { after([a[@"wait_ms"] doubleValue] / 1000, ^{ done(n, nil); }); return; }
   // set before acting, as a click that opens an alert may not come back until it's closed
   __block NSString *err = nil;
   after(0.25, ^{ done(n, err); });
   if (a[@"click"]) err = click(a[@"click"]);
+  else if (a[@"expect_disabled"]) {
+    pick(a[@"expect_disabled"], NO, &err);
+    err = !err ? [NSString stringWithFormat:@"\"%@\" isn't disabled", a[@"expect_disabled"]] : [err hasSuffix:@" is disabled"] ? nil : err;
+  }
   else if (a[@"fill"]) err = fill(a[@"fill"], [a[@"text"] description] ?: @"");
   else if (a[@"press"]) err = press([a[@"press"] description]);
-  else err = [NSString stringWithFormat:@"no action \"%@\". There are: click, fill (with text), press, wait_ms, expect_text", [a.allKeys componentsJoinedByString:@", "]];
+  else err = [NSString stringWithFormat:@"no action \"%@\". There are: click, fill (with text), press, wait_ms, expect_text, expect_gone, expect_disabled", [a.allKeys componentsJoinedByString:@", "]];
 }
 
 // New windows start out invisible too, keys go to the front window though the app isn't active, and none of them beeps.
@@ -347,12 +413,22 @@ static void openAndShoot(int tries) {
   after(0.6, ^{ openAndShoot(tries - 1); });
 }
 
+// Password AutoFill asks for a list from another process, which the sandbox refuses, and asks again at once, without end: tens of
+// thousands of tries that can freeze the app until the time limit. Nobody fills in passwords here, so it never asks.
+static void noList(id me, SEL c, id x) {}
+static void noAutoFill(void) {
+  dlopen("/System/Library/PrivateFrameworks/SafariPlatformSupport.framework/SafariPlatformSupport", RTLD_LAZY);
+  Method m = class_getInstanceMethod(NSClassFromString(@"SPSafariPlatformSupport"), NSSelectorFromString(@"_setUpCompletionListViewControllerWithSetUpCompletionListViewController:"));
+  if (m) method_setImplementation(m, (IMP)noList);
+}
+
 // Waits for the first window or menu-bar icon rather than a launch notice, which can come before we listen.
 static void waitForApp(int tries) {
   after(0.1, ^{
     if (tries > 120) quit();
     if (!NSApp.isRunning || (!NSApp.windows.count && tries < 60)) { waitForApp(tries + 1); return; }
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    if (actions.count) noAutoFill();
     hide();
     after(1.2, ^{ openAndShoot(4); });
   });

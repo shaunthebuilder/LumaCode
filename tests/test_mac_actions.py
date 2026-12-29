@@ -20,6 +20,9 @@ struct Main: View {
   @State var size = "Small"
   @State var taps = 0
   @State var sheet = false
+  @State var loud = false
+  @State var fate = "Kept"
+  @State var day = Date(timeIntervalSince1970: 1_798_450_000)
   var body: some View {
     VStack {
       HStack { TextField("New task", text: $text).onSubmit(add); Button("Add", action: add) }
@@ -33,8 +36,27 @@ struct Main: View {
     }
     .padding().frame(width: 420, height: 420)
     .sheet(isPresented: $sheet) {
-      VStack { Text("Sheet here"); Button("Close") { sheet = false }.keyboardShortcut(.cancelAction) }.frame(width: 240, height: 140)
+      VStack {
+        Text("Sheet here")
+        Text("At 9:30\\u{202f}AM")
+        DatePicker("Due", selection: $day, displayedComponents: .date)
+        DatePicker("Hour", selection: $day, displayedComponents: .hourAndMinute).labelsHidden()
+        Text("Day \\(Calendar.current.component(.day, from: day)) at \\(Calendar.current.component(.hour, from: day))")
+        HStack {
+          Toggle("Loud", isOn: $loud).toggleStyle(.switch)
+          Text(loud ? "Now loud" : "Now quiet")
+          Text(fate)
+          Button("Erase") { fate = ask() }
+          Button { fate = "Undone" } label: { Image(systemName: "checkmark.circle.fill") }.help("Mark as not done")
+        }
+        Button("Close") { sheet = false }.keyboardShortcut(.cancelAction)
+      }.frame(width: 300, height: 220)
     }
+  }
+  func ask() -> String {
+    let a = NSAlert()
+    a.messageText = "Really?"; a.addButton(withTitle: "Erase"); a.addButton(withTitle: "Leave it")
+    return a.runModal() == .alertFirstButtonReturn ? "Erased" : "Left"
   }
   func add() { items.append(Item(name: text)); text = "" }
 }
@@ -90,12 +112,39 @@ def test_mac_wrong_label_names_the_others(app):
     assert not r["ok"] and len(r["steps"]) == 1 and r["screenshot"]
     assert r["steps"][0]["error"] == 'no control "Foo". There are: New task, Add, Water plants, Archive, Size, Details, Crash'
     assert "disabled" in macshot.shoot(".", app, [{"click": "Archive"}])["steps"][0]["error"]
+    assert macshot.shoot(".", app, [{"fill": "1", "text": "By number"}, {"expect_text": "9 typed"}])["ok"]  # for a field with no name
+    r = macshot.shoot(".", app, [{"expect_disabled": "Archive"}, {"expect_disabled": "Add"}])["steps"]
+    assert [x["ok"] for x in r] == [True, False] and "isn't disabled" in r[1]["error"]
     assert "There are: click, fill" in macshot.shoot(".", app, [{"hover": "Add"}])["steps"][0]["error"]
 
 
 def test_mac_sheet_is_a_second_window(app):
     r = macshot.shoot(".", app, [{"click": "Details"}, {"expect_text": "Sheet here"}])
     assert r["ok"] and [w["title"] for w in r["windows"]] == ["Todo", "sheet"] and 'button "Close"' in _names(r)
+
+
+def test_mac_date_and_time_fields(app):
+    r = macshot.shoot(".", app, [{"click": "Details"}, {"fill": "Due", "text": "2026-12-05"}, {"expect_text": "Day 5 at"}, {"fill": "Hour", "text": "14:30"}, {"expect_text": "Day 5 at 14"}])
+    assert r["ok"], r["steps"]
+    r = macshot.shoot(".", app, [{"click": "Details"}, {"expect_text": "at 9:30 am"}, {"expect_gone": "9:30 PM"}, {"expect_gone": "sheet here"},
+                                  {"click": "Loud"}, {"expect_text": "Now loud"}, {"click": "Loud"}, {"expect_text": "Now quiet"}, {"fill": "Due", "text": "2026-12-05"}, {"fill": "Hour", "text": "14:30"}])
+    assert r["ok"], r["steps"]  # macOS puts a narrow space before AM
+    assert {'date "Due" = "2026-12-05"', 'date "Hour" = "14:30"'} <= set(_names(r)), _names(r)
+    r = macshot.shoot(".", app, [{"click": "Details"}, {"fill": "Due", "text": "someday"}])
+    assert "write a date as 2026-12-27" in r["steps"][1]["error"]
+
+
+def test_mac_alert_is_answered_not_what_is_behind_it(app):
+    r = macshot.shoot(".", app, [{"click": "Details"}, {"click": "Erase"}, {"expect_text": "Really?"}, {"click": "Erase"}, {"expect_text": "Erased"}, {"expect_gone": "Really?"}])
+    assert r["ok"], r["steps"]
+    r = macshot.shoot(".", app, [{"click": "Details"}, {"click": "Erase"}, {"click": "Close"}])
+    assert "is behind an open alert" in r["steps"][2]["error"]
+
+
+def test_mac_button_by_its_tooltip(app):
+    r = macshot.shoot(".", app, [{"click": "Details"}, {"click": "Mark as not done"}, {"expect_text": "Undone"}])
+    assert r["ok"], r["steps"]
+    assert any("Mark as not done" in x for x in _names(r)), _names(r)
 
 
 def test_mac_crash_names_the_action(app):

@@ -764,3 +764,7 @@ h3 + .self-day { margin-top: 0; }
 }
 .hidden-skills { margin-top: 14px; }
 .hidden-skills > summary { cursor: pointer; font-size: 13px; padding: 6px 0; }
+
+/* UltraCode: the parts and who's on them */
+.rb-part { color: inherit; font-size: inherit; text-align: left; }
+.rb-state { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }

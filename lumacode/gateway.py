@@ -147,7 +147,7 @@ class Seat:
         self.gw, self.s, self.m = gw, s, m
         self.held, self.cuts, self.cut = False, 0, asyncio.Event()
         from . import pursue
-        self.prio = 1 if pursue.live(s) or s.meta.get("self") else 0
+        self.prio = 1 if pursue.live(s) or s.meta.get("self") or s.meta.get("parent") else 0
 
     async def take(self) -> None:
         """Hold a slot with this session's model loaded; a background seat first waits for chats in use."""
@@ -531,8 +531,9 @@ class Gateway:
 
     def _others_using(self, s, m: dict) -> str | None:
         """The name of another model that's in the middle of some other chat's work."""
+        family = lambda x: x.meta.get("parent") or getattr(x, "id", x)  # an UltraCode chat and its helpers take turns by themselves
         for x in self.d.sessions.values():
-            if x is not s and getattr(x, "busy", False) and time.monotonic() - getattr(x, "model_used", -1e9) < MODEL_HOLD:
+            if family(x) != family(s) and getattr(x, "busy", False) and time.monotonic() - getattr(x, "model_used", -1e9) < MODEL_HOLD:
                 o = self._model(x)
                 if o["id"] != m["id"] and not o.get("cloud"):
                     return models.name(o)
@@ -545,7 +546,7 @@ class Gateway:
         def at_work(x) -> bool:
             """True when another chat has been working on this Mac's model lately and isn't a goal or loop."""
             last = max(getattr(x, "model_used", None) or -1e9, getattr(x, "turn_t0", None) or -1e9)
-            return (x is not s and getattr(x, "busy", False) and not pursue.live(x) and not x.meta.get("self")
+            return (x is not s and getattr(x, "busy", False) and not pursue.live(x) and not x.meta.get("self") and not x.meta.get("parent")
                     and time.monotonic() - last < YIELD_FOR and not self._model(x).get("cloud"))
         while getattr(s, "busy", True) and any(at_work(x) for x in list(self.d.sessions.values())):
             await asyncio.sleep(0.25)
@@ -676,6 +677,8 @@ class Gateway:
         body = await req.json()
         card = None
         own, nudge = self._model(s), None
+        if body.get("tools") and (only := s.meta.get("tools")):  # an UltraCode helper: every tool described is text to read
+            body["tools"] = [t for t in body["tools"] if ((t.get("function") or {}).get("name") or "").rsplit("__", 1)[-1] in only]
         if body.get("tools"):
             nudge, ended = await self._repeating(req, s, body)
             if ended is not None:

@@ -153,6 +153,19 @@ A small model says "done" without looking, or looks and leaves the fault in. So 
 - **Offline for real.** The page's browser sends everything but its own server to a proxy that isn't there. Filtering requests alone let web sockets out.
 - **Not covered.** An app that needs the internet, sign-ins, sound, and whether it's any good.
 
+### UltraCode (`lumacode/ultra.py`)
+
+A run like a goal's (`meta["run"]`, with an `ultra` part), but the harness moves it from step to step: plan, research if asked for, ready (the countdown), build, judge, security if the plan says so. Each step can be entered again, so Stop, Resume and a restart carry on where it was.
+
+- **One model fits in memory.** The model changes once each way, and the next one loads while the user reads the plan or the checks run.
+- **The main model writes no screen.** It writes the plan, the types, the look and a shell with a stub for each part. `read_plan` checks the form (files, stubs, no shared file in a task, no circle) and the build, and sends faults back twice at most.
+- **A helper is a chat** with `meta["parent"]`, hidden from the list, in a copy of the project under the parent's own folder. Its first message starts with the same text for every builder and tester (guides, plan, shared files), so the server reads it once. Only the files its task names are brought back.
+- **Helpers get only the tools their job needs.** With an app or page to open, a builder has no shell: `app_check` builds the project first. With a shell they faked data to have something to look at, left it in the product and started the app on the user's screen. A tester has nothing to open the app with at all.
+- **A test is a list of steps.** Testing starts when every part is in. LumaCode builds the joined product once and clicks through it (`tour`), so testers get the real names of the controls on each screen, with the code of every part. The tester writes all steps in one go from that, and `replay` does them on a fresh copy for each check. Only what fails goes back to it, with the controls on screen. A check that expects nothing doesn't count as passed. Commands run in the chat's sandbox, after the same policy check as any command.
+- **Two tries, then the main model.** It starts in a clean chat with the plan, what fails (its steps, the screen and the code behind it) and up to six pictures, and isn't asked to look at what works.
+- **Limits are nets, not budgets.** A step is kept short by asking for little. A turn is cut only when it's far past what it should take.
+- **Its files** are in `ultraplan/` in the project while it runs, then in `.luma/ultra/<run id>`. What a stopped run left there is put away, never deleted.
+
 ## 6. The app (native shell around a web UI)
 
 **The web UI** is served by the daemon: plain HTML and JavaScript with three vendored libraries (marked, highlight.js, DOMPurify) and no build step.

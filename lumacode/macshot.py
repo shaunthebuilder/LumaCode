@@ -1,7 +1,8 @@
 """Pictures of a Mac app the chat built: start it out of sight, click and type in it, draw its windows in light and
 dark, list its controls, and quit it.
 
-The app is code the model wrote, so it runs in the sandbox with no network and may write only its pictures. It never
+The app is code the model wrote, so it runs in the sandbox with no network and may write only its pictures and a home
+folder of its own, which stays between checks as it would on a person's Mac. It never
 builds the app: that is the model's job, with its own shell, since a Package.swift is code too."""
 from __future__ import annotations
 
@@ -73,12 +74,17 @@ def _run(binary: Path, out: Path, actions: list, limit: float) -> tuple[int | No
         raise ValueError("the sandbox is missing, and an app the model wrote isn't started without it")
     for old in out.glob("*.png"):
         old.unlink()
+    # 65537 is the user's temporary folder. macOS writes a file here first and then moves it into place, so without it an app can't save.
+    saving = os.path.realpath(os.path.join(os.confstr(65537), "TemporaryItems"))
+    home = out / "home"
+    for d in ("Library/Application Support", "Library/Preferences"):
+        (home / d).mkdir(parents=True, exist_ok=True)
     cfg = {"network": {"allowedDomains": [], "deniedDomains": [], "allowLocalBinding": False,
                        "allowMachLookup": ["com.apple.windowserver.active"]},  # drawing windows; not the clipboard or other apps
            "filesystem": {"denyRead": [os.path.expanduser(x) for x in ("~/.ssh", "~/.aws", "~/.gnupg", "~/Library/Keychains")]
-                          + [str(TOKEN_FILE)], "allowWrite": [str(out)], "denyWrite": []}}
+                          + [str(TOKEN_FILE)], "allowWrite": [str(out), saving], "denyWrite": []}}
     # Set inside the sandboxed shell: macOS strips DYLD_ variables from its own tools, so they wouldn't survive the way in.
-    cmd = f"LUMA_SNAP={shlex.quote(str(out))} LUMA_ACTIONS={shlex.quote(json.dumps(actions))} DYLD_INSERT_LIBRARIES={shlex.quote(str(_helper()))} exec {shlex.quote(str(binary))}"
+    cmd = f"CFFIXED_USER_HOME={shlex.quote(str(home))} LUMA_SNAP={shlex.quote(str(out))} LUMA_ACTIONS={shlex.quote(json.dumps(actions))} DYLD_INSERT_LIBRARIES={shlex.quote(str(_helper()))} exec {shlex.quote(str(binary))}"
     with tempfile.TemporaryDirectory() as tmp:
         s = Path(tmp) / "srt.json"
         s.write_text(json.dumps(cfg))
@@ -105,11 +111,11 @@ def _time(actions) -> float:
     waits = [a["wait_ms"] for a in actions if "wait_ms" in a]
     if not all(isinstance(w, (int, float)) and w >= 0 for w in waits) or sum(waits) > 20_000:
         raise ValueError("wait_ms must be milliseconds, 20000 at most in all")
-    return sum(waits) / 1000 + sum(3.5 if "expect_text" in a else 0.5 for a in actions)
+    return sum(waits) / 1000 + sum(3.5 if "expect_text" in a or "expect_gone" in a else 0.5 for a in actions)
 
 
 def _control(c: dict) -> str:
-    text = f"{c['n']} {c['kind']} \"{c['label']}\""
+    text = f"{c['n']} {c['kind']} \"{c['label']}\"" + (f" (\"{c['tip']}\")" if c.get("tip") and c["tip"] != c["label"] else "")
     if c["kind"] in ("checkbox", "switch", "radio", "tab"):
         text += " (checked)" if c["value"] in ("1", "true") else ""
     elif c["kind"] not in ("button", "link") and (c["value"] or c["kind"] == "text"):

@@ -19,6 +19,7 @@ QWEN_SH = HARNESS / "qwen.sh"
 QWEN_HOME_TEMPLATE = HARNESS / "templates" / "qwen-settings.json"
 PYTHON = HARNESS / ".venv" / "bin" / "python"
 SRT = HARNESS / "vendor" / "node_modules" / ".bin" / "srt"
+SHIMS = HARNESS / "lumacode" / "shims"  # commands that need help to work inside a chat's sandbox
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("LUMA_PORT", "7788"))
 CONTEXT_FILE = "HARNESS.md"

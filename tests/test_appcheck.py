@@ -39,6 +39,11 @@ def test_action_flow(tmp_path):
     assert r["steps"][4]["result"] == "''"
 
 
+def test_a_time_is_found_whatever_space_it_has(tmp_path):
+    r = appcheck.check(_page(tmp_path, "t.html", "<p>At 9:30\u202fAM, 0 done</p>"), tmp_path, [{"expect_text": "9:30 am"}, {"expect_gone": "Done"}, {"expect_gone": "9:30 AM"}])
+    assert [s["ok"] for s in r["steps"]] == [True, True, False]  # browsers write a narrow space before AM
+
+
 def test_settle_waits_for_animations():
     """_settle waits on running animations for at most 3 s, and never fails the check."""
     calls = []

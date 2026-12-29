@@ -447,10 +447,12 @@ def live(sess) -> dict | None:
 
 
 def public(run: dict | None) -> dict | None:
+    from . import ultra
     if not run:
         return None
     return {k: run.get(k) for k in ("id", "status", "phase", "goal", "minutes", "started", "deadline", "ended", "pass", "why", "left", "extra")} \
-        | {"checks": [{"text": c["text"], "met": c.get("met")} for c in run["checks"]], "can_restore": run["status"] == "stopped" and bool(run.get("good"))}
+        | {"checks": [{"text": c["text"], "met": c.get("met")} for c in run["checks"]], "can_restore": run["status"] == "stopped" and bool(run.get("good"))} \
+        | ({"ultra": ultra.public(run["ultra"])} if run.get("ultra") else {})
 
 
 async def tell(sess, **changes) -> None:
@@ -703,7 +705,7 @@ async def finish(sess, status: str, why: str) -> None:
     run.update(status=status, phase=None, ended=t, why=why, left=max(0, round(run["deadline"] - t)))
     sess.save()
     mins = max(1, round((t - run["started"]) / 60))
-    await sess.emit("run_end", {"status": status, "why": why, "minutes": mins, "passes": run["pass"], "restored": back,
+    await sess.emit("run_end", {"status": status, "why": why, "minutes": mins, "passes": run["pass"], "restored": back, **({"ultra": True} if run.get("ultra") else {}),
                                 "checks": public(run)["checks"], "improved": run["improved"][-12:],
                                 "open": [c["text"] for c in run["checks"] if c.get("met") is False]})
     if show := getattr(sess, "show_files", None):
