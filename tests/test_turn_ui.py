@@ -99,6 +99,19 @@ def test_a_corrected_answer_takes_the_first_ones_place(chat):
     assert "It opened in 2011." in t and "First answer, corrected below" in t and "2012" not in t and "Checking" not in t and "check found" not in t
 
 
+def test_a_check_changes_only_the_wrong_words(chat):
+    step = {"type": "update", "update": {"sessionUpdate": "tool_call", "toolCallId": "z", "title": "Shell", "kind": "execute", "status": "completed", "rawInput": {"command": "date"}}}
+    for e in ({"type": "user", "text": "When?"}, words("It opened in **2012**. It is long."), {"type": "second", "state": "reading"}, {"type": "second", "state": "fixing"},
+              {"type": "mend", "state": "start"}, step,
+              {"type": "mend", "state": "done", "text": "It opened in **2011**. It is long.", "edits": [["**2012**", "**2011**"]], "left": ["the depot"]},
+              {"type": "turn_end", "stopReason": "end_turn", "seconds": 60}):
+        chat.evaluate("e => onEvent(e)", e)
+    a = chat.locator("#transcript > .msg.assistant")  # still in the open, not folded in with the steps
+    assert a.count() == 1 and a.locator("strong").inner_text() == "2011"
+    t = chat.locator("#transcript").evaluate("n => n.innerText")
+    assert "Corrected one thing in the answer" in t and "The check questioned one thing" in t and "Going over it" not in t and "First answer" not in t
+
+
 def test_an_answer_that_stands_stays_as_it_was(chat):
     for e in ({"type": "user", "text": "When?"}, words("It opened in 2011."), {"type": "second", "state": "reading"}, {"type": "second", "state": "same"},
               {"type": "turn_end", "stopReason": "end_turn", "seconds": 60}):

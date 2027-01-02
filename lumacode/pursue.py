@@ -81,7 +81,7 @@ def _turns(sess) -> list[dict]:
     with open(sess.events, errors="replace") as f:
         for line in f:  # a long chat has tens of thousands of lines, so only the ones that matter are parsed
             head = line[:200]
-            kind = next((k for k in ('"type": "user"', '"agent_message_chunk"', '"sessionUpdate": "tool_call"', '"type": "files"')
+            kind = next((k for k in ('"type": "user"', '"agent_message_chunk"', '"sessionUpdate": "tool_call"', '"type": "files"', '"type": "mend"')
                          if k in head), None)
             if not kind:
                 continue
@@ -96,6 +96,9 @@ def _turns(sess) -> list[dict]:
                 continue
             elif ev.get("type") == "files":
                 turns[-1]["files"] += [str(x.get("path") or x.get("name") or "") if isinstance(x, dict) else str(x) for x in ev.get("files") or []]
+            elif ev.get("type") == "mend":  # a check corrected the answer where it stood
+                if ev.get("text") and (at := [i for i, p in enumerate(turns[-1]["said"]) if p.strip()]):
+                    turns[-1]["said"][at[-1]] = str(ev["text"])
             elif (u := ev.get("update") or {}).get("sessionUpdate") == "agent_message_chunk":
                 turns[-1]["said"][-1] += str((u.get("content") or {}).get("text") or "")
             elif turns[-1]["said"][-1].strip():  # a tool call: what follows is a new paragraph

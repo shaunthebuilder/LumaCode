@@ -216,13 +216,15 @@ TOOL_DEFS = [
                                 "\"find\": \"FY25\", \"replace\": \"FY26\"}, {\"op\": \"add_sheet\", \"name\": \"Notes\", "
                                 "\"columns\": [...], \"rows\": [[...]]}]"}}}},
     {"name": "draft", "description": HINTS["draft"],
-     "inputSchema": {"type": "object", "required": ["text"], "properties": {
+     "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "the whole text in Markdown, and nothing else"},
          "format": {"type": "string", "enum": list(drafts.FORMATS)},
          "subject": {"type": "string", "description": "for an email"},
          "to": {"type": "string"}, "cc": {"type": "string"},
          "title": {"type": "string", "description": "a short name, when there are several or it isn't an email"},
-         "id": {"type": "string", "description": "the draft you're changing, e.g. d1"}}}},
+         "id": {"type": "string", "description": "the draft you're changing, e.g. d1"},
+         "edits": {"type": "array", "description": "with id, in place of text: only the words that change", "items": {
+             "type": "object", "required": ["find", "replace"], "properties": {"find": {"type": "string"}, "replace": {"type": "string"}}}}}}},
     {"name": "web_search", "description": HINTS["web_search"],
      "inputSchema": {"type": "object", "required": ["query"], "properties": {
          "query": {"type": "string"}, "max_results": {"type": "integer", "description": "default 6"},

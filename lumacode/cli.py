@@ -187,6 +187,9 @@ def fmt(ev: dict) -> str | None:
         return f"\n[auto-approved {ev.get('seconds')}s] {ev['action'][:120]} ({ev.get('reason', '')[:80]})"
     if t == "second":
         return {"reading": "\n[checking the answer]", "changed": "\n\n[corrected answer]\n"}.get(ev.get("state"))
+    if t == "mend":
+        return "".join(f"\n[corrected] {a or '(added)'} -> {b or '(taken out)'}" for a, b in ev.get("edits") or []) \
+            + "".join(f"\n[not settled] {x}" for x in ev.get("left") or []) or None
     if t == "sent_back":
         return f"\n[refused, told the model why] {ev['action'][:120]} ({ev.get('reason', '')[:160]})"
     if t == "parked":

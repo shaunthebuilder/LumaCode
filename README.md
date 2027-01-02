@@ -11,7 +11,7 @@ It has eight parts:
 - **Daemon** (`lumad`): runs Qwen Code sessions over ACP and exposes a local HTTP + WebSocket API.
 - **Model gateway**: sits between the agent and the model server. It keeps every prompt growing only at its end, so the server's cache is reused: 92 to 98% of prompt tokens in testing, shown under each reply. It adds a short focus reminder to every model call, stops runaway or repeating thinking, tells an agent that keeps making the same calls to move on and ends the turn if it doesn't, retries empty or malformed replies, waits out a model-server restart, and logs tokens and speed.
 - **Permission gateway**: every tool call is allowed or refused without stopping to ask you. Safe steps the task needs go ahead; risky steps, and ones you didn't ask for, are refused with a reason the agent can act on. "Decide permissions for me" in Settings turns the questions back on.
-- **Second reader**: when an answer or a text is done, code counts the limits you gave, a fresh model call reads it against its sources, and LumaCode looks up claims that came from memory. If something is wrong, the agent corrects it and the corrected answer takes the first one's place. You can turn it off in Settings.
+- **Second reader**: when an answer or a text is done, code counts the limits you gave, a fresh model call reads it against its sources, and LumaCode looks up claims that came from memory. If something is wrong, only those words change in the answer you're reading, and a line under it says which. The answer is never written again. You can turn it off in Settings.
 - **Memory**: a global profile plus per-project notes in `<project>/.luma/`, which the harness writes itself; changes the agent proposes wait for your review.
 - **Drafts**: an email, message, post or letter comes back as a card in the chat, with its subject line and a Copy button that keeps the formatting and takes nothing but the text. Ask for a change and the card shows a new version.
 - **Chats without a folder**: a new task starts with no folder, for questions and writing. Pick a folder when the result should be files, or hover over a project in the sidebar and press `+`.
@@ -136,7 +136,7 @@ When a task made or changed something you'd look at, LumaCode opens it before th
 - **Decks, documents, workbooks and PDFs** are shown to the model as pages.
 - **Code** that was changed and never run since goes back once to be run, and once more if that run fails. If it still hasn't run well, the line under the reply says so.
 
-What's wrong with a page or app goes back to the model, at most twice. Then a line under the reply says what was checked and anything that's still wrong, so "nothing wrong found" means those checks passed, not that the result is what you wanted. With the second reader switched on, someone who didn't build it (a fresh model call) also compares pictures of a new page, deck or PDF with what you asked for.
+What's wrong with a page or app goes back to the model, at most twice; the model mends the work, and its message to you stays as it was unless something in it is no longer true. Then a line under the reply says what was checked and anything that's still wrong, so "nothing wrong found" means those checks passed, not that the result is what you wanted. With the second reader switched on, someone who didn't build it (a fresh model call) also compares pictures of a new page, deck or PDF with what you asked for.
 
 ## Decks, documents and workbooks
 

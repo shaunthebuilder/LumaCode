@@ -30,7 +30,7 @@ from pathlib import Path
 import aiohttp
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import apps, browser, clones, crafts, dates, gate, memory, models, outputs, preview, proof, settings_api, skills, skills_api, upkeep
+from . import apps, browser, clones, crafts, dates, gate, memory, mend, models, outputs, preview, proof, settings_api, skills, skills_api, upkeep
 from .office import renderer
 from .acp import AcpClient
 from .config import (ALLOWED_HOSTS, TOKEN_FILE, ensure_token, APPROVALS, AUDIT, CONTEXT_FILE, DATA, HARNESS, HOST, LOG_FILE, PORT, PYTHON, QWEN_HOME_TEMPLATE,
@@ -56,7 +56,6 @@ STANDBY_AFTER = 180
 IDLE_CLOSE, IDLE_CLOSE_SHORT = 2 * 3600, 20 * 60  # a chat's helper processes (150 to 350 MB) close after this; short of memory: sooner
 log = logging.getLogger("lumad")
 RUN_WAIT = 180  # seconds a goal or loop waits for an approval before it carries on without; the user may well be looking
-HOLD = 60  # characters; second.STANDS is shorter
 MAX_DENIED = 6  # refused steps a turn may work round before they count as follow-ups
 MAX_FOLLOW_UPS = 5  # notes the harness may send to keep one turn going
 EFFORTS = ("low", "medium", "high", "xhigh")  # Splash maps medium to high
@@ -543,9 +542,13 @@ class Session:
             return
         if k == "tool_call" or (k == "agent_message_chunk" and (u.get("content") or {}).get("text", "").strip()):
             self.last_deny = None  # the model moved on after a refusal, so the turn didn't end on it
-        if getattr(self, "held", None) is not None and not await self._hold(k, u):
+        checking = getattr(self, "held", None) is not None
+        if checking and k == "agent_message_chunk":  # its words to a check are changes to the answer, see _settle
+            self.held += (u.get("content") or {}).get("text") or ""
             return
-        if k == "tool_call":
+        if checking and k == "tool_call":
+            self.held += "\n"
+        elif k == "tool_call":
             self.reply = ""  # keep only the text after the last tool call: the turn's answer
         elif k == "agent_message_chunk":
             self.reply = getattr(self, "reply", "") + ((u.get("content") or {}).get("text") or "")
@@ -576,25 +579,33 @@ class Session:
                     self.turn_files = getattr(self, "turn_files", []) + paths
         await self.emit("update", {"update": u})
 
-    async def _hold(self, k: str, u: dict) -> bool:
-        """While the agent answers the second reader. "The answer above stands." is for LumaCode, not for you, so words wait
-        until they're clearly something else. False: this update isn't shown (yet)."""
-        if k == "tool_call" and self.held:
-            words, self.held = self.held, ""  # it said what it's about to look up
-            await self.emit("update", {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": words}}})
-        if k != "agent_message_chunk":
-            return True
-        self.held += (u.get("content") or {}).get("text") or ""
-        if len(self.held.strip()) > HOLD or "\n" in self.held.strip():
-            await self._release()
-        return False
+    async def _settle(self, ended: bool) -> None:
+        """The model has answered a check. Its changes go into the answer or the draft you're reading; anything else it said
+        was for LumaCode. What the second reader found and nothing came of is told to you."""
+        said, self.held = self.held, None
+        points, self.points = getattr(self, "points", []), []
+        changes = mend.blocks(said) if ended else []
+        draft = self._drafted()
+        made, lost = [], changes
+        if draft:
+            text, made, lost = mend.apply(draft["text"], [c for c in changes if c[0].strip()])
+            lost += [c for c in changes if not c[0].strip()]
+            if made:
+                await drafts.change(self, draft, text)
+        reply, edits, lost = mend.apply(getattr(self, "reply", ""), lost)
+        left = [f"{old[:120]} → {new[:200]}" for old, new in lost]
+        if points and ended and not (made or edits or lost or mend.stands(said)):
+            acted = await asyncio.to_thread(memory.changed_since, self.meta["dir"], self.check_since)  # it mended the file instead
+            left = [] if acted else points
+        if said.strip() and not changes and not mend.stands(said):
+            log.info("chat %s: answered a check in prose, not shown: %s", self.id, said.strip()[:200])
+        self.reply = reply
+        await self.emit("mend", {"state": "done", **({"text": reply, "edits": edits} if edits else {}), **({"left": left} if left else {})})
 
-    async def _release(self) -> None:
-        """The held words are the corrected answer: they take the first one's place."""
-        words, self.held = self.held, None
-        await self.emit("second", {"state": "changed"})
-        self.reply = words
-        await self.emit("update", {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": words}}})
+    def _drafted(self) -> dict | None:
+        """The newest draft card of this turn."""
+        since = getattr(self, "turn_since", 0)
+        return next((d for d in reversed(self.meta.get("drafts") or []) if d.get("at", 0) >= since), None)
 
     async def on_request(self, method: str, params: dict) -> dict:
         if method == "session/request_permission":
@@ -773,6 +784,10 @@ class Session:
             out.append("[The user says this while you work. Take it into account from here on.]\n" + await self._heard(text, atts))
         for it in items:
             self.queue.put_nowait(it)
+        if out and getattr(self, "held", None) is not None:  # you spoke during a check: what it says next is for you
+            await self._settle(False)
+            self.reply = ""
+            out[-1] += "\n[Answer the user in plain words. The rule about sending only changed words is over.]"
         return out
 
     async def wait_mcp(self, timeout: float = 10.0) -> None:
@@ -880,7 +895,7 @@ class Session:
     async def _follow_up(self, text: str, stop):
         """Keep a turn going when it ended on a refused tool call (Qwen Code ends the turn on any refusal), remind the
         model once about files the user asked for that it didn't write, and check what it made (proof.py)."""
-        reminded = checked = False
+        reminded = checked = mending = False
         self.follow_ups = 0
         while self.follow_ups < MAX_FOLLOW_UPS:
             if stop != "end_turn":
@@ -916,18 +931,25 @@ class Session:
                         note = "" if checked else await Session._second_look(self, text)
                         if not note:
                             return stop
-                        checked, first, self.held = True, getattr(self, "reply", ""), ""
+                        checked = True
+                    mending = True
+            if ran or not (getattr(self, "reply", "").strip() or Session._drafted(self)):  # news for you, or there's no answer yet
+                mending, note = False, note.replace(mend.FORM, "Then end with a short message to the user: what it is, and only what they must decide.")
+            elif mending and mend.FORM not in note:
+                note += "\n" + mend.FORM
             self.follow_ups += 1
             memory.log(self.meta["dir"], f"[{self.id}] follow-up: {note[:160]}")
-            res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
-                                                            "prompt": [{"type": "text", "text": note}, *pictures]})
-            stop = res.get("stopReason")
-            if getattr(self, "held", None) is not None:  # nothing longer came: it stands, or the new answer is one line
-                if self.held.strip() and not second.stands(self.held):
-                    await self._release()
-                else:
-                    self.held, self.reply = None, first
-                    await self.emit("second", {"state": "same"})
+            if mending:
+                self.held, self.check_since = "", time.time()
+                await self.emit("mend", {"state": "start"})
+            stop = None
+            try:
+                res = await self.acp.request("session/prompt", {"sessionId": self.acp_sid,
+                                                                "prompt": [{"type": "text", "text": note}, *pictures]})
+                stop = res.get("stopReason")
+            finally:
+                if getattr(self, "held", None) is not None:
+                    await self._settle(stop == "end_turn")
         return stop
 
     async def _prove(self) -> tuple[str, list[dict]] | None:
@@ -943,7 +965,7 @@ class Session:
         if not text or not second.on() or self.meta.get("self") or pursue.live(self) or self.stop_asked or not self.queue.empty():
             return ""
         since = getattr(self, "turn_since", 0)
-        drafted = next((d["text"] for d in reversed(self.meta.get("drafts") or []) if d.get("at", 0) >= since), "")
+        drafted = (self._drafted() or {}).get("text", "")
         files = await asyncio.to_thread(outputs.to_open, self.meta["dir"], since, reply, drop=getattr(self, "spec_files", []))
         seen = None
         if not second.worth_it(text, drafted or reply, self.meta.get("crafts"), files):
@@ -974,6 +996,7 @@ class Session:
         finally:
             waiting.cancel()
             self.aside = None
+        self.points = [str(p.get("wrong") if isinstance(p, dict) else p)[:400] for p in [*(found.get("limits") or []), *(found.get("problems") or [])]]
         await self.emit("second", {"state": "fixing" if note else "same", **{k: found[k] for k in ("limits", "problems", "found", "read_s", "search_s") if found.get(k)}})
         return note
 

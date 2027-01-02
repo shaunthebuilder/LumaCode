@@ -14,7 +14,7 @@ import re
 import time
 from pathlib import Path
 
-from . import appcheck, memory, outputs, policy, preview
+from . import appcheck, memory, mend, outputs, policy, preview
 
 log = logging.getLogger("lumad.proof")
 ROUNDS = 2
@@ -138,8 +138,7 @@ def _rendered(s, path: str) -> dict | None:
 
 # ---- the note ----------------------------------------------------------------------------------------------------------
 END = ("Go through each thing the user asked for, one at a time, and look at every row, card or part it applies to. Fix what's missing or wrong. "
-       "If you changed anything, write your closing message to the user again, whole and short, as if for the first time: what it is, and only what they must decide. "
-       "Nothing about what was fixed or checked. If it was all right, say so in one line; don't repeat your report.")
+       "Say nothing to the user about what was fixed or checked.\n" + mend.FORM)
 
 
 def note(found: list[tuple[str, dict, list[str], bool]], shown: list[str], blind: dict[str, str], unserved: list[str]) -> str:
@@ -168,7 +167,7 @@ def note(found: list[tuple[str, dict, list[str], bool]], shown: list[str], blind
                      "command (what starts its server, such as npm run dev) and port.")
     if any("phone" in rec.get("checked", "") for _, rec, _, _ in found):  # a small model takes this for a fault and "repairs" a good page
         parts.append(" ".join(["On the phone, things that sit side by side may stack.", *dict.fromkeys(rec["phone"] for _, rec, _, _ in found if rec.get("phone"))]))
-    return "\n".join(parts) + ("" if blind and not (found or shown or unserved) else "\n" + END)
+    return "\n".join(parts) + "\n" + (mend.FORM if blind and not (found or shown or unserved) else END)
 
 
 async def step(s) -> tuple[str, list[dict]] | None:
@@ -219,9 +218,9 @@ async def step(s) -> tuple[str, list[dict]] | None:
     st["ran"].add(bool(last))
     if last:
         return (f"[LumaCode check] The last run since you changed {names} failed: `{last[:120]}`. Find out why, fix it and run it again. "
-                "If that failure is expected or can't be helped here, tell the user so in one line; don't repeat your report."), []
+                "If that failure is expected or can't be helped here, add a line that says so.\n" + mend.FORM), []
     return (f"[LumaCode check] You changed {names} and haven't run it since. Run it or its tests now with a small real example, read what it says, and fix "
-            "what's wrong. If it's right, or can't be run here, say so in one line; don't repeat your report."), []
+            "what's wrong. If it can't be run here, add a line that says so.\n" + mend.FORM), []
 
 
 def receipt(s) -> list[dict]:
@@ -297,6 +296,5 @@ async def compare(s, f: str) -> tuple[str, dict]:
     name = Path(f).name if f else "the app"
     return (f"[LumaCode check] Someone who didn't build it compared pictures of {name} with what the user asked for, and couldn't find:\n"
             + "\n".join(f"- {a[:200]}: {b[:300]}" for a, b in missing)
-            + "\nThey saw only pictures and can be wrong, so check each one first. Fix what's really missing, look at it once more, then write your closing "
-              "message to the user again in full; it replaces the one above, so say nothing about this check. If nothing needs fixing, reply only: "
-              "The answer above stands."), {"problems": [f"{a}: {b}" for a, b in missing]}
+            + "\nThey saw only pictures and can be wrong, so check each one first. Fix what's really missing and look at it once more. "
+              "Say nothing to the user about this check.\n" + mend.FORM), {"problems": [f"{a}: {b}" for a, b in missing]}

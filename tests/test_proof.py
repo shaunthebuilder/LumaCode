@@ -207,8 +207,27 @@ def test_someone_else_holds_it_against_the_request(tmp_path, monkeypatch):
     c = Chat(tmp_path, lambda: None, lambda: c.s.on_notify("session/update", {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The answer above stands."}}}))
     c.turn("Make a tally page with a reset button")
     assert len(c.sent) == 2 and "a reset button: there is none" in c.notes()[1] and "dull" not in c.notes()[1]
-    assert [e["state"] for e in c.out if e["type"] == "second"] == ["reading", "fixing", "same"]
+    assert [e["state"] for e in c.out if e["type"] == "second"] == ["reading", "fixing"]
     assert c.s.reply == "Done."
+
+
+def test_the_message_is_not_written_again_after_a_check(tmp_path):
+    f = tmp_path / "tally.html"
+    f.write_text(DEAD)
+    say = lambda t: c.s.on_notify("session/update", {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}}})  # noqa: E731
+
+    async def again():
+        f.write_text(GOOD)
+        await say("The tally page is done. Open tally.html.")
+    c = Chat(tmp_path, again)
+    c.turn()
+    assert len(c.sent) == 1 and "never write it again" in c.notes()[0] and c.s.reply == "Done."
+    assert not [e for e in c.out if e["type"] == "update"] and [e["state"] for e in c.out if e["type"] == "mend"] == ["start", "done"]
+    f.write_text(DEAD)
+    c = Chat(tmp_path, again)
+    c.s.reply = ""  # it never got round to a message, so this one is the first
+    c.turn()
+    assert "never write it again" not in c.notes()[0] and c.s.reply.startswith("The tally page is done")
 
 
 def test_look_note_still_names_the_tool():

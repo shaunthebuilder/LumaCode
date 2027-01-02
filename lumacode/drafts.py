@@ -9,7 +9,7 @@ import re
 import sys
 import time
 
-from . import config, crafts, ground, second
+from . import config, crafts, ground, mend, second
 
 FORMATS = ("email", "message", "post", "letter", "text")
 FIELDS = ("title", "subject", "to", "cc")
@@ -145,23 +145,49 @@ def recap(meta: dict) -> str:
     return f"[Harness] The drafts in this chat so far. To change one, call draft with its id and the whole new text.\n\n{text}\n\n" if text else ""
 
 
+async def _show(sess, d: dict, notes: list[str]) -> None:
+    if save := getattr(sess, "save", None):
+        save()
+    await sess.emit("draft", {**d, "words": len(re.findall(r"\w[\w'’.-]*", d["text"])), "notes": notes})
+
+
+async def change(sess, draft: dict, text: str) -> None:
+    """Small corrections from a check, put into the card that's already there."""
+    d = put(sess.meta, {"id": draft["id"], "text": text})
+    await _show(sess, d, faults(d))
+
+
+def _edited(meta: dict, args: dict) -> dict:
+    """A call that sends only what changes, as a call with the whole text."""
+    edits = args.get("edits")
+    if not edits or str(args.get("text") or "").strip():
+        return args
+    old = next((x for x in meta.get("drafts") or [] if x["id"] == str(args.get("id") or "").strip().lower()), None)
+    if not old:
+        raise ValueError("edits need the id of the draft they change")
+    if not isinstance(edits, list) or not all(isinstance(e, dict) and isinstance(e.get("find"), str) and e["find"].strip() and isinstance(e.get("replace"), str) for e in edits):
+        raise ValueError('edits is a list of {"find": words copied from the draft, "replace": the new words}')
+    text, _, lost = mend.apply(old["text"], [(e["find"], e["replace"]) for e in edits])
+    if lost:
+        raise ValueError(f"nothing was changed: {lost[0][0][:120]!r} isn't in the draft exactly once. Copy the words from it, with enough around them")
+    return {**args, "text": text}
+
+
 async def call(sess, args: dict) -> str:
-    d = put(sess.meta, args)
+    d = put(sess.meta, _edited(sess.meta, args))
     fix = faults(d) + await voice_faults(d)
     bad = ground.ungrounded(d["text"], ground.corpus(sess.meta["dir"], sess))
     if bad:
         fix += [f"check '{x}': it isn't in what you were given, so it should be one that was worked out" for x in bad]
     fix += second.counted(getattr(sess, "last_request", "") or "", d["text"])
-    if save := getattr(sess, "save", None):
-        save()
-    await sess.emit("draft", {**d, "words": len(re.findall(r"\w[\w'’.-]*", d["text"])), "notes": fix})
+    await _show(sess, d, fix)
     r = {"id": d["id"], "version": d["v"], "note": "Shown to the user in a card. Say nothing about the card itself. If the user also asked questions, answer each one now in your reply; otherwise end your turn, unless the user has to decide something."}
     # Once per draft and turn: asked again and again, the model goes round in circles over a matter of taste.
     asked = sess.__dict__.setdefault("fixes_asked", set())
     key = (d["id"], getattr(sess, "turn_since", 0))
     if fix and key not in asked:
         asked.add(key)
-        r["fix"], r["note"] = fix, "Shown to the user in a card. Mend only these, and never mention them to the user: call draft once more with this id and the whole text. Then, if the user also asked questions, answer each one in your reply; otherwise end your turn."
+        r["fix"], r["note"] = fix, "Shown to the user in a card. Mend only these, and never mention them to the user: call draft once more with this id and edits (only the words that change), not the whole text. Then, if the user also asked questions, answer each one in your reply; otherwise end your turn."
     if bad:
         r["ungrounded"] = bad  # a figure no source holds is the owner's to check, not the model's to guess at
     return json.dumps(r, separators=(",", ":"), ensure_ascii=False)

@@ -9,7 +9,7 @@ import re
 import threading
 from pathlib import Path
 
-WANTED = ('"type": "user"', '"agent_message_chunk"', '"type": "draft"', '"type": "email"', '"type": "files"', '"sessionUpdate": "tool_call"',
+WANTED = ('"type": "user"', '"type": "mend"', '"agent_message_chunk"', '"type": "draft"', '"type": "email"', '"type": "files"', '"sessionUpdate": "tool_call"',
           '"type": "turn_end"')
 MOST = 20
 _lock, _kept = threading.Lock(), {}  # {events file: ((time, size), [(who, text)])}
@@ -35,6 +35,8 @@ def _read(path: Path) -> list[tuple[str, str]]:
                 reply.append(str((up.get("content") or {}).get("text") or ""))
                 continue
             done()
+            if kind == "mend" and e.get("text") and (at := [i for i, (who, _) in enumerate(out) if who == "Reply"]):
+                out[at[-1]] = ("Reply", str(e["text"]))
             if kind == "user":
                 out.append(("You", str(e.get("text") or "")))
                 out += [("File", Path(str(a.get("path") if isinstance(a, dict) else a)).name) for a in e.get("attachments") or []]

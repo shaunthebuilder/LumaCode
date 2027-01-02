@@ -6,7 +6,7 @@ import zipfile
 
 import pytest
 
-from lumacode import daemon, second
+from lumacode import daemon, mend, second
 
 
 @pytest.mark.parametrize("ask,text,bad", [
@@ -97,22 +97,73 @@ def test_nothing_wrong_leaves_the_answer(tmp_path, monkeypatch):
     assert c.run(FIRST) == ("end_turn", ["reading", "same"], "") and c.sent == [] and c.s.reply == FIRST
 
 
+def done(c):
+    return [{k: v for k, v in e.items() if k not in ("type", "state")} for e in c.out if e["type"] == "mend" and e["state"] == "done"]
+
+
+def fix(old, new):
+    return f"<<<<\n{old}\n====\n{new}\n>>>>"
+
+
 def test_the_agent_can_disagree(tmp_path, monkeypatch):
     c = Chat(tmp_path, monkeypatch, "fix it", say("The answer ", "above stands."))
-    assert c.run(FIRST) == ("end_turn", ["reading", "fixing", "same"], "") and c.s.reply == FIRST
+    assert c.run(FIRST) == ("end_turn", ["reading", "fixing"], "") and c.s.reply == FIRST and done(c) == [{}]
 
 
-def test_a_corrected_answer_takes_its_place(tmp_path, monkeypatch):
-    new = "It opened on 20 October 2011, was built in Bengaluru, and is 6.7 km long, not counting the depot."
+def test_only_the_wrong_words_change(tmp_path, monkeypatch):
     tool = {"sessionUpdate": "tool_call", "toolCallId": "1", "title": "web_search"}
-    c = Chat(tmp_path, monkeypatch, "fix it", [*say("Let me check."), tool, *say(new[:20], new[20:])])
+    c = Chat(tmp_path, monkeypatch, "fix it", [*say("Let me check."), tool, *say(fix("is 7 km long", "is 6.7 km long")[:9], fix("is 7 km long", "is 6.7 km long")[9:])])
     stop, states, words = c.run(FIRST)
-    assert states == ["reading", "fixing", "changed"] and words == "Let me check." + new and c.s.reply == new
+    assert states == ["reading", "fixing"] and words == ""  # nothing is written out a second time
+    assert c.s.reply == FIRST.replace("7 km", "6.7 km") and done(c) == [{"text": c.s.reply, "edits": [("is 7 km long", "is 6.7 km long")]}]
+    assert "never write it again" in c.sent[0]
 
 
-def test_a_short_correction_still_shows(tmp_path, monkeypatch):
-    c = Chat(tmp_path, monkeypatch, "fix it", say("It opened in 2012."))
-    assert c.run(FIRST)[1:] == (["reading", "fixing", "changed"], "It opened in 2012.") and c.s.reply == "It opened in 2012."
+def test_an_answer_written_again_is_not_shown(tmp_path, monkeypatch):
+    c = Chat(tmp_path, monkeypatch, "fix it", say("It opened in 2012, was built in Bengaluru, and is 6.7 km long. " * 5))
+    assert c.run(FIRST)[2] == "" and c.s.reply == FIRST and done(c) == [{"left": ["x"]}]  # but you hear what was found
+
+
+def test_a_change_that_fits_nowhere_is_told(tmp_path, monkeypatch):
+    c = Chat(tmp_path, monkeypatch, "fix it", say(fix("is 9 km long", "is 6.7 km long")))
+    c.run(FIRST)
+    assert c.s.reply == FIRST and done(c) == [{"left": ["is 9 km long \u2192 is 6.7 km long"]}]
+
+
+def test_a_draft_is_mended_in_its_card(tmp_path, monkeypatch):
+    c = Chat(tmp_path, monkeypatch, "fix it", say(fix("Thursday 12 March", "Friday 13 March")))
+    c.s.turn_since, c.s.save = 1, lambda: None
+    c.s.meta["drafts"] = [{"id": "d1", "v": 1, "at": 2, "title": "", "subject": "File", "to": "", "cc": "", "format": "email", "text": "Hi Sam,\n\nSend it by Thursday 12 March.\n\nAda"}]
+    c.run("It's for the board.")
+    card = [e for e in c.out if e["type"] == "draft"]
+    assert len(card) == 1 and card[0]["v"] == 2 and card[0]["text"] == "Hi Sam,\n\nSend it by Friday 13 March.\n\nAda" and c.s.reply == "It's for the board."
+
+
+def test_what_you_say_during_a_check_is_answered_in_the_open(tmp_path, monkeypatch):
+    c = Chat(tmp_path, monkeypatch, "fix it")
+
+    async def request(method, params):
+        async def heard(text, atts):
+            return text
+        c.s._heard = heard
+        c.s.queue.put_nowait("And who built it?")
+        assert "plain words" in (await c.s._take_queued())[0]
+        for u in say("The metro company built it."):
+            await c.s.on_notify("session/update", {"update": u})
+        return {"stopReason": "end_turn"}
+    c.s.acp.request = request
+    assert c.run(FIRST)[2] == "The metro company built it." and c.s.reply == "The metro company built it."
+
+
+def test_mend():
+    t = "Costs are **\u20b95,500** for\ntwo people. The \u201cplan\u201d is fine. It is late. Ada said so. End."
+    assert mend.apply(t, mend.blocks("words\n" + fix("for two people", "for three")))[0] == t.replace("for\ntwo people", "for three")
+    assert '"scheme"' in mend.apply(t, [('The "plan"', 'The "scheme"')])[0]
+    assert mend.apply(t, [("It is late. ... said so. ", "")])[0].endswith("is fine. End.")
+    assert mend.apply("a b a", [("a", "c")]) == ("a b a", [], [("a", "c")])  # twice: no guessing
+    assert mend.apply("One.", mend.blocks("<<<<\n====\nTwo.\n>>>>")) == ("One.\n\nTwo.", [("", "Two.")], [])
+    assert mend.blocks("<<<<\nold\n====\n>>>>") == [("old", "")]
+    assert mend.blocks("<<\nold\n====\nnew\n>>>>\n\n<<<<\na\n===\nb\n>>") == [("old", "new"), ("a", "b")]  # Qwen4 miscounts the signs
 
 
 def test_it_reads_the_files_the_turn_made(tmp_path, monkeypatch):

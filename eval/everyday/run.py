@@ -140,6 +140,10 @@ def run_one(L: Luma, t: dict, out: Path, a) -> str:
             if e["state"] == "fixing": before = [*say, "".join(seg)]
             if e["state"] == "changed" and seg: say.append("".join(seg)); seg = []
             if e["state"] == "same" and before: say, seg = before[:-1], before[-1:]
+        elif e.get("type") == "mend" and e.get("state") == "start" and seg: say.append("".join(seg)); seg = []
+        elif e.get("type") == "mend" and e.get("state") == "done" and (e.get("text") or any(say)):  # lumacode/mend.py: corrected where it stood
+            while say and not say[-1].strip(): say.pop()
+            last = say.pop() if say else ""; seg = [e.get("text") or last]
         elif e.get("type") == "draft": drafts[e.get("id")] = (f"Subject: {e['subject']}\n\n" if e.get("subject") else "") + e.get("text", "")
     say.append("".join(seg))
     ans = {"task": t["id"], "status": status, "wall": wall, "reply": say[-1].strip() or "\n".join(say).strip(), "draft": "\n\n---\n\n".join(drafts.values()), "asked": asked, "second": second,

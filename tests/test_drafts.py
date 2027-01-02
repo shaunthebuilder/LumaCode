@@ -116,3 +116,12 @@ def test_the_owners_checker_runs_in_the_tool(tmp_path, monkeypatch):
     monkeypatch.setattr(drafts.config, "DATA", tmp_path)
     assert draft(Sess(), text=MAIL, format="email", subject="Q3")["fix"] == ['idiom that does not travel: "circle back"']
     assert "fix" not in draft(Sess(), text=MAIL, format="post")
+
+
+def test_a_fix_sends_only_the_words_that_change():
+    s = Sess()
+    draft(s, text=MAIL, format="email", subject="Q3 file", to="Sam")
+    r = draft(s, id="d1", edits=[{"find": "Thursday 12 March", "replace": "Friday 13 March"}])
+    assert r["version"] == 2 and s.events[-1][1]["text"] == MAIL.replace("Thursday 12 March", "Friday 13 March")
+    assert "isn't in the draft" in draft(s, id="d1", edits=[{"find": "Monday", "replace": "Friday"}]) and len(s.events) == 2
+    assert "edits need the id" in draft(s, edits=[{"find": "a", "replace": "b"}])

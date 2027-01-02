@@ -1320,7 +1320,7 @@ function schedule(node) {
 
 function closeBlocks() {
   const v = state.view;
-  if (v.msg) { renderMarkdown(v.msg, v.msgText); dropRepeat(v.msg); if (v.msg.isConnected) v.lastMsg = v.msg; }
+  if (v.msg) { renderMarkdown(v.msg, v.msgText); v.msg.raw = v.msgText; dropRepeat(v.msg); if (v.msg.isConnected) v.lastMsg = v.msg; }
   v.msg = null; v.msgText = "";
   v.thinking = null; v.thinkText = "";
 }
@@ -1344,6 +1344,37 @@ function secondLook(ev) {
     v.lastMsg = null;
   }
   v.first = null;
+}
+
+// A check's answer from the model: the reply you're reading stays where it is, and only the words that were wrong change in it.
+function mendAnswer(ev) {
+  const v = state.view;
+  if (ev.state === "start") { closeBlocks(); v.answer = v.lastMsg; return; }
+  closeBlocks(); v.checking?.remove(); v.checking = null; v.first = null;
+  const a = v.answer; v.answer = null;
+  if (a?.isConnected) {
+    v.lastMsg = a;
+    if (ev.text) {
+      let raw = a.raw || "";
+      const fits = (ev.edits || []).every(([old, now]) => {
+        if (!old) raw = raw.trimEnd() + "\n\n" + now;
+        else { const i = raw.indexOf(old); if (i < 0) return false; raw = raw.slice(0, i) + now + raw.slice(i + old.length); }
+        return true;
+      });
+      a.raw = fits ? raw : ev.text;
+      renderMarkdown(a, a.raw);
+    }
+  }
+  const cut = (t) => t.length > 160 ? t.slice(0, 157) + "..." : t;
+  const list = (title, cls, items) => {
+    const d = el("details", "msg notice proof " + cls), ul = el("ul");
+    d.append(el("summary", "", title), ul); for (const x of items) ul.append(el("li", "", x));
+    append(d);
+  };
+  const n = ev.edits?.length, k = ev.left?.length;
+  if (n) list(`Corrected ${n === 1 ? "one thing" : `${n} things`} in the answer`, "ok",
+    ev.edits.map(([old, now]) => !old ? `Added: ${cut(now)}` : !now.trim() ? `Taken out: ${cut(old)}` : `${cut(old)} → ${cut(now)}`));
+  if (k) list(`The check questioned ${k === 1 ? "one thing" : `${k} things`} that ${k === 1 ? "wasn't" : "weren't"} settled`, "bad", ev.left);
 }
 
 // LumaCode's own check of what a turn made: a line while it looks, then under the reply what it did and what's still wrong.
@@ -1400,7 +1431,7 @@ function stepsGroup() {
   const v = state.view, t = transcript();
   let last = t.lastElementChild;
   // A short message followed by more steps was narration: it folds in with the work.
-  const narration = last?.classList.contains("assistant") && last.textContent.length <= NARRATION_MAX ? last : null;
+  const narration = last !== v.answer && last?.classList.contains("assistant") && last.textContent.length <= NARRATION_MAX ? last : null;
   if (narration && v.msg === narration) { renderMarkdown(v.msg, v.msgText); v.msg = null; v.msgText = ""; }
   if (narration && v.group && narration.previousElementSibling === v.group.node) { v.group.body.append(narration); last = t.lastElementChild; }
   if (!v.group || last !== v.group.node) {
@@ -1832,7 +1863,7 @@ function onEvent(ev) {
       } else if (kind === "agent_thought_chunk") {
         if (!text) break;
         if (!v.thinking) {
-          if (v.msg) { renderMarkdown(v.msg, v.msgText); v.msg = null; v.msgText = ""; }
+          if (v.msg) { renderMarkdown(v.msg, v.msgText); v.msg.raw = v.msgText; v.lastMsg = v.msg; v.msg = null; v.msgText = ""; }
           v.thinking = el("details", "msg thinking");
           v.thinking.append(el("summary", "", "Thinking"), el("div", "body"));
           const g = addStep(v.thinking);
@@ -1851,6 +1882,7 @@ function onEvent(ev) {
     case "parked": approvalCard(ev); break;
     case "memory": memoryCard(ev); break;
     case "second": secondLook(ev); break;
+    case "mend": mendAnswer(ev); break;
     case "proof": proofLine(ev); break;
     case "app": appCard(ev); v.appNew = ev.state === "running" || v.appNew; break;
     case "auto_approved": notice(`Auto-approved: ${ev.reason || short(ev.action)}`, "muted"); break;
@@ -2787,7 +2819,7 @@ function aloneSettings() {
     return [
       row("Decide permissions for me", "Safe steps the task needs go ahead. Risky steps, and ones you didn't ask for, are refused, and the model is told why so it finds another way. Sending, paying and publishing in the browser still wait for you. Off: unclear steps wait for your answer.",
         "approvals", d.approvals !== "ask", (on) => on ? "auto" : "ask"),
-      row("Check answers before you rely on them", "A second reader goes over each longer answer, counts the limits you gave and looks up claims made from memory. You see the first answer at once; a corrected one takes its place about a minute later.",
+      row("Check answers before you rely on them", "A second reader goes over each longer answer, counts the limits you gave and looks up claims made from memory. You see the answer at once; if something in it is wrong, only those words change, and a line under it says which.",
         "second_look", d.second_look !== false, (on) => on),
     ];
   });

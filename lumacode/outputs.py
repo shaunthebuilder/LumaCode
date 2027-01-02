@@ -105,7 +105,7 @@ def to_open(project: str | Path, since: float, reply: str = "", limit: int = 6, 
 def look_note(files: dict[str, str]) -> str:
     return ("[LumaCode check] You changed " + ", ".join(Path(f).name for f in files) + " and haven't looked at the result. Look now ("
             + ", ".join(f"{t} on {f}" for f, t in files.items()) + "), compare what you see with what the user asked for, and "
-            "fix what's wrong. If it's right, say so in one line; don't repeat your report.")
+            "fix what's wrong.")
 
 
 MISSING = re.compile(r"No such file or directory")
